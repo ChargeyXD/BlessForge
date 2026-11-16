@@ -13,10 +13,11 @@ vendored React, no binding contract. Do not go looking for them.
 
 ---
 
-## 000. The review pass (2026-11-16): uncommitted on `setup-hardening`
+## 000. The review pass (2026-11-16): commit 91d6977, pushed to `main`
 
-The owner's list of fourteen problems plus what turned up on the way. All
-uncommitted in the working tree; nothing pushed. Tests:
+The owner's list of fourteen problems plus what turned up on the way.
+Committed on `setup-hardening` and pushed as `main`; **not yet deployed** to
+the CasaOS install (it still runs 4442cc6). Tests:
 `dev/tools/test_setup_fixes.py` (146 checks) covers every backend change;
 `check_frontend.py` passes; the tenant flow was driven over HTTP against the
 dev panel (a look-only account makes two servers at exactly 3 and 4 GB, starts
