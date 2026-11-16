@@ -1429,6 +1429,10 @@ async def install_roll(
     port: int = 25565,
     motd: str | None = None,
     optimize: bool = True,
+    memory_gb: float | None = None,
+    created_by: str | None = None,
+    rack_id: str | None = None,
+    join_address: str | None = None,
 ) -> dict:
     """Take an accepted hand: build the pack, install it, keep the export.
 
@@ -1512,6 +1516,10 @@ async def install_roll(
         port=port,
         motd=motd,
         optimize=optimize,
+        memory_gb=memory_gb,
+        created_by=created_by,
+        rack_id=rack_id,
+        join_address=join_address,
     )
     # Everything the server's own Overview needs to offer the export back
     # later, written down here because by then the job is gone: the registry

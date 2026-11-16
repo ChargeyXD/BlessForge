@@ -53,7 +53,11 @@ export async function render(ctx) {
       return;
     }
     const values = { ...st.values };
-    const hostname = location.hostname || 'this machine';
+    // The host players join by (Tune -> Network, or the Gate), not the one
+    // this browser reached the panel on: behind a web tunnel those differ,
+    // and a voice client given the panel's domain connects to nothing.
+    const stated = String(ctx.detail?.join_address || '').replace(/:\d+$/, '');
+    const hostname = stated || ctx.detail?.join_host || location.hostname || 'this machine';
     const portIn = h('input.inp.mono', { type: 'number', min: 1024, max: 65535,
       value: st.port || '', 'aria-label': 'Voice chat UDP port' });
     const savePort = async (port) => {

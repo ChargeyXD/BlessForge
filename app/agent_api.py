@@ -38,7 +38,8 @@ _AUDITED = {"crash", "crash_loop", "disk_full", "drift", "agent_started",
 # What the fleet page is told the moment it happens (app/fleetbus.py), and
 # the numbers it shows live.
 _PUSHED = {"status", "crash", "crash_loop", "port_changed", "disk_full"}
-_LIVE_KEYS = ("running", "state", "cpu", "mem", "mem_percent", "online", "max")
+_LIVE_KEYS = ("running", "state", "cpu", "mem", "mem_percent", "mem_limit",
+              "heap_used", "heap_committed", "heap_at", "online", "max")
 _STATUS = {"starting": "running", "running": "running", "offline": "stopped",
            # Waiting for a boot slot on its node: it will start by itself.
            "queued": "running"}

@@ -194,6 +194,16 @@ class MockEngine:
         self.console.pop(server_id, None)
         if delete_files:
             self.fs.pop(server_id, None)
+        # As the agent engine does: the panel's row goes with the server.
+        try:
+            from app import db
+            from app.db.models import Server
+            async with db.session() as s:
+                row = await s.get(Server, server_id)
+                if row is not None:
+                    await s.delete(row)
+        except Exception:       # noqa: BLE001 -- bookkeeping for a test engine
+            pass
 
     _UPDATABLE = {"server_name", "server_port", "executable", "execution_command",
                   "java_major", "memory_mb", "auto_start", "limits"}
@@ -214,6 +224,33 @@ class MockEngine:
                         "only one server on a port can.", 409,
                         {"conflict": {"server": k, "name": r["server_name"], "port": port}})
         rec.update(fields)
+        await self._mirror(server_id, fields)
+
+    @staticmethod
+    async def _mirror(server_id: str, fields: dict) -> None:
+        """Keep the panel's row for this server, where there is one, in step
+        with the record, as the agent engine's update does: quotas count the
+        memory in it (app/ownership.py). This engine never writes the row
+        itself -- the tests that want one make it -- so a missing row is fine."""
+        try:
+            from app import db
+            from app.db.models import Server
+            async with db.session() as s:
+                row = await s.get(Server, server_id)
+                if row is None:
+                    return
+                if "server_name" in fields:
+                    row.name = str(fields["server_name"])[:120]
+                if "server_port" in fields:
+                    row.port = int(fields["server_port"])
+                limits = dict(row.limits or {})
+                if "limits" in fields:
+                    limits.update(dict(fields["limits"] or {}))
+                if "memory_mb" in fields:
+                    limits["memory_mb"] = int(fields["memory_mb"])
+                row.limits = limits
+        except Exception:       # noqa: BLE001 -- bookkeeping for a test engine
+            pass
 
     def _holder(self, server_id: str) -> str | None:
         port = self.servers[server_id].get("server_port")
@@ -260,6 +297,14 @@ class MockEngine:
         self._put(server_id, "logs", "latest.log", ("\n".join(boot) + "\n").encode())
         st.update(running=True, crashed=False, started=time.time(), cpu=12.0,
                   mem=1_200_000_000, mem_percent=30.0, online=0)
+        # As a node does once the JVM has collected (agent/heapstat.py).
+        limit = int(self.servers[server_id].get("memory_mb") or 0) * 1024 * 1024
+        heap_mb = int((self.servers[server_id].get("limits") or {}).get("heap_mb") or 0)
+        if limit:
+            st.update(mem_limit=limit)
+        if heap_mb:
+            st.update(heap_used=int(heap_mb * 1024 * 1024 * 0.22),
+                      heap_committed=heap_mb * 1024 * 1024, heap_at=time.time())
 
     async def install(self, server_id: str, spec: dict, on_progress=None) -> dict:
         """Lay down what an installer would leave. No network, no processes."""
@@ -517,6 +562,18 @@ class MockEngine:
 
     # --- world backups ------------------------------------------------------------
 
+    async def folder_usage(self, server_id: str) -> dict:
+        """Bytes and files per top-level folder (the agent's files/usage)."""
+        out = []
+        for name, node in self._root(server_id).items():
+            if isinstance(node, _Dir):
+                files, size = self._tree_size(node)        # (files, bytes)
+                out.append({"name": name, "dir": True, "bytes": size, "files": files})
+            else:
+                out.append({"name": name, "dir": False, "bytes": node.size, "files": 1})
+        out.sort(key=lambda d: -d["bytes"])
+        return {"folders": out, "total_bytes": sum(d["bytes"] for d in out)}
+
     def _tree_size(self, node) -> tuple[int, int]:
         if isinstance(node, _Dir):
             files = size = 0
@@ -700,9 +757,10 @@ def _seed(m: MockEngine) -> None:
         "executable": "libraries/net/neoforged/neoforge/21.1.209/neoforge-21.1.209-server.jar",
         "execution_command": "java @user_jvm_args.txt "
                              "@libraries/net/neoforged/neoforge/21.1.209/unix_args.txt nogui",
-        "java_major": 21, "memory_mb": 8192, "node": m.node,
+        "java_major": 21, "memory_mb": 7372, "node": m.node,
         "path": "/srv/blessforge/servers/aaaa1111", "type": "minecraft-java",
-        "created": "2026-08-01T00:00:00Z", "auto_start": True, "limits": {},
+        "created": "2026-08-01T00:00:00Z", "auto_start": True,
+        "limits": {"memory_mb": 7372, "heap_mb": 6144, "heap_set_by_user": True},
     }
     m.servers["bbbb2222"] = {
         "server_id": "bbbb2222", "server_name": "Paper Survival", "server_port": 25566,
@@ -713,8 +771,11 @@ def _seed(m: MockEngine) -> None:
         "created": "2026-08-20T00:00:00Z", "auto_start": False, "limits": {},
     }
     m.stats["aaaa1111"] = {
-        "running": True, "crashed": False, "cpu": 41.5, "mem": 3_650_000_000,
-        "mem_percent": 46.2, "online": 3, "max": 20,
+        "running": True, "crashed": False, "cpu": 41.5, "mem": 7_050_000_000,
+        "mem_percent": 91.2, "mem_limit": 7372 * 1024 * 1024,
+        "heap_used": 2_210_000_000, "heap_committed": 6144 * 1024 * 1024,
+        "heap_at": now - 9,
+        "online": 3, "max": 20,
         "players": ["Notch", "Alex", "Steve"], "world_name": "world",
         "world_size": "1.4 GB", "started": now - 7400,
     }
@@ -772,13 +833,50 @@ def _seed(m: MockEngine) -> None:
         "server.properties": (
             "motd=Paper Survival\nserver-port=25566\ndifficulty=easy\n"
             "gamemode=survival\nmax-players=40\nonline-mode=true\n"
-            "white-list=false\npvp=false\n"),
+            "white-list=false\npvp=false\nlevel-name=world\nlevel-seed=\n"),
         "eula.txt": "eula=true\n",
         ".blessforge.json": json.dumps(b, indent=2),
+        # What a Paper server really has: its own settings in the root, and a
+        # folder per plugin -- with the data some of them keep beside their
+        # config, which a config list must not drown in.
+        "bukkit.yml": "settings:\n  allow-end: true\n  shutdown-message: Server closed\n",
+        "spigot.yml": "settings:\n  timeout-time: 60\n  restart-on-crash: false\n",
+        "config/paper-global.yml": (
+            "# Paper's global settings\nchunk-loading-basic:\n"
+            "  autoconfig-send-distance: true\n  player-max-chunk-load-rate: 100.0\n"),
+        "plugins/Essentials/config.yml": (
+            "# EssentialsX\nops-name-color: '4'\nnickname-prefix: '~'\n"
+            "teleport-cooldown: 0\nmax-nick-length: 15\nspawn-on-join: false\n"),
+        "plugins/Essentials/kits.yml": "kits:\n  tools:\n    delay: 10\n",
+        "plugins/Essentials/userdata/069a79f4.yml": "last-account-name: Notch\n",
+        "plugins/Essentials/userdata/ec561538.yml": "last-account-name: Alex\n",
+        "plugins/LuckPerms/config.yml": (
+            "# LuckPerms\nserver: global\nstorage-method: h2\n"
+            "sync-minutes: -1\nuse-server-uuid-cache: false\n"),
+        "plugins/dynmap/configuration.txt": (
+            "# Dynmap\ndeftemplatesuffix: hires\nwebserver-bindaddress: 0.0.0.0\n"
+            "webserver-port: 8123\ndisable-webserver: false\n"),
+        "plugins/Geyser-Spigot/config.yml": (
+            "bedrock:\n  # The port Bedrock players join on\n  port: 19132\n"
+            "  clone-remote-port: false\nremote:\n  address: auto\n  port: 25565\n"),
+    }
+    binary_b = {
+        "plugins/EssentialsX-2.21.0.jar": 3_145_728,
+        "plugins/LuckPerms-Bukkit-5.4.137.jar": 1_572_864,
+        "plugins/Dynmap-3.7-beta-6-spigot.jar": 6_291_456,
+        "plugins/Geyser-Spigot.jar": 15_728_640,
+        "plugins/LuckPerms/luckperms-h2-v2.mv.db": 524_288,
+        "world/level.dat": 9_216,
+        "world/region/r.0.0.mca": 104_857_600,
+        "world/region/r.0.-1.mca": 73_400_320,
+        "world_nether/level.dat": 4_096,
+        "world_nether/DIM-1/region/r.0.0.mca": 31_457_280,
+        "world_the_end/level.dat": 4_096,
+        "world_the_end/DIM1/region/r.0.0.mca": 12_582_912,
     }
     for sid, texts, blobs, dirs in (
         ("aaaa1111", text_a, binary_a, ["mods", "config", "world", "logs", "libraries"]),
-        ("bbbb2222", text_b, {}, ["plugins", "logs"]),
+        ("bbbb2222", text_b, binary_b, ["plugins", "logs"]),
     ):
         m.fs[sid] = _Dir()
         for d in dirs:

@@ -1,5 +1,16 @@
 /* ============================================================
-   Backups — copies of the world, and everything around it.
+   World — the world itself, and copies of it.
+
+   THE WORLD (2026-11): every part of it by name -- the Overworld,
+   the Nether, the End, and any dimension a mod adds -- with its
+   size, and a way to start any of them over (app/worlds.py). It
+   used to take Files, knowing which folders are the world on THIS
+   server software, typing DELETE twice, and then finding the seed
+   in a different file. A running server is stopped first and
+   started again after; the world is backed up first unless that
+   is switched off.
+
+   BACKUPS, below it:
 
    Snapshots are kept on the node, deduplicated: a file that has
    not changed since the last backup is stored once, so ten
@@ -15,18 +26,150 @@
 
 import {
   h, hl, mount, icon, api, toast, toastError, ago, empty, loadingFox,
-  confirmDialog, promptDialog, toggle, field, mascot,
+  confirmDialog, promptDialog, toggle, field, mascot, bytes, segmented,
 } from '../core.js';
 import { run } from '../jobs.js';
 import { may } from '../auth.js';
 
 export async function render(ctx) {
   const node = h('div.wbackups');
+  const worldHost = h('div');
   const host = h('div');
-  mount(node, host);
+  mount(node, worldHost, host);
   let data = null;
   const canMake = may('backups.make', ctx.id);
   const canRestore = may('backups.restore', ctx.id);
+  const canReset = may('server.delete', ctx.id);
+
+  /* --- the world -------------------------------------------- */
+  let world = null;
+  const picked = new Set();
+  let seedMode = 'keep';            // keep | new | set
+  let seedText = '';
+  let backupFirst = true;
+
+  async function loadWorld() {
+    try {
+      world = await api.get(`/api/instances/${ctx.id}/worlds`);
+    } catch (e) {
+      mount(worldHost, h('div.note.warn', `Could not read the world: ${e.message}`));
+      return;
+    }
+    backupFirst = world.backup_first !== false;
+    picked.clear();
+    paintWorld();
+  }
+
+  const whole = () => picked.has('overworld') || picked.has('all');
+
+  function paintWorld() {
+    const parts = world.parts || [];
+    const actHost = h('div');
+    const paintAct = () => mount(actHost,
+      h('div.wr-seed', { hidden: !whole() },
+        h('div.nc-lbl', 'Seed for the new world'),
+        segmented([
+          { value: 'keep', label: world.seed ? `Keep ${world.seed}` : 'Keep (random)' },
+          { value: 'new', label: 'A new random one' },
+          { value: 'set', label: 'This one…' },
+        ], seedMode, (v) => { seedMode = v; paintAct(); }, 'Seed'),
+        seedMode === 'set' ? h('input.inp', {
+          value: seedText, placeholder: 'a number or any word', maxLength: 64,
+          'aria-label': 'Seed', oninput: (e) => { seedText = e.target.value; },
+          style: { maxWidth: '280px', marginTop: '8px' },
+        }) : null),
+      toggle('Back the world up first', backupFirst, (v) => { backupFirst = v; },
+        { help: 'Strongly advised. The backup is kept with the others below, so a '
+          + 'reset can be undone with Restore.' }),
+      h('div.btnrow', { style: { marginTop: '10px' } },
+        h('button.btn.danger', {
+          disabled: !canReset || !picked.size,
+          title: !canReset ? 'Your role cannot delete worlds on this server' : '',
+          onclick: resetWorld,
+        }, hl(), icon('refresh', 13), h('span', !picked.size ? 'Tick what to start over'
+          : `Start over: ${describePick()}`)),
+        world.running ? h('span.muted', { style: { fontSize: '12px' } },
+          'It is running: it will be stopped first and started again after.') : null));
+
+    if (!parts.length) {
+      mount(worldHost, h('section.panel.world-panel',
+        h('header', icon('globe', 15), h('h3', 'The world'),
+          h('span.sp', world.level || 'world')),
+        h('div.pad', h('p.muted', 'There is no world yet: the server makes one the first '
+          + 'time it starts.'))));
+      return;
+    }
+    mount(worldHost, h('section.panel.world-panel',
+      h('header', icon('globe', 15), h('h3', 'The world'),
+        h('span.sp', [world.level, world.total_bytes ? bytes(world.total_bytes) : null,
+          world.seed ? `seed ${world.seed}` : null].filter(Boolean).join(' · '))),
+      h('div.pad',
+        h('p.muted', { style: { fontSize: '13px', marginTop: 0 } },
+          'Tick what to start over. It is deleted, and the server makes it again on its '
+          + 'next start — the same terrain from the same seed, unless you give it a new one.'),
+        h('div.wr-parts', ...parts.map((part) => {
+          const box = h('input', {
+            type: 'checkbox', checked: picked.has(part.key),
+            'aria-label': `Start ${part.label} over`,
+            onchange: (e) => {
+              if (e.target.checked) picked.add(part.key); else picked.delete(part.key);
+              paintAct();
+            },
+          });
+          return h('label.wr-part', box,
+            h('div.wr-who',
+              h('div.wr-name', part.label,
+                part.key === 'overworld' ? h('span.pill.warn', 'player data too') : null),
+              h('div.wr-note', part.note),
+              h('div.mono.wr-path', `${part.path}/`)),
+            h('span.wr-size', part.bytes ? bytes(part.bytes) : ''));
+        })),
+        actHost)));
+    paintAct();
+  }
+
+  function describePick() {
+    const by = new Map((world.parts || []).map((p) => [p.key, p.label]));
+    const names = [...picked].map((k) => by.get(k) || k);
+    return names.length > 2 ? `${names.length} parts` : names.join(' and ');
+  }
+
+  async function resetWorld() {
+    if (seedMode === 'set' && whole() && !seedText.trim()) {
+      toast('Type the seed, or pick another option.', 'warn');
+      return;
+    }
+    const what = describePick();
+    const ok = await confirmDialog({
+      title: `Start ${what} over?`,
+      message: `${what} is deleted from ${ctx.name}, and made again from `
+        + (whole() && seedMode !== 'keep' ? 'a new seed' : 'the same seed')
+        + ' the next time the server starts.'
+        + (whole() ? ' Every player starts again from nothing: inventories, '
+          + 'advancements and homes are part of the Overworld.' : ''),
+      detail: backupFirst ? 'A backup is taken first, and kept with the others.'
+        : 'No backup is taken. There is no undo.',
+      confirmLabel: 'Start it over', danger: true, art: 'vanish',
+      requireText: backupFirst ? undefined : 'RESET',
+    });
+    if (!ok) return;
+    const body = { parts: [...picked], backup: backupFirst };
+    if (whole() && seedMode === 'new') body.new_seed = true;
+    if (whole() && seedMode === 'set') body.seed = seedText.trim();
+    run(`/api/instances/${ctx.id}/worlds/reset`, body, {
+      title: `Start ${what} over on ${ctx.name}`,
+      onEnd: (rec) => {
+        if (rec.status !== 'done') return;
+        const r = rec.result || {};
+        toast(`${(r.labels || []).join(', ')} removed. `
+          + (r.started ? 'The server is making it again now.'
+            : 'It is made again on the next start.'), 'ok', { timeout: 9000 });
+        loadWorld();
+        load(true);
+        ctx.reload?.().catch(() => {});
+      },
+    }).catch(() => {});
+  }
 
   async function load(quiet) {
     if (!quiet) mount(host, loadingFox('Reading the backups', 'nod'));
@@ -181,6 +324,7 @@ export async function render(ctx) {
     } catch (e) { toastError(e); }
   }
 
+  loadWorld();
   await load();
   return { node };
 }

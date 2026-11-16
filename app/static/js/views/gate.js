@@ -16,12 +16,13 @@ import {
   h, hl, mount, icon, api, toast, toastError, pill, ago, bytes, loadingFox,
   confirmDialog, modal, close, field, toggle, copyText, empty, mascot, spinner,
 } from '../core.js';
-import { state, go } from '../app.js';
+import { state, go, refreshInstances } from '../app.js';
 import { isAdmin } from '../auth.js';
 
 const SECTIONS = [
   { key: 'keepers', kanji: '守', label: 'Keepers', sub: 'accounts, roles, per-server rights' },
   { key: 'nodes', kanji: '機', label: 'Nodes', sub: 'the machines the servers run on' },
+  { key: 'addresses', kanji: '港', label: 'Join addresses', sub: 'what players type to connect' },
   { key: 'status', kanji: '告', label: 'Status page', sub: 'what the public sees' },
   { key: 'tokens', kanji: '鍵', label: 'Tokens', sub: 'every API token' },
   { key: 'connections', kanji: '繋', label: 'Connections', sub: 'database, queue, catalogues' },
@@ -69,6 +70,17 @@ export async function render({ params }) {
     return { node };
   }
 
+  // On a narrow screen the sections are a row that scrolls sideways: the
+  // open one is brought into view by the row's own scroll, not the page's.
+  setTimeout(() => {
+    const nav = node.querySelector('.gate-nav');
+    const on = nav?.querySelector('[aria-current="page"]');
+    if (!on || !nav.isConnected || nav.scrollWidth <= nav.clientWidth) return;
+    const a = nav.getBoundingClientRect();
+    const b = on.getBoundingClientRect();
+    nav.scrollLeft += (b.left + b.width / 2) - (a.left + a.width / 2);
+  }, 450);
+
   mount(body, loadingFox(`Opening ${section.label}`, 'nod'));
   try {
     mount(body, await SECTION_RENDER[section.key]());
@@ -86,6 +98,7 @@ const SECTION_RENDER = {
   assistant: async () => (await (await import('./settings.js')).machine('assistant')).node,
   upkeep: async () => (await (await import('./settings.js')).machine('upkeep')).node,
   nodes: nodesSection,
+  addresses: addressesSection,
   status: statusSection,
   tokens: tokensSection,
 };
@@ -208,6 +221,100 @@ function shownOnce(made) {
       toggle('I have saved it on the node', false, (v) => { done.disabled = !v; })),
     footer: h('div.btnrow', done),
   });
+}
+
+/* --- Join addresses ----------------------------------------------------
+   The address under a server's name used to be whatever host the browser
+   reached the PANEL on, which behind a web tunnel is a domain no Minecraft
+   client can connect to. Here it is stated: once for the machine (each
+   server's own port is added), and per server for one behind its own relay
+   or SRV record (app/addresses.py). */
+async function addressesSection() {
+  const node = h('div.addresses');
+  // Its own list, not state.instances: opened straight from a link, this can
+  // render before the fleet's first poll has landed.
+  const [{ host }, fleet] = await Promise.all([
+    api.get('/api/admin/join-host'), api.get('/api/instances')]);
+  const servers = fleet.items || [];
+  let machine = host || '';
+  const hostIn = h('input.inp.mono', {
+    value: machine, placeholder: 'play.example.com or 203.0.113.7',
+    'aria-label': 'The address players reach this machine on',
+  });
+  const rows = h('div.ja-rows');
+  const browserHost = location.hostname;
+  const looksLocal = /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|\[?::1)/.test(browserHost);
+
+  const withPort = (h0, port) => (!h0 ? '' : (!port || Number(port) === 25565 ? h0 : `${h0}:${port}`));
+  const paintRows = () => mount(rows, ...servers.map((s) => {
+    const own = s.join_address || '';
+    const fallback = withPort(machine, s.port);
+    const input = h('input.inp.mono', {
+      value: own, placeholder: fallback || withPort(browserHost, s.port),
+      'aria-label': `Join address for ${s.name}`,
+    });
+    const save = h('button.btn.sm', {
+      onclick: async () => {
+        save.classList.add('busy');
+        try {
+          const r = await api.post(`/api/instances/${s.server_id}/address`, { address: input.value });
+          s.join_address = r.join_address;
+          refreshInstances({ quiet: true });
+          toast(r.join_address ? `${s.name}: players join on ${r.join_address}`
+            : `${s.name} uses the machine's address${r.resolved ? `: ${r.resolved}` : ''}`, 'ok');
+          paintRows();
+        } catch (e) { toastError(e, 'Not saved'); } finally { save.classList.remove('busy'); }
+      },
+    }, hl(), h('span', 'Save'));
+    const now = own || fallback;
+    return h('div.ja-row',
+      h('div.ja-name', h('b', { title: s.name }, s.name),
+        h(`span.ja-now.mono${now ? '' : '.guess'}`, own ? 'its own address'
+          : fallback ? `uses ${fallback}` : 'nothing stated yet: shows the browser\'s host')),
+      input, save);
+  }));
+
+  const saveHost = h('button.btn.primary', {
+    onclick: async () => {
+      saveHost.classList.add('busy');
+      try {
+        const r = await api.post('/api/admin/join-host', { host: hostIn.value });
+        machine = r.host || '';
+        hostIn.value = machine;
+        refreshInstances({ quiet: true });
+        toast(machine ? `Every server without its own address now shows ${machine} and its port.`
+          : 'Cleared. Servers fall back to the host your browser is on.', 'ok');
+        paintRows();
+      } catch (e) { toastError(e, 'Not saved'); } finally { saveHost.classList.remove('busy'); }
+    },
+  }, hl(), icon('save', 14), h('span', 'Save'));
+
+  paintRows();
+  mount(node,
+    h('div.listbar', h('b.brush', 'Join addresses'),
+      h('span.muted', 'what players type into Minecraft to reach each server')),
+    h('section.panel', h('header', icon('globe', 15), h('h3', 'This machine')),
+      h('div.pad',
+        h('p.muted', { style: { fontSize: '13px', marginTop: 0 } },
+          'The host name or IP players reach this machine\'s game ports on: your public IP, a '
+          + 'domain pointed at it, or a TCP tunnel\'s address. Each server\'s port is added to it. '
+          + 'A web tunnel\'s domain (the one this panel may be on) usually carries web pages only, '
+          + 'not Minecraft.'),
+        field('Address', hostIn, 'No port: each server adds its own. Blank falls back to the '
+          + 'host your browser is on, which is right on a home network.'),
+        h('div.btnrow', { style: { marginTop: '10px' } }, saveHost,
+          !machine && browserHost && looksLocal ? h('button.btn.sm.ghost', {
+            onclick: () => { hostIn.value = browserHost; },
+          }, h('span', `Use ${browserHost}`)) : null))),
+    h('section.panel', { style: { marginTop: '16px' } },
+      h('header', icon('server', 15), h('h3', 'Each server')),
+      h('div.pad',
+        h('p.muted', { style: { fontSize: '13px', marginTop: 0 } },
+          'Only for a server reached some other way: through its own relay (for example '
+          + 'playit.gg, which gives each server an address and port of its own) or an SRV record. '
+          + 'Typed exactly as players type it, port included. Blank uses the machine\'s.'),
+        servers.length ? rows : h('p.muted', 'No servers yet.'))));
+  return node;
 }
 
 /* --- Status page ------------------------------------------------------ */

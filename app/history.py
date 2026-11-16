@@ -73,13 +73,21 @@ async def _insert(rows: list[dict]) -> None:
 def _reading(server_id: str, at: dt.datetime, stats: dict) -> dict:
     up = bool(stats.get("running"))
     cpu = stats.get("cpu")
-    mem = stats.get("mem")
+    # The heap in use where the JVM has said (agent/heapstat.py), against the
+    # heap it had; otherwise the resident set against the memory limit. A
+    # server with AlwaysPreTouch holds its whole heap resident from the first
+    # second, so the resident set charted as a flat line at the top for the
+    # life of the server -- thirty days of a number that never moved.
+    mem, limit = stats.get("mem"), stats.get("mem_limit")
+    if up and stats.get("heap_used"):
+        mem = stats["heap_used"]
+        limit = stats.get("heap_committed") or limit
     return {"server_id": server_id, "at": at, "res": 1, "samples": 1, "up": int(up),
             "online": int(stats.get("online") or 0) if up else 0,
             "max_players": stats.get("max") if up else None,
             "cpu": float(cpu) if up and cpu is not None else None,
             "mem": int(mem) if up and mem else None,
-            "mem_limit": int(stats["mem_limit"]) if stats.get("mem_limit") else None}
+            "mem_limit": int(limit) if limit else None}
 
 
 async def record(now: dt.datetime | None = None) -> int:

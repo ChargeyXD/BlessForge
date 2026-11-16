@@ -1,95 +1,741 @@
 /* ============================================================
-   Tune — heap, JVM flags, the port, and server.properties.
+   Tune — memory, the network, how it is running, JVM flags,
+   server.properties, and the rest. In that order, because that
+   is the order people come here for them.
 
-   The heap ceiling comes from the host, not from the pack: a
-   pack asking for 8 GB on a box with 5 GB free dies at startup
-   with no log at all, and that is the single most confusing
-   failure a self-hoster meets. Where the proposal had to
-   overrule the pack, it says so.
+   ------------------------------------------------------------
+   HOW THIS SCREEN IS BUILT, AND WHY
 
-   The port is written to server.properties *and* the server
-   record together. Setting only one leaves a server that runs
-   perfectly and cannot be reached, or shows as offline.
+   It was one long page that repainted itself whole. Ticking a JVM
+   flag rebuilt every panel on it -- the slider, the ports, three
+   hundred server.properties rows -- and each list that had its
+   own scroll went back to the top. With everything open at once
+   there was also no way to get at the one thing you came for.
+
+   Now every section is a <details>: open or shut it, and it stays
+   that way next time (prefs). Each section has a host of its own
+   and a paint function of its own, and nothing in one section
+   repaints another. A flag tick flips one row; a property edit
+   marks one row; the long lists scroll inside their own box.
+
+   Changes to memory and flags are held, not sent: a bar along the
+   bottom says what is waiting and applies it in one go, because
+   both end in the same write (user_jvm_args.txt or the startup
+   command) and sending them separately would write that file twice.
+
+   ------------------------------------------------------------
+   MEMORY: TWO WAYS TO SAY IT (app/heap.py)
+
+   "Exact total" is the number the server holds, all of it: a
+   server set to 8 GB uses at most 8 GB, and the heap is whatever
+   fits inside once Java's own room around it is set aside. "Heap"
+   is the old way: -Xmx is the number typed and the server is
+   bigger than it, because metaspace, thread stacks and the JIT's
+   code cache all live outside the heap. That second way is why
+   an 8 GB heap showed as a 9.7 GB server; the first way exists so
+   the number typed is the number used.
 
    ------------------------------------------------------------
    TWO THINGS WORTH KNOWING BEFORE EDITING THIS FILE
 
-   1. The heap control is a `.sldr`, not a `<input type=range>`
-      in a `.field`. Its `input` handler updates three text
-      nodes and two custom properties — it must NEVER call
-      paint(). Re-rendering the panel under an active pointer
-      drag destroys the element being dragged, and that is
-      exactly what made the old slider feel broken.
+   1. The memory control is a `.sldr`, not a `<input type=range>`
+      in a `.field`. Its `input` handler writes text nodes and
+      custom properties -- it must NEVER repaint. Re-rendering
+      under an active pointer drag destroys the element being
+      dragged.
 
-   2. The assistant may have moved some of these numbers. The
-      GET returns the deterministic plan plus whatever advice
-      was already cached, so this screen always paints at
-      the node's speed; the model is only ever reached by the POST
-      to /optimize/advice, fired AFTER the first paint and
-      folded in when it lands. Every number the assistant moved
-      is named on the ofuda and marked on its own row — silent
-      means uninterrupting, not unaccountable. (An ofuda, not an
-      ema: `.ema` is already the hanging wish plaque on the
-      Racks screen, and this is a paper tag recording a
-      decision.)
+   2. The assistant may have moved some numbers. The GET returns
+      the deterministic plan plus whatever advice was cached, so
+      this screen paints at the node's speed; the model is only
+      reached by POST /optimize/advice, after the first paint.
    ============================================================ */
 
 import {
-  h, hl, mount, icon, api, toast, toastError, pill, bytes, num, empty,
-  loadingFox, debounce, segmented, frag, confirmDialog, field, toggle,
+  h, hl, mount, icon, api, toast, toastError, pill, bytes, loadingFox, debounce,
+  segmented, confirmDialog, prefs,
 } from '../core.js';
 import { runAwait } from '../jobs.js';
 
+const gb = (mb) => `${Math.round((mb / 1024) * 10) / 10} GB`;
+const snapHalf = (v) => Math.round(v * 2) / 2;
+
 export async function render(ctx) {
-  const node = h('div');
-  const host = h('div');
-  // Inside the host, which the first paint replaces; beside it, the
-  // loading line stayed on the page for good.
-  mount(node, host);
-  mount(host, loadingFox('Measuring the host'));
+  const node = h('div.tune');
+  mount(node, loadingFox('Measuring the host'));
 
   let plan = null;
   let props = null;
   let port = null;
-  let heap = 0;
+  let portsInfo = null;
   const flagState = new Map();
   const propEdits = new Map();
   let propGroup = '';
   let propQuery = '';
 
-  // What the user has taken over. Advice that lands after somebody has
+  // What the person has taken over. Advice that lands after somebody has
   // started editing must never overwrite their choice.
-  let touchedHeap = false;
+  let touchedMem = false;
   let touchedFlags = false;
   let adviceState = 'idle';       // idle | thinking | done
   let adviceError = '';
   let slider = null;
-  const ofudaHost = h('div');
-  // "How it is running": its own host, loaded after the first paint so the
-  // reading (which reads files off the node) never holds the tab up.
-  const perfHost = h('div');
+  let mode = 'total';             // 'total' | 'heap' -- see the note above
+  let value = 4;                  // GB, in whichever mode is showing
   let perf = null;
   const perfPick = new Set();
   let pregenRadius = 2000;
-  // Live echoes of the heap number, updated by the slider without a
-  // repaint: the Proposed tile and the Apply summary both used to go stale
-  // the moment the slider moved.
-  let echoes = [];
+
+  /* --- the sections ------------------------------------------ */
+  const hosts = {};
+  const subs = {};
+  const ofudaHost = h('div');
+  const applyHost = h('div.tune-apply', { role: 'region', 'aria-label': 'Unsaved changes' });
+
+  function section(key, ico, title, defOpen) {
+    const body = h('div.tsec-body');
+    const sp = h('span.sp');
+    const el = h('details.panel.tsec', { id: `tune-${key}`,
+      open: prefs.get(`tune.open.${key}`, defOpen) },
+    h('summary', icon(ico, 15), h('h3', title), sp,
+      h('span.tsec-chev', { 'aria-hidden': 'true' }, icon('chevronDown', 14))),
+    body);
+    el.addEventListener('toggle', () => prefs.set(`tune.open.${key}`, el.open));
+    hosts[key] = body;
+    subs[key] = sp;
+    return el;
+  }
+
+  function jump(key) {
+    const el = node.querySelector(`#tune-${key}`);
+    if (!el) return;
+    el.open = true;
+    el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
 
   async function load() {
     try {
-      [plan, props, port] = await Promise.all([
+      [plan, props, port, portsInfo] = await Promise.all([
         api.get(`/api/instances/${ctx.id}/optimize`),
         api.get(`/api/instances/${ctx.id}/properties`),
         api.get(`/api/instances/${ctx.id}/port`),
+        api.get(`/api/instances/${ctx.id}/ports`).catch(() => null),
       ]);
     } catch (e) {
-      mount(host, h('div.note.bad', e.message));
+      mount(node, h('div.note.bad', e.message));
+      return false;
+    }
+    flagState.clear();
+    for (const f of plan.flags || []) flagState.set(f.flag, f.enabled ?? f.applied);
+    startMemory();
+    touchedMem = false;
+    touchedFlags = false;
+    return true;
+  }
+
+  function build() {
+    mount(node,
+      h('nav.tune-nav', { 'aria-label': 'Tune sections' },
+        ...[['memory', 'Memory'], ['network', 'Network and ports'],
+          ['running', 'How it runs'], ['flags', 'JVM flags'],
+          ['properties', 'server.properties'], ['advanced', 'Advanced']]
+          .map(([key, label]) => h('button.chip', {
+            type: 'button', onclick: () => jump(key),
+          }, label))),
+      section('memory', 'cpu', 'Memory', true),
+      section('network', 'globe', 'Network and ports', true),
+      section('running', 'activity', 'How it is running', false),
+      section('flags', 'bolt', 'JVM flags', false),
+      section('properties', 'sliders', 'server.properties', false),
+      section('advanced', 'wrench', 'Advanced', false),
+      applyHost);
+    paintMemory();
+    paintNetwork();
+    paintFlags();
+    paintProps();
+    paintAdvanced();
+    paintApply();
+    mount(hosts.running, h('div.skel', { style: { height: '64px' } }));
+  }
+
+  /* ============================================================
+     MEMORY
+     ============================================================ */
+
+  const ov = () => (plan.container || {}).overhead || {};
+  const byMods = () => {
+    const o = ov();
+    return Math.min(o.mods_max_mb ?? 3072,
+      (o.min_mb ?? 768) + (o.per_mod_mb ?? 2.5) * (o.mod_count ?? plan.mod_count ?? 0));
+  };
+  // The same sums as app/specs.py, so the split shown is the split applied.
+  const overheadFor = (heapMb) => Math.max(ov().min_mb ?? 768,
+    heapMb * (ov().share ?? 0.2), byMods());
+  const heapForTotal = (totalMb) => {
+    const fit = Math.min(totalMb - byMods(), totalMb / (1 + (ov().share ?? 0.2)));
+    return Math.max(512, Math.floor(fit / 256) * 256);
+  };
+  function split() {
+    if (mode === 'total') {
+      const total = value * 1024;
+      const heap = heapForTotal(total);
+      return { total, heap, java: total - heap };
+    }
+    const heap = value * 1024;
+    const java = overheadFor(heap);
+    return { total: heap + java, heap, java };
+  }
+
+  /* Where the slider starts: what is applied now, in the mode it was set
+     in -- not the recommendation, which used to be shown as if it were
+     the server's current setting. */
+  function startMemory() {
+    const box = plan.container || {};
+    const current = plan.current || {};
+    mode = box.mode === 'heap' ? 'heap' : 'total';
+    const memMb = Number(box.memory_mb) || 0;
+    const heapMb = Number(box.heap_mb) || Number(current.xmx_mb) || 0;
+    if (mode === 'total' && memMb) value = snapHalf(memMb / 1024);
+    else if (mode === 'heap' && heapMb) value = snapHalf(heapMb / 1024);
+    else {
+      const suggested = (plan.memory?.heap_gb || 4) * 1024;
+      value = snapHalf((mode === 'total' ? suggested + overheadFor(suggested)
+        : suggested) / 1024);
+    }
+  }
+
+  const memEcho = { line: null, bar: null, heapSeg: null, javaSeg: null };
+
+  function drawSplit() {
+    const s = split();
+    const host = plan.host || {};
+    const total = Number(host.total_ram_gb) || 0;
+    const warnAt = (plan.container?.warn_share ?? 0.85) * total * 1024;
+    const heapPct = Math.max(4, Math.min(96, (s.heap / s.total) * 100));
+    if (memEcho.heapSeg) memEcho.heapSeg.style.flexBasis = `${heapPct}%`;
+    if (memEcho.heapSeg) memEcho.heapSeg.textContent = `heap ${gb(s.heap)}`;
+    if (memEcho.javaSeg) memEcho.javaSeg.textContent = `Java ${gb(s.java)}`;
+    if (memEcho.line) {
+      const used = total - (Number(host.available_ram_gb) || total);
+      const warn = total && s.total > warnAt;
+      memEcho.line.className = warn ? 'note warn' : 'sldr-help';
+      memEcho.line.textContent = (mode === 'total'
+        ? `This server holds at most ${gb(s.total)}, exactly as set. ${gb(s.heap)} of `
+          + `it is heap; ${gb(s.java)} is kept for Java around the heap`
+        : `A ${gb(s.heap)} heap makes a server of ${gb(s.total)}: Java needs `
+          + `${gb(s.java)} around the heap`)
+        + (ov().mod_count ? ` with ${ov().mod_count} mods.` : '.')
+        + (warn ? ` This machine has ${total} GB`
+          + (used >= 0.5 ? `; other apps use about ${used.toFixed(0)}` : '')
+          + '. It is set as asked; it may be squeezed.' : '');
+    }
+  }
+
+  function paintMemory() {
+    const host = plan.host || {};
+    const mem = plan.memory || {};
+    const current = plan.current || {};
+    const total = Number(host.total_ram_gb) || 0;
+    const top = mem.unmeasured || !total ? Math.max(16, Math.ceil(value * 2))
+      : Math.max(1.5, Math.floor(total * 2) / 2);
+    const s = split();
+    subs.memory.textContent = mode === 'total' ? `${gb(s.total)} in all`
+      : `${gb(s.heap)} heap`;
+
+    slider = shrineRange({
+      label: mode === 'total' ? 'Memory for this server' : 'Heap (-Xmx)',
+      min: mode === 'total' ? 1.5 : 1,
+      max: top,
+      snap: 0.5,
+      value,
+      ariaLabel: mode === 'total' ? 'Total memory in gigabytes'
+        : 'Heap size in gigabytes',
+      format: (v) => `${v} GB`,
+      capLabel: mem.unmeasured || !total ? 'no measured total' : `machine ${total} GB`,
+      oninput: (v) => {
+        value = v;
+        touchedMem = true;
+        const now = split();
+        subs.memory.textContent = mode === 'total' ? `${gb(now.total)} in all`
+          : `${gb(now.heap)} heap`;
+        drawSplit();
+        paintApply();
+      },
+    });
+
+    memEcho.heapSeg = h('span.ms-heap');
+    memEcho.javaSeg = h('span.ms-java');
+    memEcho.bar = h('div.memsplit', { 'aria-hidden': 'true' }, memEcho.heapSeg, memEcho.javaSeg);
+    memEcho.line = h('div.sldr-help');
+
+    const live = ctx.stats?.memory || null;
+    const running = !!ctx.stats?.running;
+
+    mount(hosts.memory,
+      mem.unmeasured
+        ? h('div.note.bad', h('b', "This machine's memory could not be read"),
+          (mem.warnings || []).join(' '))
+        : (mem.warnings || []).length
+          ? h('div.note.warn', h('b', mem.capped_by_host
+            ? 'The pack asks for more than this machine can give' : 'Worth knowing'),
+          h('ul', { style: { margin: '4px 0 0 18px' } },
+            ...mem.warnings.map((w) => h('li', w))))
+          : null,
+      h('div.memmode',
+        segmented([
+          { value: 'total', label: 'Exact total' },
+          { value: 'heap', label: 'Heap only' },
+        ], mode, (v) => {
+          if (v === mode) return;
+          const now = split();
+          mode = v;
+          value = snapHalf((v === 'total' ? now.total : now.heap) / 1024);
+          touchedMem = true;
+          paintMemory();
+          paintApply();
+        }, 'How memory is set'),
+        h('p.muted', mode === 'total'
+          ? 'The server holds exactly this much. Recommended: what you set is what '
+            + 'it uses, and the heap is sized to fit.'
+          : 'You set -Xmx; the server is that plus room for Java around it, so it '
+            + 'holds more than the number set here.')),
+      slider.node,
+      memEcho.bar,
+      memEcho.line,
+      h('div.kpis', { style: { marginTop: '14px' } },
+        stat('Now', current.xmx_mb ? `${gb(current.xmx_mb)} heap` : 'not set',
+          plan.container?.memory_mb ? `server limit ${gb(plan.container.memory_mb)}`
+            : 'no limit recorded'),
+        stat('In use', live && running && live.heap_used
+          ? `${gb(live.heap_used / 1048576)}` : running ? 'measuring' : '—',
+        live && running && live.heap_percent !== null && live.heap_percent !== undefined
+          ? `${Math.round(live.heap_percent)}% of the heap, after the last collection`
+          : running ? 'appears after Java\'s first collection' : 'not running'),
+        stat('Suggested', mem.unmeasured ? '—' : `${mem.heap_gb} GB heap`,
+          mem.source === 'ai' ? 'chosen by the assistant'
+            : (mem.basis || `${plan.mod_count} mods`)),
+        stat('Machine', total ? `${total} GB` : 'unknown',
+          total ? `${host.available_ram_gb ?? '?'} GB free now` : 'set HOST_RAM_GB')),
+      !mem.unmeasured && mem.heap_gb ? h('div.btnrow', { style: { marginTop: '10px' } },
+        h('button.btn.sm.ghost', {
+          onclick: () => {
+            const heapMb = mem.heap_gb * 1024;
+            value = mode === 'total' ? snapHalf((heapMb + overheadFor(heapMb)) / 1024)
+              : mem.heap_gb;
+            touchedMem = true;
+            paintMemory();
+            paintApply();
+          },
+        }, icon('check', 13), h('span', 'Use the suggestion'))) : null,
+      h('div', { style: { marginTop: '14px' } }, ofudaHost),
+      !plan.jvm_file_supported && plan.note
+        ? h('div.note', { style: { marginTop: '10px' } }, plan.note) : null);
+    drawSplit();
+    paintOfuda();
+  }
+
+  /* ============================================================
+     NETWORK AND PORTS
+     ============================================================ */
+
+  function paintNetwork() {
+    const addons = portsInfo?.addons || [];
+    const clashes = addons.filter((a) => a.clash).length;
+    subs.network.textContent = `:${port.record_port ?? '?'}`
+      + (addons.length ? ` · ${addons.length} more` : '')
+      + (clashes ? ` · ${clashes} clash` : '');
+
+    const joinInput = h('input.inp', {
+      value: ctx.detail?.join_address || '',
+      placeholder: ctx.detail?.join_host
+        ? `${ctx.detail.join_host}${port.record_port === 25565 ? '' : `:${port.record_port}`}`
+          + ' (the panel\'s)'
+        : 'play.example.net or 203.0.113.7:25565',
+      'aria-label': 'Join address',
+      maxLength: 260,
+    });
+
+    mount(hosts.network,
+      port.mismatch
+        ? h('div.note.bad', h('b', 'The server record and server.properties disagree'),
+          port.note) : null,
+
+      h('div.netgrid',
+        h('div.netcell',
+          h('div.nc-lbl', 'Game port'),
+          h('div.nc-row',
+            h('input.inp', {
+              id: 'portinput', type: 'number', min: 1024, max: 65535,
+              value: port.record_port ?? 25565, inputMode: 'numeric',
+              'aria-label': 'Game port',
+            }),
+            h('button.btn.sm', { onclick: savePort }, hl(), icon('save', 13),
+              h('span', 'Save'))),
+          h('div.help', 'TCP and UDP. Written to server.properties and the server '
+            + 'record together.'),
+          port.in_use_by_others?.length
+            ? h('div.help', 'Also in use: ' + port.in_use_by_others
+              .map((o) => `${o.name} :${o.port}`).join(', ')) : null,
+          port.taken_by_apps?.length
+            ? h('div.help', 'Held by other apps here: ' + port.taken_by_apps
+              .map((r) => (r.from === r.to ? `${r.from}` : `${r.from}–${r.to}`)
+                + ` (${r.by})`).join(', ')) : null),
+
+        h('div.netcell',
+          h('div.nc-lbl', 'Join address'),
+          h('div.nc-row', joinInput,
+            h('button.btn.sm', {
+              onclick: async (e) => {
+                const btn = e.currentTarget;
+                btn.classList.add('busy');
+                try {
+                  const r = await api.post(`/api/instances/${ctx.id}/address`,
+                    { address: joinInput.value });
+                  ctx.detail.join_address = r.join_address;
+                  toast(r.join_address ? `Players join with ${r.join_address}.`
+                    : r.resolved ? `Back to the panel's address: ${r.resolved}.`
+                      : 'Cleared. The address shown is this browser\'s host name.', 'ok');
+                  ctx.reload?.().catch(() => {});
+                } catch (err) { toastError(err); }
+                btn.classList.remove('busy');
+              },
+            }, hl(), icon('save', 13), h('span', 'Save'))),
+          h('div.help', 'What players type to connect: a host name or IP, with a port '
+            + 'if it is not the game port (a relay or tunnel usually gives you both). '
+            + 'Blank uses the panel\'s address, set by an admin in the Gate.'))),
+
+      h('div.netchecks',
+        h('label.check',
+          h('input', { type: 'checkbox', checked: !!port.auto,
+            onchange: (e) => setAutoPort(e.target.checked) }),
+          h('span', h('b', 'Pick a free port at each start'),
+            ' — keeps this port if it is free, otherwise the next free one.')),
+        h('label.check',
+          h('input', { type: 'checkbox', checked: !!port.auto_start,
+            onchange: (e) => setAutoStart(e.target, e.target.checked) }),
+          h('span', h('b', 'Start by itself'),
+            ' — when this machine comes up, and again after a crash.'))),
+
+      h('div.portlist-hd',
+        h('h4', 'Add-on ports'),
+        h('span.muted', 'Voice chat, Bedrock, web maps — each on a port of its own')),
+      !portsInfo
+        ? h('div.note.warn', 'Could not read the add-on ports just now.')
+        : !addons.length
+          ? h('p.muted', { style: { fontSize: '13px' } },
+            'Nothing here opens a port besides the game port. Install Simple Voice Chat, '
+            + 'Geyser, Dynmap, BlueMap or squaremap and it is listed here to set.')
+          : h('div.portlist', ...addons.map(portRow)),
+      h('p.muted', { style: { fontSize: '11.5px', marginTop: '10px' } },
+        'Each port is opened for this server only, on the same number inside and out. '
+        + 'If the machine is behind a router, forward these too. Changes take effect at '
+        + 'the next start.'));
+  }
+
+  function portRow(a) {
+    const input = h('input.inp', {
+      type: 'number', min: 1024, max: 65535, value: a.port ?? '',
+      inputMode: 'numeric', disabled: !a.editable || a.shares_game_port,
+      'aria-label': `${a.name} port`,
+    });
+    const send = async (body, btn) => {
+      btn?.classList.add('busy');
+      try {
+        const r = await api.post(`/api/instances/${ctx.id}/ports`, { key: a.key, ...body });
+        toast(`${a.name} is on ${a.proto.toUpperCase()} ${r.port} from the next start.`, 'ok');
+        portsInfo = await api.get(`/api/instances/${ctx.id}/ports`);
+        paintNetwork();
+      } catch (e) {
+        if (e.status === 409 && /already/.test(e.message) && body.port) {
+          const ok = await confirmDialog({
+            title: 'That port is taken', message: e.message,
+            confirmLabel: 'Use it anyway', danger: true,
+          });
+          if (ok) await send({ ...body, force: true });
+        } else toastError(e);
+      }
+      btn?.classList.remove('busy');
+    };
+    return h(`div.portrow${a.clash ? '.clash' : ''}`,
+      h('div.ptr-who',
+        h('div.ptr-name', a.name, pill(a.proto.toUpperCase(), 'ghost'),
+          a.off ? pill('switched off', 'dead') : null,
+          a.clash ? pill('clash', 'bad', `Port ${a.port} is ${a.clash}`) : null),
+        h('div.ptr-what', a.shares_game_port ? `${a.what} Shares the game port.` : a.what),
+        a.clash ? h('div.ptr-what.bad', `Port ${a.port} is already ${a.clash}.`) : null,
+        !a.configured ? h('div.ptr-what', a.editable
+          ? 'No config file yet: BlessForge writes one when you save.'
+          : 'Not run yet, so on its default. Start the server once to set it here.') : null),
+      h('div.ptr-set',
+        input,
+        h('button.btn.sm.ghost', {
+          disabled: !a.editable || a.shares_game_port,
+          title: 'The next port nothing else here uses',
+          onclick: (e) => send({ auto: true }, e.currentTarget),
+        }, h('span', 'Pick free')),
+        h('button.btn.sm', {
+          disabled: !a.editable || a.shares_game_port,
+          onclick: (e) => send({ port: Number(input.value) }, e.currentTarget),
+        }, hl(), h('span', 'Save')),
+        a.key === 'voicechat'
+          ? h('a.btn.sm.ghost', { href: `#/i/${ctx.id}/voice`, title: 'Voice chat settings' },
+            icon('sliders', 13))
+          : null));
+  }
+
+  /* ============================================================
+     JVM FLAGS
+     ============================================================ */
+
+  function flagCount() {
+    return (plan.flags || []).filter((f) => flagState.get(f.flag)).length;
+  }
+
+  function paintFlags() {
+    subs.flags.textContent = `${flagCount()} of ${(plan.flags || []).length} on`;
+    const current = plan.current || {};
+    mount(hosts.flags,
+      h('p.muted', { style: { fontSize: '13px' } },
+        'Aikar\'s set, adjusted for this heap and core count. Anything you untick is '
+        + 'left out of what is written. Changes wait in the bar below until you apply.'),
+      h('div.tsec-scroll', ...(plan.flags || []).map(flagRow)),
+      current.extra_flags?.length
+        ? h('div.note', { style: { marginTop: '12px' } },
+          h('b', 'Flags already set that this proposal does not manage'),
+          current.extra_flags.join(' '))
+        : null);
+  }
+
+  const PRETOUCH = '-XX:+AlwaysPreTouch';
+
+  function flagRow(f) {
+    const on = !!flagState.get(f.flag);
+    const fromAi = f.source === 'ai';
+    const row = h(`label.flagrow${on ? '.on' : ''}${fromAi ? '.ai' : ''}`,
+      h('input', {
+        type: 'checkbox', checked: on,
+        onchange: (e) => {
+          flagState.set(f.flag, e.target.checked);
+          touchedFlags = true;
+          row.classList.toggle('on', e.target.checked);
+          subs.flags.textContent = `${flagCount()} of ${(plan.flags || []).length} on`;
+          paintApply();
+        },
+      }),
+      h('div', { style: { minWidth: 0 } },
+        h('div.mono.wrapany.fr-flag', f.flag),
+        h('div.muted.fr-why', f.why || f.description || ''),
+        f.flag === PRETOUCH
+          ? h('div.fr-why', 'With this on, Java claims the whole heap at start, so the '
+            + 'process looks full from the first second. The Memory gauge reads the '
+            + 'heap\'s real use instead, from Java\'s own account.')
+          : null,
+        f.applied ? pill('already set', 'ok') : null,
+        fromAi ? pill('assistant', 'gold',
+          'The deterministic optimizer proposed something else here') : null,
+        fromAi && f.optimizer_flag && f.optimizer_flag !== f.flag
+          ? h('span.src-why', `The optimizer had ${f.optimizer_flag}.`) : null));
+    return row;
+  }
+
+  /* ============================================================
+     SERVER.PROPERTIES
+     ============================================================ */
+
+  const propList = h('div.tsec-scroll.props');
+  const propSave = h('div');
+
+  function paintProps() {
+    subs.properties.textContent = `${props.count} keys`;
+    const recommended = (plan.properties || []).filter((p) => !p.applied);
+    mount(hosts.properties,
+      recommended.length
+        ? h('div.note', { style: { marginBottom: '12px' } },
+          h('b', `${recommended.length} performance setting${recommended.length > 1 ? 's' : ''} `
+            + 'suggested'),
+          h('div.mono', { style: { fontSize: '11.5px', margin: '4px 0 8px' } },
+            recommended.map((p) => `${p.key} = ${p.value}`).join(' · ')),
+          h('button.btn.sm', { onclick: applyRecommendedProps }, hl(), icon('check', 13),
+            h('span', 'Apply them')))
+        : null,
+      h('div.listbar', { style: { position: 'static', marginBottom: '10px' } },
+        h('input.inp.grow', {
+          type: 'search', placeholder: 'Search keys…', 'data-keep': 'prop-filter',
+          'aria-label': 'Search server.properties keys', value: propQuery,
+          oninput: debounce((e) => { propQuery = e.target.value; paintPropList(); }, 160),
+        }),
+        h('select.inp', {
+          style: { maxWidth: '200px' }, 'aria-label': 'Group',
+          onchange: (e) => { propGroup = e.target.value; paintPropList(); },
+        },
+        h('option', { value: '' }, 'Every group'),
+        ...(props.groups || []).map((g) => h('option', {
+          value: g.name, selected: g.name === propGroup,
+        }, `${g.name} (${g.count})`)))),
+      propList,
+      propSave);
+    paintPropList();
+    paintPropSave();
+  }
+
+  function paintPropList() {
+    const q = propQuery.trim().toLowerCase();
+    const shown = (props.items || []).filter((p) => {
+      if (propGroup && p.group !== propGroup) return false;
+      if (!q) return true;
+      return p.key.includes(q) || (p.description || '').toLowerCase().includes(q);
+    });
+    mount(propList, ...(shown.length ? shown.slice(0, 300).map(propRow)
+      : [h('p.muted', { style: { padding: '12px' } }, 'No key matches that.')]));
+  }
+
+  function paintPropSave() {
+    mount(propSave, propEdits.size
+      ? h('div.btnrow', { style: { marginTop: '12px' } },
+        h('button.btn.sm.primary', { onclick: saveProps }, hl(), icon('save', 13),
+          h('span', `Save ${propEdits.size} change${propEdits.size > 1 ? 's' : ''}`)),
+        h('button.btn.sm.ghost', {
+          onclick: () => { propEdits.clear(); paintPropList(); paintPropSave(); },
+        }, h('span', 'Discard')))
+      : null);
+  }
+
+  function propRow(p) {
+    const edited = propEdits.has(p.key);
+    const value0 = edited ? propEdits.get(p.key) : p.value;
+    let row;
+    const mark = (v) => {
+      if (String(v) === String(p.value)) propEdits.delete(p.key);
+      else propEdits.set(p.key, v);
+      row.classList.toggle('edited', propEdits.has(p.key));
+      paintPropSave();
+    };
+    let control;
+    if (p.guarded) {
+      control = h('div', h('input.inp', { value: value0, disabled: true, 'aria-label': p.key }),
+        h('div.help', p.guarded));
+    } else if (p.type === 'bool') {
+      const label = h('span', String(value0));
+      control = h('label.switch',
+        h('input', {
+          type: 'checkbox', checked: String(value0) === 'true', 'aria-label': p.key,
+          onchange: (e) => {
+            const v = e.target.checked ? 'true' : 'false';
+            label.textContent = v;
+            mark(v);
+          },
+        }), h('span.track'), label);
+    } else if (p.choices?.length) {
+      control = h('select.inp', {
+        'aria-label': p.key, onchange: (e) => mark(e.target.value),
+      }, ...p.choices.map((c) => h('option', {
+        value: c, selected: String(c) === String(value0),
+      }, c)));
+    } else {
+      control = h('input.inp', {
+        value: value0, type: p.type === 'int' ? 'number' : 'text',
+        inputMode: p.type === 'int' ? 'numeric' : null, 'aria-label': p.key,
+        oninput: (e) => mark(e.target.value),
+      });
+    }
+    row = h(`div.proprow${edited ? '.edited' : ''}`,
+      h('div', { style: { minWidth: 0 } },
+        h('div.mono.wrapany.prop-key', p.key,
+          h('span.prop-changed', 'changed'),
+          p.absent ? pill('not in the file', 'dead') : null,
+          !p.known ? pill('added by a mod', 'plum') : null),
+        p.description ? h('div.muted.prop-desc', p.description) : null),
+      control);
+    return row;
+  }
+
+  /* ============================================================
+     ADVANCED
+     ============================================================ */
+
+  function paintAdvanced() {
+    subs.advanced.textContent = plan.container?.cpuset ? `cores ${plan.container.cpuset}` : '';
+    mount(hosts.advanced,
+      h('div.field',
+        h('label', 'Pin to cores (optional)'),
+        h('input.inp', {
+          id: 'cpusetinput', placeholder: 'e.g. 0-3', inputMode: 'numeric',
+          value: plan.container?.cpuset || '', style: { maxWidth: '220px' },
+          onchange: (e) => saveCpuset(e.target.value),
+        }),
+        h('div.help', 'Keeps a big pack on these cores. Blank: any core. From the next '
+          + 'start.')));
+  }
+
+  /* ============================================================
+     THE APPLY BAR
+     ============================================================ */
+
+  function paintApply() {
+    if (!touchedMem && !touchedFlags) {
+      applyHost.classList.remove('on');
+      mount(applyHost);
       return;
     }
-    heap = plan.memory?.heap_gb || 4;
+    const s = split();
+    const parts = [];
+    if (touchedMem) {
+      parts.push(mode === 'total' ? `memory ${gb(s.total)} in all (${gb(s.heap)} heap)`
+        : `heap ${gb(s.heap)} (server ${gb(s.total)})`);
+    }
+    if (touchedFlags) parts.push(`${flagCount()} JVM flags`);
+    applyHost.classList.add('on');
+    mount(applyHost,
+      h('div.ta-words', h('b', 'Waiting to apply: '), parts.join(' · '),
+        h('span.muted', ' — takes effect at the next restart')),
+      h('button.btn.sm.ghost', { onclick: discard }, h('span', 'Discard')),
+      h('button.btn.sm.primary', { onclick: apply }, hl(), icon('bolt', 13),
+        h('span', 'Apply')));
+  }
+
+  function discard() {
+    flagState.clear();
     for (const f of plan.flags || []) flagState.set(f.flag, f.enabled ?? f.applied);
-    paint();
+    startMemory();
+    touchedMem = false;
+    touchedFlags = false;
+    paintMemory();
+    paintFlags();
+    paintApply();
+  }
+
+  async function apply() {
+    const flags = [...flagState.entries()].filter(([, on]) => on).map(([f]) => f);
+    let body;
+    if (touchedMem) {
+      body = mode === 'total' ? { memory_gb: value, flags } : { heap_gb: value, flags };
+    } else {
+      const box = plan.container || {};
+      const heapMb = Number(box.heap_mb) || Number(plan.current?.xmx_mb) || 0;
+      body = box.mode === 'total' && box.memory_mb
+        ? { memory_gb: box.memory_mb / 1024, flags }
+        : { heap_gb: heapMb ? heapMb / 1024 : value, flags };
+    }
+    const btn = applyHost.querySelector('.btn.primary');
+    btn?.classList.add('busy');
+    try {
+      const res = await api.post(`/api/instances/${ctx.id}/optimize`, body);
+      const m = res.memory || {};
+      toast(m.memory_mb
+        ? `Saved: ${gb(m.memory_mb)} in all, ${gb(m.heap_mb)} heap, ${flags.length} flags. `
+          + 'Restart for it to take effect.'
+        : `Saved ${flags.length} flags. Restart for them to take effect.`,
+      'ok', { timeout: 8000 });
+      (res.warnings || []).forEach((w) => toast(w, 'warn', { timeout: 9000 }));
+      if (await load()) {
+        paintMemory();
+        paintFlags();
+        paintApply();
+        askAdvice();
+      }
+    } catch (e) {
+      toastError(e, 'Could not apply');
+      btn?.classList.remove('busy');
+    }
   }
 
   /* --- the assistant, in the background ------------------------------
@@ -109,10 +755,6 @@ export async function render(ctx) {
       if (res?.plan) adopt(res.plan);
       else paintOfuda();
     } catch (e) {
-      // Deliberately silent: no toast. The deterministic numbers on screen
-      // are correct, and a toast would make a non-event look like a
-      // failure. It is still recorded, because the ofuda has to be able to
-      // say why nothing changed.
       adviceState = 'done';
       adviceError = e?.message || 'the request failed';
       paintOfuda();
@@ -122,294 +764,151 @@ export async function render(ctx) {
   function adopt(next) {
     // Never yank the control out from under a live drag.
     if (slider?.busy()) { setTimeout(() => adopt(next), 300); return; }
-    if (!touchedHeap) heap = next.memory?.heap_gb || heap;
     const keep = new Map(flagState);
     plan = next;
     flagState.clear();
     for (const f of plan.flags || []) {
-      flagState.set(f.flag,
-        touchedFlags && keep.has(f.flag) ? keep.get(f.flag)
-          : (f.enabled ?? f.applied));
+      flagState.set(f.flag, touchedFlags && keep.has(f.flag) ? keep.get(f.flag)
+        : (f.enabled ?? f.applied));
     }
-    paint();
+    if (!touchedMem) startMemory();
+    paintMemory();
+    paintFlags();
   }
 
-  function paint() {
-    const hostSpecs = plan.host || {};
-    const mem = plan.memory || {};
-    const current = plan.current || {};
-    echoes = [];
+  /* --- saving the rest --------------------------------------------- */
 
-    // On the unmeasured path `ceiling_gb` is not a ceiling — it is the
-    // configured default wearing one, and capping the slider there is what
-    // stopped anyone following the advice directly underneath it ("pick a
-    // number you know the machine has"). With nothing measured there is
-    // nothing to strain against either, so the rope simply runs longer.
-    // The heap is the person's to set, up to everything the machine has:
-    // the ceiling is a suggestion shown beside it, never the end of the
-    // slider. The container follows the heap (app/heap.py), so the limit it
-    // will get is shown live under it.
-    const total = Number(hostSpecs.total_ram_gb) || 0;
-    const top = mem.unmeasured || !total
-      ? Math.max(16, Math.ceil(heap * 2)) : Math.max(1, Math.floor(total * 2) / 2);
-    const box = plan.container || {};
-    const containerLine = h('div.sldr-help');
-    const sizeNote = () => {
-      const o = box.overhead || {};
-      const mb = heap * 1024;
-      const byMods = Math.min(o.mods_max_mb ?? 3072,
-        (o.min_mb ?? 768) + (o.per_mod_mb ?? 2.5) * (o.mod_count ?? plan.mod_count ?? 0));
-      const extra = Math.max(o.min_mb ?? 768, mb * (o.share ?? 0.2), byMods);
-      const gb = (mb + extra) / 1024;
-      const used = total - (Number(hostSpecs.available_ram_gb) || total);
-      const warn = total && gb > total * (box.warn_share ?? 0.85);
-      containerLine.className = warn ? 'note warn' : 'sldr-help';
-      containerLine.textContent = `Container: ${gb.toFixed(1)} GB — the heap plus `
-        + `${(extra / 1024).toFixed(1)} GB for Java around it`
-        + (o.mod_count ? ` with ${o.mod_count} mods` : '') + '.'
-        + (warn ? ` This machine has ${total} GB`
-          + (used >= 0.5 ? `; other apps use about ${used.toFixed(0)}` : '')
-          + '. It is set as asked; it may be squeezed.' : '');
-    };
-    sizeNote();
-    slider = shrineRange({
-      label: 'Heap',
-      min: 1,
-      max: top,
-      snap: 0.5,
-      value: heap,
-      ariaLabel: 'Heap size in gigabytes',
-      format: (v) => `${v} GB`,
-      capLabel: mem.unmeasured || !total ? 'no measured total' : `machine ${total} GB`,
-      oninput: (v) => {
-        heap = v;
-        touchedHeap = true;
-        for (const n of echoes) {
-          n.textContent = n.dataset.fmt.replace('%', String(v));
-        }
-        sizeNote();
-      },
-    });
-
-    mount(host,
-      h('div.split.wide-aside',
-        h('div', { style: { display: 'grid', gap: '18px' } },
-          perfHost,
-          /* --- memory ------------------------------------------ */
-          h('div.panel',
-            h('header', icon('cpu', 15), h('h3', 'Memory'),
-              h('span.sp', `${hostSpecs.total_ram_gb ?? '?'} GB host`)),
-            h('div.pad',
-              mem.unmeasured
-                ? h('div.note.bad', { style: { marginBottom: '14px' } },
-                  h('b', "This machine's memory could not be read"),
-                  (mem.warnings || []).join(' '))
-                : (mem.warnings || []).length
-                  ? h('div.note.warn', { style: { marginBottom: '14px' } },
-                    h('b', mem.capped_by_host
-                      ? 'The pack asks for more than this machine can give'
-                      : 'Worth knowing'),
-                    h('ul', { style: { margin: '4px 0 0 18px' } },
-                      ...mem.warnings.map((w) => h('li', w))))
-                  : null,
-              h('div.kpis', { style: { marginBottom: '16px' } },
-                stat('Host RAM',
-                  hostSpecs.total_ram_gb
-                    ? `${hostSpecs.total_ram_gb} GB` : 'unknown',
-                  hostSpecs.total_ram_gb
-                    ? `${hostSpecs.available_ram_gb ?? '?'} GB free now`
-                    : 'set HOST_RAM_GB',
-                  hostSpecs.total_ram_gb ? '' : 'warn'),
-                stat('CPUs', String(hostSpecs.cpu_count ?? '?'),
-                  hostSpecs.source === 'env' ? 'declared, not measured'
-                    : 'measured in this container'),
-                stat('Currently', current.xmx_mb
-                  ? `${(current.xmx_mb / 1024).toFixed(1)} GB`
-                  : 'not set', current.exists
-                  ? 'from user_jvm_args.txt' : 'from the launch command'),
-                stat('Proposed', echo('% GB'),
-                  mem.source === 'ai' ? 'chosen by the assistant'
-                    : (mem.basis || `${plan.mod_count} mods`),
-                  mem.unmeasured ? 'warn' : 'rose'),
-              ),
-              slider.node,
-              containerLine,
-              h('div.sldr-help', mem.unmeasured
-                ? "No ceiling could be computed, because this host's memory "
-                  + 'is unreadable from here. Pick a number you know the '
-                  + 'machine has.'
-                : `Suggested up to ${mem.ceiling_gb} GB — what is free beyond the `
-                  + `${mem.reserve_gb} GB kept for the OS and whatever else is on `
-                  + 'this box. A suggestion, not a limit: the heap you set is the '
-                  + 'one the server gets, and its container is resized with it.'),
-              h('div', { style: { marginTop: '14px' } }, ofudaHost),
-              !plan.jvm_file_supported
-                ? h('div.note', { style: { marginTop: '10px' } }, plan.note)
-                : null,
-            )),
-
-          /* --- flags -------------------------------------------- */
-          h('div.panel',
-            h('header', icon('bolt', 15), h('h3', 'JVM flags'),
-              h('span.sp', `${(plan.flags || []).filter((f) =>
-                flagState.get(f.flag)).length} of ${(plan.flags || []).length} on`)),
-            h('div.pad',
-              h('p.muted', { style: { fontSize: '13px', marginBottom: '12px' } },
-                'Aikar\'s set, adjusted for this heap size and core count. '
-                + 'Each one says what it does; anything you untick is left '
-                + 'untouched rather than removed.'),
-              h('div', { style: { display: 'grid', gap: '8px' } },
-                ...(plan.flags || []).map(flagRow)),
-              current.extra_flags?.length
-                ? h('div.note', { style: { marginTop: '12px' } },
-                  h('b', 'Flags already set that this proposal does not manage'),
-                  current.extra_flags.join(' '))
-                : null,
-            )),
-
-          /* --- properties --------------------------------------- */
-          h('div.panel',
-            h('header', icon('sliders', 15), h('h3', 'server.properties'),
-              h('span.sp', `${props.count} keys`)),
-            h('div.pad',
-              h('div.listbar', { style: { position: 'static', marginBottom: '12px' } },
-                h('input.inp.grow', {
-                  type: 'search', placeholder: 'Search keys…', 'data-keep': 'prop-filter',
-                  'aria-label': 'Search server.properties keys',
-                  oninput: debounce((e) => { propQuery = e.target.value; paint(); }, 160),
-                  value: propQuery,
-                }),
-                h('select.inp', {
-                  style: { maxWidth: '200px' }, 'aria-label': 'Group',
-                  onchange: (e) => { propGroup = e.target.value; paint(); },
-                },
-                  h('option', { value: '' }, 'Every group'),
-                  ...(props.groups || []).map((g) => h('option', {
-                    value: g.name, selected: g.name === propGroup,
-                  }, `${g.name} (${g.count})`)))),
-              h('div', { style: { display: 'grid', gap: '10px' } },
-                ...visibleProps().slice(0, 200).map(propRow)),
-              propEdits.size
-                ? h('div.btnrow', { style: { marginTop: '14px' } },
-                  h('button.btn.sm.primary', { onclick: saveProps },
-                    hl(), icon('save', 13),
-                    h('span', `Save ${propEdits.size} change`
-                      + `${propEdits.size > 1 ? 's' : ''}`)),
-                  h('button.btn.sm.ghost', {
-                    onclick: () => { propEdits.clear(); paint(); },
-                  }, h('span', 'Discard')))
-                : null,
-            )),
-        ),
-
-        /* --- aside -------------------------------------------- */
-        h('div.sticky', { style: { display: 'grid', gap: '18px' } },
-          h('div.panel',
-            h('header', icon('link', 15), h('h3', 'Port')),
-            h('div.pad',
-              port.mismatch
-                ? h('div.note.bad', { style: { marginBottom: '12px' } },
-                  h('b', 'The server record and server.properties disagree'),
-                  port.note)
-                : null,
-              h('div.field',
-                h('label', 'Server port'),
-                h('input.inp', {
-                  id: 'portinput', type: 'number', min: 1024, max: 65535,
-                  value: port.record_port ?? 25565, inputMode: 'numeric',
-                }),
-                h('div.help',
-                  `Server record: ${port.record_port ?? '—'} · `
-                  + `server.properties: ${port.properties_port ?? '—'}`)),
-              port.in_use_by_others?.length
-                ? h('p.muted', { style: { fontSize: '12px' } },
-                  'Also in use: '
-                  + port.in_use_by_others.map((o) => `${o.name} :${o.port}`)
-                    .join(', '))
-                : null,
-              port.taken_by_apps?.length
-                ? h('p.muted', { style: { fontSize: '12px' } },
-                  'Taken by another app on this machine: '
-                  + port.taken_by_apps.map((r) => (r.from === r.to
-                    ? `${r.from}` : `${r.from}–${r.to}`) + ` (${r.by})`).join(', '))
-                : null,
-              h('label.check', { style: { display: 'flex', gap: '8px', margin: '8px 0' } },
-                h('input', {
-                  type: 'checkbox', checked: !!port.auto,
-                  onchange: (e) => setAutoPort(e.target.checked),
-                }),
-                h('span', 'Port: automatic — at each start, this port if it is '
-                  + 'free, otherwise the first free one (in the range when it can)')),
-              h('label.check', { style: { display: 'flex', gap: '8px', margin: '8px 0' } },
-                h('input', {
-                  type: 'checkbox', checked: !!port.auto_start,
-                  onchange: (e) => setAutoStart(e.target, e.target.checked),
-                }),
-                h('span', 'Start by itself — when this machine or its node comes up, '
-                  + 'and again after a crash. One server per port.')),
-              h('button.btn.sm.block', { onclick: savePort },
-                hl(), icon('save', 13), h('span', 'Set the port in both places')),
-              h('div.field', { style: { marginTop: '12px' } },
-                h('label', 'Pin to cores (optional)'),
-                h('input.inp', {
-                  id: 'cpusetinput', placeholder: 'e.g. 0-3', inputMode: 'numeric',
-                  value: plan.container?.cpuset || '',
-                  onchange: (e) => saveCpuset(e.target.value),
-                }),
-                h('div.help', 'Keeps a big pack on these cores. Blank: any core.')),
-              h('p.muted', { style: { fontSize: '11.5px', marginTop: '10px' } },
-                `This node's edge forwards game ports `
-                + `${(port.published_range || []).join('–')}. A port outside `
-                + 'that binds on the node and is unreachable from outside.'),
-            )),
-
-          h('div.panel',
-            h('header', icon('save', 15), h('h3', 'Apply')),
-            h('div.pad', { style: { display: 'grid', gap: '10px' } },
-              h('div.mono.muted', { style: { fontSize: '11.5px' } },
-                echo('% GB heap'),
-                ` · ${(plan.flags || []).filter((f) =>
-                  flagState.get(f.flag)).length} flags`),
-              h('button.btn.primary.block', { onclick: apply },
-                hl(), icon('bolt', 14), h('span', 'Apply memory and flags')),
-              h('p.muted', { style: { fontSize: '11.5px' } },
-                'The server has to be restarted for JVM changes to take '
-                + 'effect. Nothing here touches your world.'),
-              h('hr'),
-              h('button.btn.sm.ghost.block', {
-                onclick: applyRecommendedProps,
-                disabled: !(plan.properties || []).some((p) => !p.applied),
-              }, icon('check', 13),
-                h('span', `Apply ${(plan.properties || [])
-                  .filter((p) => !p.applied).length} performance settings`)),
-              ...(plan.properties || []).filter((p) => !p.applied).slice(0, 5)
-                .map(proposedProp),
-            )),
-        ),
-      ),
-    );
-    paintOfuda();
+  async function applyRecommendedProps() {
+    const updates = {};
+    for (const p of (plan.properties || [])) if (!p.applied) updates[p.key] = p.value;
+    try {
+      await api.post(`/api/instances/${ctx.id}/optimize`, { properties: updates });
+      toast(`${Object.keys(updates).length} performance settings written.`, 'ok');
+      await reloadProps();
+    } catch (e) { toastError(e); }
   }
 
-  /* A text node that follows the heap without a repaint. `fmt` uses %
-     as the placeholder so the same mechanism serves "6 GB" and
-     "6 GB heap". */
-  /* --- how it is running ------------------------------------- */
+  async function reloadProps() {
+    [plan, props] = await Promise.all([
+      api.get(`/api/instances/${ctx.id}/optimize`),
+      api.get(`/api/instances/${ctx.id}/properties`),
+    ]);
+    paintProps();
+  }
 
-  /* The reading of what is in place (app/perf.py): JVM settings that stop
-     the server or slow it, the pack's optimisation mods and what they
-     change, the Paper/Spigot settings worth having, and spark's numbers.
-     Faults are ticked for fixing by default; taste is not. */
+  async function saveProps() {
+    const updates = Object.fromEntries(propEdits);
+    try {
+      const res = await api.post(`/api/instances/${ctx.id}/properties`, { updates });
+      const saved = Object.keys(res.saved || {}).length;
+      toast(`${saved} saved${res.rejected?.length ? `, ${res.rejected.length} rejected` : ''}. `
+        + 'Restart to apply.', res.rejected?.length ? 'warn' : 'ok');
+      (res.rejected || []).forEach((r) => toast(`${r.key}: ${r.reason}`, 'warn', { timeout: 8000 }));
+      propEdits.clear();
+      await reloadProps();
+    } catch (e) { toastError(e); }
+  }
+
+  async function saveCpuset(cpuset) {
+    try {
+      const res = await api.post(`/api/instances/${ctx.id}/cpu`, { cpuset });
+      toast(res.cpuset ? `Pinned to cores ${res.cpuset} from the next start.`
+        : 'Not pinned: any core, from the next start.', 'ok');
+      plan.container = { ...(plan.container || {}), cpuset: res.cpuset };
+      paintAdvanced();
+    } catch (e) { toastError(e); }
+  }
+
+  async function refreshPort() {
+    [port, portsInfo] = await Promise.all([
+      api.get(`/api/instances/${ctx.id}/port`),
+      api.get(`/api/instances/${ctx.id}/ports`).catch(() => portsInfo),
+    ]);
+    paintNetwork();
+  }
+
+  async function setAutoStart(box, enabled) {
+    try {
+      await api.post(`/api/instances/${ctx.id}/autostart`, { enabled });
+      toast(enabled ? 'Starts by itself when its machine comes up, and after a crash.'
+        : 'Starts only when someone starts it.', 'ok');
+      await refreshPort();
+    } catch (e) {
+      box.checked = !enabled;
+      toastError(e);
+    }
+  }
+
+  async function setAutoPort(auto) {
+    try {
+      await api.post(`/api/instances/${ctx.id}/port`, { auto });
+      toast(auto ? 'Port: automatic. A taken port is swapped for a free one at start.'
+        : 'Port: fixed.', 'ok');
+      await refreshPort();
+    } catch (e) { toastError(e); }
+  }
+
+  async function savePort() {
+    const value2 = Number(node.querySelector('#portinput').value);
+    try {
+      const res = await api.post(`/api/instances/${ctx.id}/port`, { port: value2 });
+      toast(`Port ${res.port} written to ${res.updated.join(', ')}.`, 'ok');
+      (res.warnings || []).forEach((w) => toast(w, 'warn', { timeout: 10000 }));
+      await refreshPort();
+      ctx.reload?.().catch(() => {});
+    } catch (e) {
+      if (e.status === 400 && /already used/i.test(e.message)) {
+        const ok = await confirmDialog({
+          title: 'That port is taken', message: e.message,
+          confirmLabel: 'Use it anyway', danger: true,
+        });
+        if (!ok) return;
+        try {
+          const res = await api.post(`/api/instances/${ctx.id}/port`,
+            { port: value2, force: true });
+          toast(`Port ${res.port} set — only one server can actually bind it.`, 'warn');
+          await refreshPort();
+        } catch (err) { toastError(err); }
+        return;
+      }
+      toastError(e);
+    }
+  }
+
+  /* Leaving with something waiting in the apply bar is worth one question. */
+  const guard = (e) => {
+    if (!touchedMem && !touchedFlags && !propEdits.size) return;
+    e.preventDefault();
+    e.returnValue = '';
+  };
+  window.addEventListener('beforeunload', guard);
+
+  /* ============================================================
+     HOW IT IS RUNNING
+     ------------------------------------------------------------
+     The reading of what is in place (app/perf.py): JVM settings
+     that stop the server or slow it, the pack's optimisation mods
+     and what they change, the Paper/Spigot settings worth having,
+     and spark's numbers. Faults are ticked for fixing by default;
+     taste is not. Loaded after the first paint, into its own
+     section, so the reading never holds the tab up.
+     ============================================================ */
   async function loadPerf() {
-    mount(perfHost, h('div.panel', h('div.pad', h('div.skel', { style: { height: '64px' } }))));
     try {
       perf = await api.get(`/api/instances/${ctx.id}/perf`);
     } catch (e) {
-      mount(perfHost, h('div.note.warn', `Could not read how it is running: ${e.message}`));
+      subs.running.textContent = 'could not read';
+      mount(hosts.running, h('div.note.warn', `Could not read how it is running: ${e.message}`));
       return;
     }
     perfPick.clear();
     for (const i of perf.jvm.issues) if (i.fix && i.level === 'bad') perfPick.add(issueKey(i));
+    // A fault opens the section the first time it is seen, unless somebody
+    // has already decided whether they want it open.
+    if (perf.counts.bad && prefs.get('tune.open.running', null) === null) {
+      const el = node.querySelector('#tune-running');
+      if (el) el.open = true;
+    }
     paintPerf();
   }
 
@@ -423,70 +922,71 @@ export async function render(ctx) {
     const modSettings = perf.mod_settings || [];
     const settings = paper.concat(modSettings);
     const s = perf.spark;
-    mount(perfHost, h('div.panel',
-      h('header', icon('activity', 15), h('h3', 'How it is running'),
-        h('span.sp', perf.counts.bad ? `${perf.counts.bad} fault(s)`
-          : perf.counts.warn ? `${perf.counts.warn} to look at` : 'nothing holding it back')),
-      h('div.pad', { style: { display: 'grid', gap: '12px' } },
-        s ? h('div.chiprow',
-          s.tps ? pill(`${s.tps['1m'] ?? s.tps['10s']} TPS`,
-            (s.tps['1m'] ?? 20) >= 19.5 ? 'ok' : 'warn') : null,
-          s.mspt ? pill(`${s.mspt.p95} ms per tick (p95)`,
-            s.mspt.p95 <= 40 ? 'ok' : s.mspt.p95 <= 50 ? 'warn' : 'bad') : null,
-          s.memory_mb ? pill(`heap ${s.memory_mb.percent}% used`, 'ghost') : null,
-          h('span.muted', { style: { fontSize: '12px' } },
-            'measured by spark \u2014 Diagnose \u203a Profiler'))
-          : null,
-        issues.length
-          ? h('div.modlist',
-            ...issues.map((i) => h('div.modrow',
-              i.fix ? h('input', {
-                type: 'checkbox', checked: perfPick.has(issueKey(i)),
-                'aria-label': `Fix: ${i.title}`,
-                onchange: (e) => {
-                  if (e.target.checked) perfPick.add(issueKey(i));
-                  else perfPick.delete(issueKey(i));
-                },
-              }) : h('span', { style: { width: '16px' } }),
-              h('div.who',
-                h('div.nm', i.title),
-                h('div.fn', i.detail),
-                h('div.tags', pill(i.level === 'bad' ? 'fault' : i.level, tone(i.level)),
-                  i.arg ? pill(i.arg, 'ghost') : null)))))
-          : h('div.note.ok', h('b', 'The JVM settings are sound'),
-            `Read from the ${perf.jvm.source}: nothing removed, conflicting or `
-            + 'oversized for this server.'),
-        (perf.mods || []).length
-          ? h('div',
-            h('div.muted', { style: { fontSize: '12px', marginBottom: '6px' } },
-              'Optimisation mods in this pack'),
-            h('div', { style: { display: 'grid', gap: '6px' } },
-              ...perf.mods.map((m) => h('div', { style: { fontSize: '13px' } },
-                h('b', m.name), ' \u2014 ', h('span.muted', m.what)))))
-          : null,
-        ...(perf.notes || []).map((n) => h('div.note', n)),
-        settingList('Paper and Spigot settings', paper),
-        settingList('Switches in the optimisation mods', modSettings),
-        (fixable.length || settings.some((x) => !x.applied))
-          ? h('div.btnrow', h('button.btn.sm.primary', { onclick: applyPerf },
+    subs.running.textContent = perf.counts.bad ? `${perf.counts.bad} fault(s)`
+      : perf.counts.warn ? `${perf.counts.warn} to look at` : 'nothing holding it back';
+    node.querySelector('#tune-running')?.classList.toggle('has-fault', !!perf.counts.bad);
+    mount(hosts.running,
+      s ? h('div.chiprow',
+        s.tps ? pill(`${s.tps['1m'] ?? s.tps['10s']} TPS`,
+          (s.tps['1m'] ?? 20) >= 19.5 ? 'ok' : 'warn') : null,
+        s.mspt ? pill(`${s.mspt.p95} ms per tick (p95)`,
+          s.mspt.p95 <= 40 ? 'ok' : s.mspt.p95 <= 50 ? 'warn' : 'bad') : null,
+        s.memory_mb ? pill(`heap ${s.memory_mb.percent}% used`, 'ghost') : null,
+        h('span.muted', { style: { fontSize: '12px' } },
+          'measured by spark — Diagnose › Profiler'))
+        : null,
+      issues.length
+        ? h('div.modlist',
+          ...issues.map((i) => h('div.modrow',
+            i.fix ? h('input', {
+              type: 'checkbox', checked: perfPick.has(issueKey(i)),
+              'aria-label': `Fix: ${i.title}`,
+              onchange: (e) => {
+                if (e.target.checked) perfPick.add(issueKey(i));
+                else perfPick.delete(issueKey(i));
+              },
+            }) : h('span', { style: { width: '16px' } }),
+            h('div.who',
+              h('div.nm', i.title),
+              h('div.fn', i.detail),
+              h('div.tags', pill(i.level === 'bad' ? 'fault' : i.level, tone(i.level)),
+                i.arg ? pill(i.arg, 'ghost') : null)))))
+        : h('div.note.ok', h('b', 'The JVM settings are sound'),
+          `Read from the ${perf.jvm.source}: nothing removed, conflicting or `
+          + 'oversized for this server.'),
+      (perf.mods || []).length
+        ? h('div',
+          h('div.muted', { style: { fontSize: '12px', margin: '12px 0 6px' } },
+            'Optimisation mods in this pack'),
+          h('div', { style: { display: 'grid', gap: '6px' } },
+            ...perf.mods.map((m) => h('div', { style: { fontSize: '13px' } },
+              h('b', m.name), ' — ', h('span.muted', m.what)))))
+        : null,
+      ...(perf.notes || []).map((n) => h('div.note', { style: { marginTop: '10px' } }, n)),
+      settingList('Paper and Spigot settings', paper),
+      settingList('Switches in the optimisation mods', modSettings),
+      (fixable.length || settings.some((x) => !x.applied))
+        ? h('div.btnrow', { style: { marginTop: '12px' } },
+          h('button.btn.sm.primary', { onclick: applyPerf },
             hl(), icon('check', 13), h('span', 'Apply the ticked fixes')),
           h('span.muted', { style: { fontSize: '12px' } }, 'Takes effect at the next start.'))
-          : null,
-        ...(perf.actions || []).map((a) => h('div.card', { style: { padding: '10px 12px' } },
-          h('div', h('b', a.title), h('div.muted', { style: { fontSize: '12.5px' } }, a.detail)),
-          a.id === 'pregen'
-            ? h('div.btnrow',
-              segmented([
-                { value: 1000, label: '1k' }, { value: 2000, label: '2k' },
-                { value: 4000, label: '4k' }, { value: 8000, label: '8k' },
-              ], pregenRadius, (v) => { pregenRadius = v; paintPerf(); }, 'Radius in blocks'),
-              h('button.btn.sm', { disabled: !ctx.running, onclick: pregen },
-                icon('compass', 13), h('span', `Pre-generate ${pregenRadius} blocks`)))
-            : h('div.btnrow', h('button.btn.sm', {
-              onclick: () => installTool(a.id === 'install_chunky' ? 'chunky' : 'spark'),
-            }, icon('download', 13), h('span', a.id === 'install_chunky'
-              ? 'Install Chunky' : 'Install spark'))))),
-      )));
+        : null,
+      ...(perf.actions || []).map((a) => h('div.card', {
+        style: { padding: '10px 12px', marginTop: '10px' },
+      },
+        h('div', h('b', a.title), h('div.muted', { style: { fontSize: '12.5px' } }, a.detail)),
+        a.id === 'pregen'
+          ? h('div.btnrow',
+            segmented([
+              { value: 1000, label: '1k' }, { value: 2000, label: '2k' },
+              { value: 4000, label: '4k' }, { value: 8000, label: '8k' },
+            ], pregenRadius, (v) => { pregenRadius = v; paintPerf(); }, 'Radius in blocks'),
+            h('button.btn.sm', { disabled: !ctx.running, onclick: pregen },
+              icon('compass', 13), h('span', `Pre-generate ${pregenRadius} blocks`)))
+          : h('div.btnrow', h('button.btn.sm', {
+            onclick: () => installTool(a.id === 'install_chunky' ? 'chunky' : 'spark'),
+          }, icon('download', 13), h('span', a.id === 'install_chunky'
+            ? 'Install Chunky' : 'Install spark'))))));
   }
 
   /* Settings that live in a config file: Paper/Spigot's, and the switches
@@ -495,7 +995,7 @@ export async function render(ctx) {
   function settingList(title, items) {
     if (!items.length) return null;
     return h('div',
-      h('div.muted', { style: { fontSize: '12px', margin: '4px 0 6px' } }, title),
+      h('div.muted', { style: { fontSize: '12px', margin: '12px 0 6px' } }, title),
       h('div.modlist', ...items.map((x) => h('div.modrow',
         h('input', {
           type: 'checkbox', checked: perfPick.has(x.id) || false,
@@ -505,7 +1005,7 @@ export async function render(ctx) {
           },
         }),
         h('div.who',
-          h('div.nm', `${x.mod ? `${x.mod}: ` : ''}${x.key}: ${x.current} \u2192 ${x.value}`),
+          h('div.nm', `${x.mod ? `${x.mod}: ` : ''}${x.key}: ${x.current} → ${x.value}`),
           h('div.fn', x.why),
           h('div.tags', pill(x.file.split('/').pop(), 'ghost'),
             x.applied ? pill('already set', 'ok') : null,
@@ -552,15 +1052,9 @@ export async function render(ctx) {
     } catch (e) { toastError(e); }
   }
 
-  function echo(fmt) {
-    const span = h('span', { dataset: { fmt } }, fmt.replace('%', String(heap)));
-    echoes.push(span);
-    return span;
-  }
-
-  function stat(label, value, sub, tone = '') {
+  function stat(label, value2, sub, tone = '') {
     return h('div.kpi', h('div.lbl', label),
-      h(`div.v${tone ? `.${tone}` : ''}`, { style: { fontSize: '19px' } }, value),
+      h(`div.v${tone ? `.${tone}` : ''}`, { style: { fontSize: '17px' } }, value2),
       h('div.sub', sub));
   }
 
@@ -577,14 +1071,12 @@ export async function render(ctx) {
             + 'finds a better one it will be swapped in and explained here.'))));
       return;
     }
-
     const changes = a.changes || [];
     if (a.state === 'ready' && changes.length) {
       mount(ofudaHost, h('div.ofuda',
         h('span.ofuda-seal', { 'aria-hidden': 'true' }),
         h('div', { style: { minWidth: 0 } },
-          h('div.ofuda-hd', `Adjusted by the assistant${a.model
-            ? ` · ${a.model}` : ''}`),
+          h('div.ofuda-hd', `Adjusted by the assistant${a.model ? ` · ${a.model}` : ''}`),
           a.summary ? h('div.ofuda-sum', a.summary) : null,
           h('ul.ofuda-lines', ...changes.map(ofudaLine)),
           h('div.ofuda-foot',
@@ -592,30 +1084,12 @@ export async function render(ctx) {
             + `${(a.rejected || []).length
               ? ` · ${a.rejected.length} suggestion`
                 + `${a.rejected.length > 1 ? 's' : ''} refused as unsafe` : ''}`
-            + ' · everything else came from the deterministic optimizer'),
-          (a.rejected || []).length
-            ? h('div.ofuda-foot', { title: (a.rejected || [])
-              .map((r) => `${r.value}: ${r.why}`).join('\n') },
-            'Hover for what was refused.')
-            : null,
-        )));
+            + ' · everything else came from the deterministic optimizer'))));
       return;
     }
-
-    const why = a.state === 'off'
-      ? 'Assisted tuning is off in Settings.'
-      : a.state === 'ready'
-        ? 'The assistant read this pack and found nothing worth changing.'
-        : adviceError
-          ? `The assistant could not be asked (${adviceError}).`
-          : a.reason
-          ? `The assistant was not usable (${a.reason}).`
-          : 'The assistant has not been asked about this pack.';
-    mount(ofudaHost, h('div.ofuda.plain',
-      h('span.ofuda-seal', { 'aria-hidden': 'true' }),
-      h('div', h('div.ofuda-hd', 'Every number here came from the '
-        + 'deterministic optimizer'),
-      h('div.sldr-help', why))));
+    // Nothing to say: say nothing. A plaque explaining that the assistant
+    // is off was the busiest thing in the Memory section and the least read.
+    mount(ofudaHost);
   }
 
   function ofudaLine(c) {
@@ -626,217 +1100,14 @@ export async function render(ctx) {
       c.note ? h('span.ofuda-note', c.note) : null);
   }
 
-  function flagRow(f) {
-    const on = !!flagState.get(f.flag);
-    const fromAi = f.source === 'ai';
-    return h('label', {
-      style: { display: 'flex', gap: '11px', alignItems: 'flex-start',
-        border: `2px solid ${fromAi ? 'var(--gold)' : 'var(--rule)'}`,
-        padding: '9px 11px', cursor: 'pointer',
-        background: on ? 'var(--sakura-soft)' : 'var(--paper-2)' },
-    },
-      h('input', {
-        type: 'checkbox', checked: on,
-        onchange: (e) => {
-          flagState.set(f.flag, e.target.checked);
-          touchedFlags = true;
-          paint();
-        },
-      }),
-      h('div', { style: { minWidth: 0 } },
-        h('div.mono.wrapany', { style: { fontSize: '12px', fontWeight: 700 } },
-          f.flag),
-        h('div.muted', { style: { fontSize: '12px' } }, f.why || f.description || ''),
-        f.applied ? pill('already set', 'ok') : null,
-        fromAi ? pill('assistant', 'gold',
-          'The deterministic optimizer proposed something else here') : null,
-        fromAi && f.optimizer_flag && f.optimizer_flag !== f.flag
-          ? h('span.src-why', `The optimizer had ${f.optimizer_flag}.`)
-          : null));
-  }
-
-  function proposedProp(p) {
-    return h('div.mono.muted', { style: { fontSize: '11px' } },
-      `${p.key} = ${p.value}`,
-      p.source === 'ai' ? pill('assistant', 'gold') : null,
-      h('div', { style: { opacity: .75 } }, p.ai_why || p.why || ''),
-      p.source === 'ai' && p.optimizer_value !== p.value
-        ? h('span.src-why', `The optimizer had ${p.optimizer_value}.`)
-        : null);
-  }
-
-  function visibleProps() {
-    const q = propQuery.trim().toLowerCase();
-    return (props.items || []).filter((p) => {
-      if (propGroup && p.group !== propGroup) return false;
-      if (!q) return true;
-      return p.key.includes(q) || (p.description || '').toLowerCase().includes(q);
-    });
-  }
-
-  function propRow(p) {
-    const edited = propEdits.has(p.key);
-    const value = edited ? propEdits.get(p.key) : p.value;
-    const guard = p.guarded;
-
-    let control;
-    if (guard) {
-      control = h('div',
-        h('input.inp', { value, disabled: true, 'aria-label': p.key }),
-        h('div.help', guard));
-    } else if (p.type === 'bool') {
-      control = h('label.switch',
-        h('input', {
-          type: 'checkbox', checked: String(value) === 'true',
-          'aria-label': p.key,
-          onchange: (e) => {
-            propEdits.set(p.key, e.target.checked ? 'true' : 'false');
-            paint();
-          },
-        }), h('span.track'), h('span', String(value)));
-    } else if (p.choices?.length) {
-      control = h('select.inp', {
-        'aria-label': p.key,
-        onchange: (e) => { propEdits.set(p.key, e.target.value); paint(); },
-      }, ...p.choices.map((c) => h('option', {
-        value: c, selected: String(c) === String(value),
-      }, c)));
-    } else {
-      control = h('input.inp', {
-        value, type: p.type === 'int' ? 'number' : 'text',
-        inputMode: p.type === 'int' ? 'numeric' : null,
-        'aria-label': p.key,
-        oninput: (e) => { propEdits.set(p.key, e.target.value); },
-      });
-    }
-
-    return h('div', {
-      style: { display: 'grid', gridTemplateColumns: 'minmax(0,1fr) 210px',
-        gap: '12px', alignItems: 'center', padding: '8px 0',
-        borderBottom: '1.5px solid var(--rule-2)' },
-    },
-      h('div', { style: { minWidth: 0 } },
-        h('div.mono.wrapany', { style: { fontSize: '12.5px', fontWeight: 700 } },
-          p.key,
-          edited ? pill('changed', 'warn') : null,
-          p.absent ? pill('not in the file', 'dead') : null,
-          !p.known ? pill('added by a mod', 'plum') : null),
-        p.description
-          ? h('div.muted', { style: { fontSize: '12px' } }, p.description)
-          : null),
-      control);
-  }
-
-  /* --- saving --------------------------------------------------- */
-
-  async function apply() {
-    const flags = [...flagState.entries()].filter(([, on]) => on).map(([f]) => f);
-    try {
-      const res = await api.post(`/api/instances/${ctx.id}/optimize`,
-        { heap_gb: heap, flags });
-      toast(`Applied ${heap} GB and ${flags.length} flags. Restart for it to `
-        + 'take effect.', 'ok', { timeout: 7000 });
-      if (res.warnings?.length) {
-        res.warnings.forEach((w) => toast(w, 'warn', { timeout: 9000 }));
-      }
-      touchedHeap = false;
-      touchedFlags = false;
-      await load();
-      askAdvice();
-    } catch (e) { toastError(e, 'Could not apply'); }
-  }
-
-  async function applyRecommendedProps() {
-    const updates = {};
-    for (const p of (plan.properties || [])) {
-      if (!p.applied) updates[p.key] = p.value;
-    }
-    try {
-      await api.post(`/api/instances/${ctx.id}/optimize`, { properties: updates });
-      toast(`${Object.keys(updates).length} performance settings written.`, 'ok');
-      await load();
-      askAdvice();
-    } catch (e) { toastError(e); }
-  }
-
-  async function saveProps() {
-    const updates = Object.fromEntries(propEdits);
-    try {
-      const res = await api.post(`/api/instances/${ctx.id}/properties`,
-        { updates });
-      const saved = Object.keys(res.saved || {}).length;
-      toast(`${saved} saved${res.rejected?.length
-        ? `, ${res.rejected.length} rejected` : ''}. Restart to apply.`,
-      res.rejected?.length ? 'warn' : 'ok');
-      (res.rejected || []).forEach((r) =>
-        toast(`${r.key}: ${r.reason}`, 'warn', { timeout: 8000 }));
-      propEdits.clear();
-      await load();
-      askAdvice();
-    } catch (e) { toastError(e); }
-  }
-
-  async function saveCpuset(cpuset) {
-    try {
-      const res = await api.post(`/api/instances/${ctx.id}/cpu`, { cpuset });
-      toast(res.cpuset ? `Pinned to cores ${res.cpuset} from the next start.`
-        : 'Not pinned: any core, from the next start.', 'ok');
-    } catch (e) { toastError(e); }
-  }
-
-  async function setAutoStart(box, enabled) {
-    try {
-      await api.post(`/api/instances/${ctx.id}/autostart`, { enabled });
-      toast(enabled ? 'Starts by itself when its node comes up, and after a crash.'
-        : 'Starts only when someone starts it.', 'ok');
-      await load();
-    } catch (e) {
-      box.checked = !enabled;
-      toastError(e);
-    }
-  }
-
-  async function setAutoPort(auto) {
-    try {
-      await api.post(`/api/instances/${ctx.id}/port`, { auto });
-      toast(auto ? 'Port: automatic. A taken port is swapped for a free one at start.'
-        : 'Port: fixed.', 'ok');
-      await load();
-    } catch (e) { toastError(e); }
-  }
-
-  async function savePort() {
-    const value = Number(node.querySelector('#portinput').value);
-    try {
-      const res = await api.post(`/api/instances/${ctx.id}/port`, { port: value });
-      toast(`Port ${res.port} written to ${res.updated.join(', ')}.`, 'ok');
-      (res.warnings || []).forEach((w) => toast(w, 'warn', { timeout: 10000 }));
-      await load();
-    } catch (e) {
-      if (e.status === 400 && /already used/i.test(e.message)) {
-        const ok = await confirmDialog({
-          title: 'That port is taken',
-          message: e.message,
-          confirmLabel: 'Use it anyway', danger: true,
-        });
-        if (!ok) return;
-        try {
-          const res = await api.post(`/api/instances/${ctx.id}/port`,
-            { port: value, force: true });
-          toast(`Port ${res.port} set — only one server can actually bind it.`,
-            'warn');
-          await load();
-        } catch (err) { toastError(err); }
-        return;
-      }
-      toastError(e);
-    }
-  }
-
-  await load();
-  if (plan) askAdvice();          // after the first paint, never before it
-  loadPerf();                     // its own host; never holds the tab up
-  return { node };
+  if (!await load()) return { node };
+  build();
+  askAdvice();          // after the first paint, never before it
+  loadPerf();           // its own section; never holds the tab up
+  return {
+    node,
+    dispose() { window.removeEventListener('beforeunload', guard); },
+  };
 }
 
 /* ============================================================

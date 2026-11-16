@@ -50,7 +50,7 @@ const GROUPS = [
   ['Care', [
     { key: 'tune', label: 'Tune', kanji: '調', down: true },
     { key: 'diagnose', label: 'Diagnose', kanji: '診' },
-    { key: 'backups', label: 'Backups', kanji: '守', down: true },
+    { key: 'backups', label: 'World', kanji: '守', down: true },
     { key: 'schedules', label: 'Schedules', kanji: '暦' },
     { key: 'undo', label: 'Undo', kanji: '戻', down: true },
     { key: 'rules', label: 'Rules', kanji: '札' },
@@ -382,9 +382,17 @@ function vitalsRail() {
        still arrives correctly on a throttled tab. */
     tide.style.transform = `translateY(${100 - clamp01(c ?? 0)}%)`;
 
-    /* ---- Memory --------------------------------------------- */
-    const pct = up ? reading(s.mem_percent) : null;
-    const raw = up ? reading(s.mem) : null;
+    /* ---- Memory ---------------------------------------------
+       How full the heap is, where Java has said (app/heap.py). The
+       resident set is the fallback, not the reading: with AlwaysPreTouch
+       -- one of the flags BlessForge writes -- the whole heap is resident
+       from the first second, so the lantern sat at 91% with one player on
+       and said nothing about whether the server was short of memory. */
+    const memo = up ? (s.memory || null) : null;
+    const byHeap = !!memo && memo.kind === 'heap' && reading(memo.heap_used) !== null;
+    const pct = !up ? null
+      : byHeap ? reading(memo.heap_percent) : reading(s.mem_percent);
+    const raw = !up ? null : byHeap ? reading(memo.heap_used) : reading(s.mem);
     /* Bytes are the concrete figure and the percentage is the pressure, so
        bytes take the big numeral whenever the node sent them and the share
        goes underneath. With only a percentage the percentage is promoted,
@@ -397,15 +405,24 @@ function vitalsRail() {
       !up ? down
         : !known ? 'no reading'
           : pct === null ? 'share unknown'
-            // The share is of this server's own memory limit, not of the
-            // machine: this read "85% of host" for 2.3 GB on a 15 GB box.
-            : useBytes ? `${Math.round(pct)}% of ${s.mem_limit ? bytes(s.mem_limit) : 'its limit'}`
-              : 'of its limit',
+            : byHeap
+              ? `${Math.round(pct)}% of a ${memo.heap_max ? bytes(memo.heap_max) : '?'} heap`
+              // The share is of this server's own memory limit, not of the
+              // machine: this read "85% of host" for 2.3 GB on a 15 GB box.
+              : useBytes ? `${Math.round(pct)}% of ${s.mem_limit ? bytes(s.mem_limit) : 'its limit'}`
+                : 'of its limit',
       !up ? `Memory — ${down}`
         : !known ? 'Memory — the node reported no memory figure'
-          : `${useBytes ? bytes(raw) : '?'} resident`
-            + `${pct === null ? '' : `, ${pct.toFixed(1)}% of the memory this server may use`}`
-            + '. The lantern fills with that share.');
+          : byHeap
+            ? `${bytes(raw)} of the heap in use after Java's last collection`
+              + `${pct === null ? '' : ` (${pct.toFixed(1)}%)`}. The process holds `
+              + `${s.mem ? bytes(s.mem) : 'more'}${s.mem_limit ? ` of its ${bytes(s.mem_limit)} limit`
+                : ''}: Java claims its heap up front, so that number stays high. `
+              + 'The lantern fills with the heap in use.'
+            : `${useBytes ? bytes(raw) : '?'} resident`
+              + `${pct === null ? '' : `, ${pct.toFixed(1)}% of the memory this server may use`}`
+              + '. The lantern fills with that share. (How full the heap is shows here once '
+              + 'Java has made its first collection.)');
     memArt.classList.toggle('is-blank', up && !known);
     /* With bytes but no share there is no level to draw, so the lantern
        shows a low ember rather than pretending to a percentage. */
@@ -553,8 +570,17 @@ export async function render({ params }) {
       : live === 'stopping' ? 'stopping' : st;
     const powerOk = may('server.power', id);
     const port = ctx.server.server_port;
-    const host = location.hostname || 'this machine';
-    const join = port ? (port === 25565 ? host : `${host}:${port}`) : '';
+    /* The address players join by (app/addresses.py): this server's own,
+       else the panel's with this port, else -- only then -- the host this
+       browser reached the PANEL on, which behind a web tunnel is a domain
+       that carries no game traffic at all. The last is marked as a guess
+       and points at where to set the real one. */
+    const withPort = (host) => (port ? (port === 25565 ? host : `${host}:${port}`) : '');
+    const stated = ctx.detail.join_address || '';
+    const panelHost = ctx.detail.join_host || '';
+    const join = stated || (panelHost ? withPort(panelHost)
+      : withPort(location.hostname || 'this machine'));
+    const guessed = !stated && !panelHost;
     const sealEl = seal(shown, { size: 'lg' });
     if (stampedState !== shown) { sealEl.classList.add('stamp'); stampedState = shown; }
 
@@ -588,10 +614,18 @@ export async function render({ params }) {
             ? h('div.th-pack.mono', icon('box', 12), h('span', ctx.manifest.pack.name,
               ctx.manifest.pack.version ? ` · ${ctx.manifest.pack.version}` : ''))
             : null,
-          join ? h('button.th-join', {
-            type: 'button', title: 'Copy the address players join with',
-            onclick: () => copyText(join, 'The join address'),
-          }, icon('globe', 13), h('span.mono', join), icon('copy', 12)) : null,
+          join ? h('div.th-joinrow',
+            h(`button.th-join${guessed ? '.guess' : ''}`, {
+              type: 'button',
+              title: guessed ? 'A guess: the address this browser reached the panel on. '
+                + 'Set the real one in Tune › Network.' : 'Copy the address players join with',
+              onclick: () => copyText(join, 'The join address'),
+            }, icon('globe', 13), h('span.mono', join), icon('copy', 12)),
+            guessed && may('config.edit', id)
+              ? h('a.th-joinset', { href: `#/i/${id}/tune`,
+                onclick: () => { try { localStorage.setItem('bf.tune.open.network', 'true'); } catch { /* fine */ } },
+              }, 'set the address players use')
+              : null) : null,
         ),
         h('div.th-side',
           sealEl,
@@ -693,6 +727,20 @@ export async function render({ params }) {
             n ? h('span.n', String(n)) : null);
           }));
       }));
+    // On a phone the shelf scrolls sideways, and the open slip could be off
+    // its right-hand end: Files open, and the shelf showing Overview to
+    // History. Brought into view -- by the shelf's own scroll, never the
+    // page's. Twice, because on a navigation the page is attached to the
+    // document only after this runs, and an unattached shelf has no width.
+    const showOpen = () => {
+      const on = tabsHost.querySelector('[aria-selected="true"]');
+      if (!on || !tabsHost.isConnected || tabsHost.scrollWidth <= tabsHost.clientWidth) return;
+      const shelf = tabsHost.getBoundingClientRect();
+      const slip = on.getBoundingClientRect();
+      tabsHost.scrollLeft += (slip.left + slip.width / 2) - (shelf.left + shelf.width / 2);
+    };
+    setTimeout(showOpen, 0);
+    setTimeout(showOpen, 450);
   }
 
   paintHead();

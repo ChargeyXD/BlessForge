@@ -502,6 +502,18 @@ async def _fit_memory(server_id: str, mod_count: int,
     if not current:
         return [], [f"the server was killed for running out of memory in its {limit} MB "
                     "container and sets no heap of its own; set one in Tune"]
+    if heap.capped(server):
+        # A person fixed the total, so it does not grow: the heap inside it
+        # is BlessForge's to adjust, and the kill says Java needs more room
+        # around it than it was left.
+        lower, why_not = heap.shrink_for_oom(server, current)
+        if not lower or ("fit_heap", str(lower)) in tried:
+            return [], [why_not or (f"the server keeps being killed for memory inside "
+                                    f"its {limit} MB limit; raise the limit in Tune")]
+        return [{"do": "fit_heap", "heap_mb": lower, "file": None, "project_id": str(lower),
+                 "why": f"the kernel killed it inside its {limit} MB memory limit. That "
+                        f"limit was set by a person, so it stays; the heap goes from "
+                        f"{current} MB to {lower} MB to leave Java more room around it"}], []
     grown, why_not = await heap.grow_for_oom(server_id, current, mod_count)
     if grown:
         return [{"do": "grow_container", "memory_mb": grown, "file": None,

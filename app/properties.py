@@ -330,9 +330,9 @@ async def save(server_id: str, updates: dict) -> dict:
 
 # --- port ---------------------------------------------------------------
 
-# The game ports a node's edge forwards. A port outside the range binds on the
-# node but nobody outside can reach it -- worth saying rather than letting
-# someone wonder why nobody can connect.
+# Where "Port: automatic" looks for a free port first (the node searches past
+# it when the range is full). Not a limit on what a person may type: the node
+# publishes whichever port a server is given.
 PUBLISHED_RANGE = config.GAME_PORT_RANGE
 
 
@@ -454,13 +454,14 @@ async def set_port(server_id: str, port: int, *, update_query: bool = True,
                             f"({run['by']}); this server cannot start on it while "
                             "that runs. Port: automatic picks a free one instead.")
 
-    low, high = PUBLISHED_RANGE
-    if not low <= port <= high:
-        warnings.append(
-            f"This node's edge forwards game ports {low}-{high}. Port {port} "
-            "will bind on the node but will not be reachable from outside "
-            "until it is forwarded too."
-        )
+    # No warning for a port outside GAME_PORT_RANGE. There used to be one --
+    # "this node's edge forwards 25500-25600; this port will not be reachable
+    # from outside" -- inherited from the days every server sat behind one
+    # container that published a fixed range. The node publishes each
+    # server's own port now, whatever it is (agent/containers.py), so the
+    # sentence was false, and on a machine where another panel holds that
+    # range it steered people straight into the ports that could not work.
+    # The range is only where "Port: automatic" looks first.
 
     # server.properties first: if this fails, leave the record alone so the
     # two cannot end up disagreeing.

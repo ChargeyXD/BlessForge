@@ -104,6 +104,7 @@ RULES: list[Rule] = [
     _r("GET", "/api/instances/{server_id}/access", ADMIN),
     _r("GET", "/api/admin/audit", ADMIN),
     _r("*", "/api/admin/status-page", ADMIN),
+    _r("*", "/api/admin/join-host", ADMIN),
     _r("GET", "/api/admin/audit/actions", ADMIN),
     _r("GET", "/api/admin/permissions", ADMIN),
 
@@ -133,6 +134,18 @@ RULES: list[Rule] = [
     _r("POST", "/api/instances/{server_id}/jar/update", "mods.manage", True),
     _r("GET", "/api/instances/{server_id}/port", "server.view", True),
     _r("POST", "/api/instances/{server_id}/port", "tune.apply", True),
+    # Every port the server opens, add-ons included (app/ports.py). Moving one
+    # edits that add-on's own config file, so it is a config edit.
+    _r("GET", "/api/instances/{server_id}/ports", "server.view", True),
+    _r("POST", "/api/instances/{server_id}/ports", "config.edit", True),
+    # The address players join by (app/addresses.py).
+    _r("POST", "/api/instances/{server_id}/address", "config.edit", True),
+    # Memory: the total or the heap, whichever a person fixes (app/heap.py).
+    _r("POST", "/api/instances/{server_id}/memory", "tune.apply", True),
+    # The world: what is there, and starting it over (app/worlds.py). The
+    # permission that deletes a server is the one that deletes its world.
+    _r("GET", "/api/instances/{server_id}/worlds", "server.view", True),
+    _r("POST", "/api/instances/{server_id}/worlds/reset", "server.delete", True),
 
     # --- console --------------------------------------------------------
     _r("GET", "/api/instances/{server_id}/console", "console.read", True),
@@ -161,6 +174,7 @@ RULES: list[Rule] = [
     # --- mods and plugins -----------------------------------------------
     _r("GET", "/api/instances/{server_id}/mods", "server.view", True),
     _r("GET", "/api/instances/{server_id}/mods/updates", "server.view", True),
+    _r("GET", "/api/instances/{server_id}/mods/installed", "server.view", True),
     _r("GET", "/api/instances/{server_id}/mods/dependencies", "server.view", True),
     _r("POST", "/api/instances/{server_id}/mods/icons", "server.view", True),
     _r("POST", "/api/instances/{server_id}/mods/identify", "server.view", True),

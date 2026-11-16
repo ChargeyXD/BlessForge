@@ -18,6 +18,7 @@ import {
 } from '../core.js';
 import { run, runAwait } from '../jobs.js';
 import { state, go, topActions, refreshInstances, bannerIfUnhealthy } from '../app.js';
+import { session } from '../auth.js';
 // The comic detail panel lives with the mod list it was built for; this
 // screen browses the same catalogue and shows the same panel rather than
 // growing a second one.
@@ -224,10 +225,23 @@ export async function render() {
       name: packName.slice(0, 50),
       port: nextFreePort(),
       mem_max: review.suggested_mem_max || review.memory?.heap_gb || 6,
+      memory_gb: '',          // blank: the suggestion, heap plus Java's own needs
+      rack_id: '',
       motd: '',
       optimize: true,
       review: true,
     };
+    // What the suggestion comes to in all (app/heap.py's overhead, which
+    // grows with the mod count), so the blank field says a real number.
+    const mods = Number(review.review?.total_mods) || 0;
+    const heapMb = form.mem_max * 1024;
+    const suggestedTotal = Math.ceil(((heapMb + Math.max(768, heapMb * 0.2,
+      Math.min(3072, 768 + 2.5 * mods))) / 1024) * 2) / 2;
+    const racks = state.groups?.groups || [];
+    const mine = (session.user?.scope?.racks || []).filter((id) => racks.some((g) => g.id === id));
+    const everything = session.user?.role === 'admin' || session.user?.scope?.all;
+    const pickable = racks.filter((g) => everything || mine.includes(g.id));
+    if (mine.length === 1) form.rack_id = mine[0];
 
     const body = h('div');
     const paint = () => mount(body,
@@ -262,7 +276,18 @@ export async function render() {
         field('Port', h('input.inp', {
           type: 'number', value: form.port, min: 1024, max: 65535,
           oninput: (e) => { form.port = e.target.value; },
-        }))),
+        })),
+        field('Memory, all of it (GB)', h('input.inp', {
+          type: 'number', min: 1.5, max: 1024, step: 0.5, value: form.memory_gb,
+          placeholder: `${suggestedTotal} (suggested)`, inputMode: 'decimal',
+          oninput: (e) => { form.memory_gb = e.target.value; },
+        }), `Blank: a ${form.mem_max} GB heap plus Java's own needs, about ${suggestedTotal} GB. `
+          + 'A number is the most it will ever use; the heap is fitted inside.'),
+        pickable.length ? field('Rack', h('select.inp', {
+          onchange: (e) => { form.rack_id = e.target.value; },
+        }, h('option', { value: '' }, 'No rack'),
+        ...pickable.map((g) => h('option', { value: g.id, selected: g.id === form.rack_id }, g.name))),
+        'Where it hangs in the fleet.') : null),
 
       candidates.length
         ? frag(
@@ -308,7 +333,10 @@ export async function render() {
               ...ref,
               server_name: form.name.trim() || packName,
               port: Number(form.port),
-              mem_max: Number(form.mem_max),
+              ...(Number(form.memory_gb) > 0
+                ? { memory_gb: Number(form.memory_gb) }
+                : { mem_max: Number(form.mem_max) }),
+              rack_id: form.rack_id || undefined,
               motd: form.motd || null,
               optimize: form.optimize,
               exclude_files: [...exclude],

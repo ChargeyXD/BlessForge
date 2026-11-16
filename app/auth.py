@@ -221,6 +221,12 @@ def public_user(user: dict[str, Any]) -> dict[str, Any]:
         "display": user.get("display") or user.get("username"),
         "role": user.get("role", "member"),
         "permissions": sorted(effective_permissions(user)),
+        # What was given on top of the role, on its own. The account editor
+        # used to start from `permissions` (role included) and save all of it
+        # back as extras, so once an operator had been edited, demoting them
+        # to guest took nothing away.
+        "extra_permissions": sorted(p for p in (user.get("permissions") or [])
+                                    if p in PERMISSIONS),
         "scope": user.get("scope") or {"all": False, "servers": [], "racks": []},
         "must_change_password": bool(user.get("must_change")),
         "disabled": bool(user.get("disabled")),
@@ -309,14 +315,35 @@ def in_scope(user: dict[str, Any] | None, server_id: str | None,
     return False
 
 
+def _clean_quota(quota: Any) -> dict[str, int]:
+    """How much an account may create (app/ownership.py): a count of servers
+    and their memory between them. Zero, absent or nonsense means no limit,
+    and is not stored."""
+    out: dict[str, int] = {}
+    if not isinstance(quota, dict):
+        return out
+    for key, top in (("servers", 1000), ("memory_mb", 4 * 1024 * 1024)):
+        try:
+            value = int(float(quota.get(key) or 0))
+        except (TypeError, ValueError):
+            continue
+        if value > 0:
+            out[key] = min(value, top)
+    return out
+
+
 def _clean_scope(scope: Any) -> dict[str, Any]:
     if not isinstance(scope, dict):
         return {"all": False, "servers": [], "racks": []}
-    return {
+    out = {
         "all": bool(scope.get("all")),
         "servers": [str(s) for s in (scope.get("servers") or [])][:200],
         "racks": [str(r) for r in (scope.get("racks") or [])][:80],
     }
+    quota = _clean_quota(scope.get("quota"))
+    if quota:
+        out["quota"] = quota
+    return out
 
 
 def _as_dict(row: User) -> dict[str, Any]:
@@ -457,7 +484,14 @@ async def update_user(username: str, **changes: Any) -> dict[str, Any]:
         if changes.get("permissions") is not None:
             row.permissions = [p for p in changes["permissions"] if p in PERMISSIONS]
         if changes.get("scope") is not None:
-            row.scope = _clean_scope(changes["scope"])
+            cleaned = _clean_scope(changes["scope"])
+            # A caller that says nothing about the quota leaves it alone: an
+            # older client rewriting "which racks" must not quietly lift a
+            # limit it has never heard of. Sending `quota: {}` clears it.
+            incoming = changes["scope"] if isinstance(changes["scope"], dict) else {}
+            if "quota" not in incoming and (row.scope or {}).get("quota"):
+                cleaned["quota"] = dict(row.scope["quota"])
+            row.scope = cleaned
         if changes.get("disabled") is not None:
             if changes["disabled"] and row.role == "admin":
                 await _guard_last_admin(s, row)
@@ -502,7 +536,18 @@ async def delete_user(username: str) -> None:
 async def list_users() -> list[dict[str, Any]]:
     async with db.session() as s:
         rows = (await s.execute(select(User).order_by(User.username))).scalars().all()
-        return [public_user(_as_dict(r)) for r in rows]
+        # Per-server grants too, in one query: an account that reaches a
+        # server only by a grant read "nothing yet" in the register.
+        grants: dict[int, dict[str, list[str]]] = {}
+        for sid, uid, perms in (await s.execute(select(
+                ServerUser.server_id, ServerUser.user_id, ServerUser.permissions))).all():
+            grants.setdefault(uid, {})[sid] = list(perms or [])
+        out = []
+        for r in rows:
+            user = _as_dict(r)
+            user["grants"] = grants.get(r.id, {})
+            out.append(public_user(user))
+        return out
 
 
 # --- sessions -----------------------------------------------------------

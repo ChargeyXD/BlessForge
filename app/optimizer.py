@@ -18,6 +18,7 @@ import re
 import time
 
 from app import ai, config, engine, specs
+from app import heap as heaps
 
 # server.properties keys we are willing to write. Anything outside this list
 # is left alone -- tuning should never quietly change gameplay settings.
@@ -107,6 +108,11 @@ async def build_plan(server_id: str) -> dict:
         "container": {
             "memory_mb": int(server.get("memory_mb") or 0),
             "heap_set_by_user": bool((server.get("limits") or {}).get("heap_set_by_user")),
+            # Which of the two numbers a person fixed (app/heap.py): "total"
+            # means the limit is exact and the heap is derived inside it.
+            "mode": heaps.describe(server)["mode"],
+            "heap_mb": heaps.describe(server)["heap_mb"],
+            "min_total_mb": heaps.MIN_TOTAL_MB,
             "cpuset": str((server.get("limits") or {}).get("cpuset") or ""),
             "warn_share": 0.85,
             "overhead": {"min_mb": specs.CONTAINER_OVERHEAD_MIN_MB,
@@ -691,6 +697,9 @@ async def apply(server_id: str, selection: dict, *, by_user: bool = True) -> dic
     loader = manifest.get("loader") or ""
 
     heap = float(selection.get("heap_gb") or 0)
+    # The other way to say it: a total, fixed exactly, with the heap derived
+    # to fit inside it (app/heap.py). `memory_gb` wins when both are sent.
+    total_mb = int(float(selection.get("memory_gb") or 0) * 1024)
     flags = [f for f in (selection.get("flags") or []) if _safe_flag(f)]
     rejected = [f for f in (selection.get("flags") or []) if not _safe_flag(f)]
     if rejected:
@@ -699,9 +708,23 @@ async def apply(server_id: str, selection: dict, *, by_user: bool = True) -> dic
              "items": rejected}
         )
 
-    if heap:
-        from app import heap as heaps
+    host = None
+    if total_mb:
         host = await specs.host_for(server_id)
+        heaps.check_total(total_mb, host)
+        fit = heaps.plan_total(total_mb, await heaps.mod_count(server_id), host)
+        heap = fit["heap_mb"] / 1024
+    elif heap and not by_user:
+        # A heap nobody typed (the assistant's, a schedule's) inside a total
+        # somebody did: it may be smaller than what fits, never larger.
+        server = await engine.get_server(server_id)
+        if heaps.capped(server):
+            room = specs.heap_for_container_mb(int(server.get("memory_mb") or 0),
+                                               await heaps.mod_count(server_id))
+            heap = min(heap, room / 1024)
+
+    if heap:
+        host = host or await specs.host_for(server_id)
         # A ValueError, so the API answers 400 (the request), not 500.
         heaps.check(int(heap * 1024), host)
         if loader in ("forge", "neoforge"):
@@ -720,10 +743,18 @@ async def apply(server_id: str, selection: dict, *, by_user: bool = True) -> dic
                 f"launch command: {heap:g} GB heap, {len(flags)} flags"
             )
             result["execution_command"] = updated
-        sized = await heaps.resize(server_id, int(heap * 1024), by_user=by_user,
-                                   host=host)
-        result["applied"].append(f"container: {sized['memory_mb']} MB "
-                                 f"({sized['overhead_mb']} MB beyond the heap)")
+        if total_mb:
+            sized = await heaps.cap(server_id, total_mb, int(heap * 1024), host=host)
+            result["applied"].append(
+                f"memory: {total_mb} MB in all, exactly "
+                f"({sized['heap_mb']} MB of it heap)")
+        else:
+            sized = await heaps.resize(server_id, int(heap * 1024), by_user=by_user,
+                                       host=host)
+            result["applied"].append(
+                f"container: {sized['memory_mb']} MB "
+                + (f"(fixed; {sized['heap_mb']} MB heap inside it)" if sized.get("capped")
+                   else f"({sized['overhead_mb']} MB beyond the heap)"))
         result["memory"] = sized
         result["warnings"] = sized["warnings"]
 

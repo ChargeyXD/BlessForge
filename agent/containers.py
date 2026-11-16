@@ -149,6 +149,13 @@ def container_spec(server: dict, cfg: AgentConfig, folder: Path) -> dict:
     ports = {k: {} for k in published}
     bindings = {k: [{"HostIp": cfg.game_bind_ip, "HostPort": k.split("/")[0]}]
                 for k in published}
+    # The JVM's temp folder, and a line per collection written into it so
+    # the panel can show how full the heap really is (agent/heapstat.py).
+    from agent import heapstat
+    tool_options = " ".join([
+        f"-Djava.io.tmpdir={SERVER_MOUNT}/{NATIVE_TMP}",
+        *heapstat.jvm_options(server.get("java_major"), f"{SERVER_MOUNT}/{NATIVE_TMP}"),
+    ])
     return {
         "Image": cfg.image_for(server.get("java_major")),
         "Entrypoint": ["/usr/local/bin/bf-entry"],
@@ -161,8 +168,8 @@ def container_spec(server: dict, cfg: AgentConfig, folder: Path) -> dict:
             "HOME=/server",
             "TZ=UTC",
             # Before the command's own flags, so a pack that sets its own
-            # temp folder still wins.
-            f"JAVA_TOOL_OPTIONS=-Djava.io.tmpdir={SERVER_MOUNT}/{NATIVE_TMP}",
+            # temp folder (or its own GC log) still wins.
+            f"JAVA_TOOL_OPTIONS={tool_options}",
         ],
         "OpenStdin": True, "StdinOnce": False,
         "AttachStdin": True, "AttachStdout": True, "AttachStderr": True,

@@ -48,6 +48,7 @@ import io
 import json
 import os
 import pathlib
+import re
 import shutil
 import stat
 import subprocess
@@ -677,8 +678,15 @@ def test_containers():
     check("the root filesystem is read-only; /tmp is tmpfs and noexec",
           hc["ReadonlyRootfs"] and list(hc["Tmpfs"]) == ["/tmp"]
           and "noexec" in hc["Tmpfs"]["/tmp"])
+    tool_opts = next((e for e in spec["Env"] if e.startswith("JAVA_TOOL_OPTIONS=")), "")
     check("the JVM's temp folder is in the server folder (native libraries load there)",
-          f"JAVA_TOOL_OPTIONS=-Djava.io.tmpdir=/server/{NATIVE_TMP}" in spec["Env"])
+          tool_opts.startswith(f"JAVA_TOOL_OPTIONS=-Djava.io.tmpdir=/server/{NATIVE_TMP}"),
+          tool_opts)
+    # The heap reading (agent/heapstat.py) adds a GC log. It is written inside
+    # that same folder -- never the read-only root, never the noexec /tmp.
+    gc_paths = re.findall(r"(?:file=|-Xloggc:)(\S+?)(?::|\s|$)", tool_opts)
+    check("...and the GC log the heap is read from is written there too",
+          all(p.startswith(f"/server/{NATIVE_TMP}/") for p in gc_paths), gc_paths)
 
     # The native temp folder is emptied at each start: a link planted in its
     # place is removed, never followed, and nothing outside is touched.

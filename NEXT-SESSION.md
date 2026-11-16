@@ -13,6 +13,34 @@ vendored React, no binding contract. Do not go looking for them.
 
 ---
 
+## 000. The review pass (2026-11-16): uncommitted on `setup-hardening`
+
+The owner's list of fourteen problems plus what turned up on the way. All
+uncommitted in the working tree; nothing pushed. Tests:
+`dev/tools/test_setup_fixes.py` (146 checks) covers every backend change;
+`check_frontend.py` passes; the tenant flow was driven over HTTP against the
+dev panel (a look-only account makes two servers at exactly 3 and 4 GB, starts
+and stops them, sees nothing else, and is refused a third by its quota).
+
+| area | what changed | where |
+|---|---|---|
+| Memory | Two modes. **Exact total** (`limits.memory_cap`): the number typed is the container limit, the heap is fitted inside. **Heap only**: the old way, -Xmx plus Java's overhead. New servers default to exact. Tune shows the split as a bar. | `app/heap.py`, `tab-tune.js`, `create.js`, `discover.js` |
+| Memory reading | The JVM's own GC log (via `JAVA_TOOL_OPTIONS`, agent side) gives heap used/committed, so AlwaysPreTouch no longer reads as "full". Flags verified to start on the box's java8/17/21/25 images. | `agent/heapstat.py`, `heap.reading()` |
+| Ownership | A server belongs to its maker: owner recorded, added to their scope, hung on their rack (one rack: that one), and **every per-server right granted** on it. Quotas (servers, GB) per account. The in-memory engine now gets a panel row at claim time, so dev and prod agree. | `app/ownership.py`, `admin.js` |
+| Join address | Stated, not guessed: per machine (Gate → Join addresses, each server adds its port) and per server (Tune → Network, or the Gate). | `app/addresses.py`, `gate.js` |
+| Ports | Every add-on port (voice chat, Geyser, Dynmap, BlueMap, squaremap, Plasmo, query) listed and settable, with "pick a free one". | `app/ports.py`, `tab-tune.js` |
+| Worlds | Reset any dimension (or all), keep / new / chosen seed, backup first by default. The Backups tab is now "World". | `app/worlds.py`, `tab-worldbackups.js` |
+| Configs | Plugin configs listed (Paper's own files under Server), grouped by owner, walked concurrently; colour-coded editor. | `app/configs.py`, `codehl.js`, `tab-configs.js` |
+| Mods/plugins | "Add" installs the newest fitting build (chevron still opens the picker); installed ones say so while browsing. | `tab-mods.js`, `/mods/installed` |
+| Files | Selecting no longer jumps the list to the top; select-all and shift-click ranges. | `tab-files.js` |
+| Tune | Collapsible sections with a chip index; flags and properties edit in place without repainting. | `tab-tune.js` |
+| Phone | Server header two rows; vitals three across; tab shelf pinned under the top bar, keeps its place between tabs and scrolls to the open one; file names no longer a letter a line; the Gate opens onto its sections. | `shrine.css` (end), `app.js` route(), `instance.js` |
+
+Known limits: the GC-log heap reading needs the agent rebuilt on the node to
+appear; `test_schedules` fails on Windows only (no tzdata), as before.
+
+---
+
 ## 00. Setup hardening on a real node (2026-10-12) — read this first
 
 Branch **`setup-hardening`**, stacked on `wp-06-templates`, 27+ commits,

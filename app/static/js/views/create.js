@@ -18,7 +18,25 @@ import {
   loadingFox, empty, segmented, bytes, num,
 } from '../core.js';
 import { run } from '../jobs.js';
-import { state, go, topActions, refreshInstances, bannerIfUnhealthy } from '../app.js';
+import {
+  state, go, topActions, refreshInstances, refreshHealth, bannerIfUnhealthy,
+} from '../app.js';
+import { session } from '../auth.js';
+
+/* The heap inside a memory total, and the total around a heap, for a server
+   with no mods yet. The same overhead rule as app/heap.py: at least 768 MB,
+   or a fifth of the heap. The server re-derives both at creation; these only
+   say what the slider means. */
+export function heapInside(totalGb) {
+  const mb = totalGb * 1024;
+  // specs.heap_for_container_mb: the smaller of the two, down to 256 MB.
+  const heap = Math.max(512, Math.floor(Math.min(mb - 768, mb / 1.2) / 256) * 256);
+  return Math.round((heap / 1024) * 100) / 100;
+}
+export function totalAround(heapGb) {
+  const mb = heapGb * 1024;
+  return Math.round(((mb + Math.max(768, mb * 0.2)) / 1024) * 10) / 10;
+}
 
 export async function render() {
   const node = h('div.wrap');
@@ -34,10 +52,17 @@ export async function render() {
     // The host is asked for alongside the catalogue, and failing to answer
     // is not fatal: it only decides how far the heap rope runs, and which
     // ports another app on the machine holds.
+    // Opened straight from a link (or reloaded here), this runs before the
+    // app's first health check and fleet poll have landed, and the form
+    // never repaints for them: it said "No node is answering" with the
+    // button disabled, and offered a port the fleet already uses. So wait
+    // for both, here, when they are not in yet.
     const [data, specs, ports] = await Promise.all([
       api.get('/api/loaders'),
       api.get('/api/host/specs').catch(() => null),
       api.get('/api/nodes/ports').catch(() => null),
+      state.health ? null : refreshHealth(),
+      state.fleetLoaded ? null : refreshInstances({ quiet: true }),
     ]);
     catalogue = data.items || [];
     hostSpecs = specs;
@@ -69,12 +94,25 @@ export async function render() {
       - Math.min(4, Math.max(1.5, totalRam * 0.25))) * 2) / 2)
     : 16;
 
+  // The racks this account can hang a server on. One rack is chosen for them
+  // (the server lands there anyway, app/ownership.py); several, they pick.
+  const racks = state.groups?.groups || [];
+  const myRacks = (session.user?.scope?.racks || []).filter((id) => racks.some((g) => g.id === id));
+
   const form = {
     loader: catalogue[0].key,
     minecraft: catalogue[0].versions[0],
     name: '',
     port: 25565,
+    // Memory is said one of two ways (app/heap.py). "total" is what the
+    // server may use, all of it, and the heap is fitted inside -- what a
+    // person means by "give it 8 GB". "heap" is the -Xmx, with the JVM's
+    // own needs on top: the old way, which made an 8 GB server use ~10.
+    memMode: 'total',
+    memory_gb: Math.min(5, totalRam ? Math.max(2, Math.floor(totalRam / 2)) : 5),
     mem_max: Math.min(4, heapCeiling),
+    rack_id: myRacks.length === 1 ? myRacks[0] : '',
+    join_address: '',
     motd: '',
     difficulty: 'normal',
     gamemode: 'survival',
@@ -129,6 +167,10 @@ export async function render() {
     if (!Number.isInteger(port) || port < 1024 || port > 65535) {
       errors.port = 'A port between 1024 and 65535.';
     }
+    const address = form.join_address.trim();
+    if (address && !/^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:\d{1,5})?$/.test(address)) {
+      errors.join_address = 'A host name or IP, optionally with :port — e.g. play.example.net:30412.';
+    }
     return Object.keys(errors).length === 0;
   }
 
@@ -156,7 +198,11 @@ export async function render() {
         loader: form.loader,
         minecraft: form.minecraft,
         port: Number(form.port),
-        mem_max: Number(form.mem_max),
+        ...(form.memMode === 'total'
+          ? { memory_gb: Number(form.memory_gb) }
+          : { mem_max: Number(form.mem_max) }),
+        rack_id: form.rack_id || undefined,
+        join_address: form.join_address.trim() || undefined,
         motd: form.motd.trim() || null,
         difficulty: form.difficulty,
         gamemode: form.gamemode,
@@ -196,23 +242,39 @@ export async function render() {
     // destroying the very element the pointer was holding. That, far more
     // than the step size, is what made it feel broken. Nothing here
     // repaints: one text node changes.
-    const heapEcho = h('span', `${form.mem_max} GB`);
+    const exact = form.memMode === 'total';
+    const memText = () => (exact ? `${form.memory_gb} GB total` : `${form.mem_max} GB heap`);
+    const memSubText = () => (exact ? `heap about ${heapInside(form.memory_gb)} GB inside it`
+      : `uses about ${totalAround(form.mem_max)} GB in all`);
+    const heapEcho = h('span', memText());
+    const memSub = h('span', memSubText());
     const heapSlider = shrineRange({
-      label: 'Heap size',
-      min: 1,
+      label: exact ? 'Server memory' : 'Heap size',
+      min: exact ? 1.5 : 1,
       // Up to the whole machine: the suggestion is the starting value, not
       // a cap (the panel warns above about 85% of it, never refuses).
-      max: totalRam ? Math.max(1, Math.floor(totalRam)) : heapCeiling,
-      snap: 1,
-      value: form.mem_max,
-      ariaLabel: 'Heap size in gigabytes',
+      max: totalRam ? Math.max(2, Math.floor(totalRam)) : (exact ? heapCeiling + 2 : heapCeiling),
+      snap: exact ? 0.5 : 1,
+      value: exact ? form.memory_gb : form.mem_max,
+      ariaLabel: exact ? 'Server memory in gigabytes, all of it' : 'Heap size in gigabytes',
       format: (v) => `${v} GB`,
       capLabel: totalRam ? `machine ${totalRam} GB` : 'no measured host',
       oninput: (v) => {
-        form.mem_max = v;
-        heapEcho.textContent = `${v} GB`;
+        if (exact) form.memory_gb = v; else form.mem_max = v;
+        heapEcho.textContent = memText();
+        memSub.textContent = memSubText();
       },
     });
+    const memMode = segmented([
+      { value: 'total', label: 'Exact total' },
+      { value: 'heap', label: 'Heap only' },
+    ], form.memMode, (v) => {
+      // Carry the amount across, so switching does not change the size.
+      if (v === 'heap' && form.memMode === 'total') form.mem_max = Math.max(1, Math.round(heapInside(form.memory_gb)));
+      if (v === 'total' && form.memMode === 'heap') form.memory_gb = Math.max(1.5, Math.round(totalAround(form.mem_max) * 2) / 2);
+      form.memMode = v;
+      paint();
+    }, 'How memory is set');
 
     mount(node,
       bannerIfUnhealthy(),
@@ -321,6 +383,31 @@ export async function render() {
                   oninput: (e) => { form.motd = e.target.value; },
                 }),
                 'The line players see in their server list.'),
+
+              h('div.grid.g2',
+                racks.length ? field('Rack',
+                  h('select.inp', {
+                    name: 'rack_id',
+                    onchange: (e) => { form.rack_id = e.target.value; paint(); },
+                  }, h('option', { value: '' }, 'No rack'),
+                  ...racks.filter((g) => session.user?.role === 'admin' || session.user?.scope?.all
+                    || myRacks.includes(g.id)).map((g) => h('option', {
+                    value: g.id, selected: g.id === form.rack_id,
+                  }, g.name))),
+                  myRacks.length === 1 ? 'Your rack: the servers you make hang on it.'
+                    : 'Where it hangs in the fleet. Changeable later.') : null,
+                field('Join address',
+                  h('input.inp.mono', {
+                    name: 'join_address', value: form.join_address, maxLength: 120,
+                    placeholder: `${state.joinHost || location.hostname}`
+                      + `${Number(form.port) === 25565 ? '' : `:${form.port}`}`,
+                    autocomplete: 'off', spellcheck: 'false',
+                    oninput: (e) => { form.join_address = e.target.value; },
+                  }),
+                  'Optional. Only when players reach this server some other way than the '
+                    + 'machine\'s address — a playit.gg address, an SRV record.',
+                  errors.join_address),
+              ),
             )),
 
           /* --- world ------------------------------------------- */
@@ -388,19 +475,21 @@ export async function render() {
               summaryRow('Software', `${c.title} ${form.minecraft}`),
               summaryRow('Mod folder', `${folder}/`, 'empty, ready for you'),
               summaryRow('Port', String(form.port)),
-              summaryRow('Heap', heapEcho),
+              summaryRow('Memory', heapEcho, memSub),
+              form.rack_id ? summaryRow('Rack',
+                racks.find((g) => g.id === form.rack_id)?.name || 'a rack') : null,
               summaryRow('EULA', 'accepted at creation'),
               plugins && form.starters.size
                 ? summaryRow('Plugins', `${form.starters.size} selected`)
                 : null,
+              memMode,
               heapSlider.node,
-              h('div.sldr-help', totalRam
-                ? `This box reports ${totalRam} GB, so the gate sits at `
-                  + `${heapCeiling} GB — total, less what the OS, the node and `
-                  + 'everything else need. Tuning re-checks it at creation.'
-                : 'This host\'s memory could not be read from here, so there '
-                  + 'is no real gate to draw. Tuning sizes the heap properly '
-                  + 'once the server exists.'),
+              h('div.sldr-help', exact
+                ? 'Exactly what the server may use, heap and the JVM\'s own needs together: '
+                  + 'give it 8 GB and it never goes past 8 GB. The heap is fitted inside.'
+                : 'The heap only. Java needs memory of its own on top, so the server uses '
+                  + 'more than this number.',
+              totalRam ? ` This machine reports ${totalRam} GB.` : ''),
               h('button.btn.primary.block', {
                 class: submitting ? 'btn primary block busy' : 'btn primary block',
                 disabled: submitting || !state.health?.ready,

@@ -13,9 +13,8 @@
        that only shows up at the next start.
 
    Upload, download, rename, mkdir, extract and a real editor
-   with a line gutter. The gutter is a plain <pre> sharing the
-   textarea's metrics with scrollTop mirrored — no highlighting
-   overlay, which drifts on wrap and is a maintenance trap.
+   with a line gutter and colour (codehl.js -- which explains why
+   its overlay does not drift: neither layer wraps).
    ============================================================ */
 
 import {
@@ -23,6 +22,7 @@ import {
   empty, loadingFox, confirmDialog, promptDialog, modal, close, frag,
   debounce, prefs, copyText, qs, ago,
 } from '../core.js';
+import { codeEditor } from '../codehl.js';
 
 const KIND_ICON = {
   folder: 'folder', mod: 'box', text: 'fileText', archive: 'archive',
@@ -82,6 +82,7 @@ export async function render(ctx) {
     path = next;
     prefs.set(`files.path.${ctx.id}`, path);
     selected.clear();
+    lastPicked = null;
     searching = null;
     searchSeq += 1;                   // drop any search still in flight
     searchBox.value = '';
@@ -140,18 +141,74 @@ export async function render(ctx) {
     }, 320),
   });
 
+  /* Selecting is not a repaint. The list is its own scroll box, and every
+     tick used to rebuild it -- so its scrollTop went back to 0 and the next
+     file you wanted to tick was a long scroll away again. A tick now flips
+     one row's class and redraws the bar above the list; nothing else moves.
+     Shift-click ticks the whole run from the last box you ticked, which is
+     how picking twenty files at the bottom of a long folder is one gesture. */
+  const selHost = h('div');
+  let lastPicked = null;
+  let headBox = null;
+
+  function rowsShown() {
+    return searching ? searching.results : (view?.entries || []);
+  }
+
+  function setPicked(paths, on) {
+    for (const p of paths) {
+      if (on) selected.add(p); else selected.delete(p);
+    }
+    for (const row of mainHost.querySelectorAll('.fmrow[data-path]')) {
+      const isSel = selected.has(row.dataset.path);
+      row.classList.toggle('sel', isSel);
+      const box = row.querySelector('input[type=checkbox]');
+      if (box && box.checked !== isSel) box.checked = isSel;
+    }
+    paintSel();
+  }
+
+  function paintSel() {
+    const shown = rowsShown();
+    const picked = shown.filter((e) => selected.has(e.path)).length;
+    if (headBox) {
+      headBox.checked = shown.length > 0 && picked === shown.length;
+      headBox.indeterminate = picked > 0 && picked < shown.length;
+    }
+    if (!selected.size) { mount(selHost); return; }
+    mount(selHost, h('div.fm-bar.fm-selbar',
+      h('b', `${selected.size} selected`),
+      h('span.muted', { style: { fontSize: '12px' } }, 'Shift-click ticks a run'),
+      h('div', { style: { flex: 1 } }),
+      h('button.btn.sm.danger', { onclick: deleteSelected },
+        icon('trash', 13), h('span', 'Delete')),
+      h('button.btn.sm.ghost', {
+        onclick: () => { lastPicked = null; setPicked([...selected], false); },
+      }, h('span', 'Clear'))));
+  }
+
   function paint() {
-    const rows = searching ? searching.results : (view?.entries || []);
+    const rows = rowsShown();
     const isSearch = !!searching;
     const typing = document.activeElement === searchBox;
     const caret = typing ? [searchBox.selectionStart, searchBox.selectionEnd] : null;
+    // A repaint of the same folder (after a delete, a rename, a search
+    // landing) keeps the list where it was rather than throwing it to the top.
+    const kept = mainHost.querySelector('.fm-list')?.scrollTop || 0;
+    const samePlace = paintedFor === `${path}|${isSearch}`;
 
     mountMain(rows, isSearch);
+    paintedFor = `${path}|${isSearch}`;
+    if (samePlace && kept) {
+      const list = mainHost.querySelector('.fm-list');
+      if (list) list.scrollTop = kept;
+    }
     if (typing) {
       searchBox.focus();
       try { searchBox.setSelectionRange(...caret); } catch { /* type=search */ }
     }
   }
+  let paintedFor = '';
 
   function mountMain(rows, isSearch) {
     mount(mainHost,
@@ -182,16 +239,7 @@ export async function render(ctx) {
           + 'second confirmation, because a mis-click costs a save.')
         : null,
 
-      selected.size
-        ? h('div.fm-bar', { style: { background: 'var(--rose-soft)' } },
-          h('b', `${selected.size} selected`),
-          h('div', { style: { flex: 1 } }),
-          h('button.btn.sm.danger', { onclick: deleteSelected },
-            icon('trash', 13), h('span', 'Delete')),
-          h('button.btn.sm.ghost', {
-            onclick: () => { selected.clear(); paint(); },
-          }, h('span', 'Clear')))
-        : null,
+      selHost,
 
       isSearch
         ? h('div.fm-bar', { style: { background: 'var(--paper-2)' } },
@@ -201,18 +249,26 @@ export async function render(ctx) {
           h('div', { style: { flex: 1 } }),
           h('button.btn.sm.ghost', {
             onclick: () => {
-              searching = null; searchSeq += 1; searchBox.value = ''; paint();
+              searching = null; searchSeq += 1; searchBox.value = '';
+              selected.clear(); lastPicked = null; paint();
             },
           }, h('span', 'Clear search')))
         : null,
 
       rows.length
         ? h('div.fm-list',
-          h('div.fmrow', { style: { position: 'sticky', top: 0,
+          h('div.fmrow.fm-head', { style: { position: 'sticky', top: 0,
             background: 'var(--slab-bg)', color: 'var(--slab-fg)',
             fontFamily: 'var(--mono)', fontSize: '10px',
             letterSpacing: '.12em', textTransform: 'uppercase', zIndex: 2 } },
-            h('span'), h('span'),
+            (headBox = h('input', {
+              type: 'checkbox', 'aria-label': 'Select everything in this list',
+              onchange: (ev) => {
+                lastPicked = null;
+                setPicked(rowsShown().map((x) => x.path), ev.target.checked);
+              },
+            })),
+            h('span'),
             h('span', isSearch ? 'Path' : 'Name'),
             h('span', { style: { textAlign: 'right' } }, 'Size'),
             h('span', { style: { textAlign: 'right' } }, 'Modified'),
@@ -230,17 +286,29 @@ export async function render(ctx) {
           + `${view.files} file${view.files === 1 ? '' : 's'} · ${view.size}`)
         : null,
     );
+    if (!rows.length) headBox = null;
+    paintSel();
   }
 
   function entryRow(e) {
     const isSel = selected.has(e.path);
-    return h(`div.fmrow${isSel ? '.sel' : ''}`,
+    return h(`div.fmrow${isSel ? '.sel' : ''}`, { dataset: { path: e.path } },
       h('input', {
         type: 'checkbox', checked: isSel,
         'aria-label': `Select ${e.name}`,
-        onchange: (ev) => {
-          if (ev.target.checked) selected.add(e.path); else selected.delete(e.path);
-          paint();
+        onclick: (ev) => {
+          const on = ev.target.checked;
+          const list = rowsShown();
+          const at = list.findIndex((x) => x.path === e.path);
+          const from = lastPicked === null ? -1
+            : list.findIndex((x) => x.path === lastPicked);
+          if (ev.shiftKey && from >= 0 && at >= 0) {
+            const [a, b] = from < at ? [from, at] : [at, from];
+            setPicked(list.slice(a, b + 1).map((x) => x.path), on);
+          } else {
+            setPicked([e.path], on);
+          }
+          lastPicked = e.path;
         },
       }),
       h(`span.kind-${e.kind}`, icon(KIND_ICON[e.kind] || 'file', 17)),
@@ -485,27 +553,14 @@ export async function render(ctx) {
 
 export function showEditor(ctx, doc, onSaved) {
   let dirty = false;
-  const gutter = h('pre.gut', { 'aria-hidden': 'true' });
-  const area = h('textarea', {
-    spellcheck: false, value: doc.content, wrap: 'off',
-    'aria-label': `Contents of ${doc.name}`,
-    oninput: () => { dirty = true; drawGutter(); },
-    onscroll: () => { gutter.scrollTop = area.scrollTop; },
-    onkeydown: (e) => {
-      if ((e.ctrlKey || e.metaKey) && e.key === 's') { e.preventDefault(); save(); }
-      if (e.key === 'Tab') {
-        e.preventDefault();
-        const s = area.selectionStart;
-        area.setRangeText('  ', s, area.selectionEnd, 'end');
-        dirty = true;
-      }
-    },
+  // The same coloured editor as Configs (codehl.js).
+  const editor = codeEditor({
+    value: doc.content, language: doc.language || 'text',
+    label: `Contents of ${doc.name}`,
+    oninput: () => { dirty = true; },
+    onsave: () => save(),
   });
-
-  function drawGutter() {
-    const lines = area.value.split('\n').length;
-    gutter.textContent = Array.from({ length: lines }, (_, i) => i + 1).join('\n');
-  }
+  const area = editor.area;
 
   const statusEl = h('span.mono.muted', { style: { fontSize: '11px' } },
     `${doc.lines} lines · ${bytes(doc.bytes)} · ${doc.language}`);
@@ -546,7 +601,7 @@ export function showEditor(ctx, doc, onSaved) {
         doc.protected ? pill('world data', 'plum') : null,
         h('span.mono.muted', { style: { fontSize: '11px', alignSelf: 'center' } },
           doc.path)),
-      h('div.editor', gutter, area),
+      editor.node,
     ),
     footer: frag(
       statusEl,
@@ -569,5 +624,4 @@ export function showEditor(ctx, doc, onSaved) {
     ),
     onClose: () => {},
   });
-  drawGutter();
 }

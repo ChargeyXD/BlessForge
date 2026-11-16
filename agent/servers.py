@@ -946,8 +946,21 @@ class Supervisor:
                 got = await asyncio.wait_for(running.stats(), SAMPLE_TIMEOUT)
             except Exception:       # noqa: BLE001
                 return
+            # How full the heap really is, from the JVM's own account of its
+            # last collection: the resident set above is pinned at the top by
+            # AlwaysPreTouch and says nothing (agent/heapstat.py). The end of
+            # a small file, read off the loop; absent until the first
+            # collection, and absent for good on a server that logs its own.
+            try:
+                from agent import heapstat
+                from agent.containers import NATIVE_TMP
+                heap = await asyncio.wait_for(asyncio.to_thread(
+                    heapstat.read, self.folder(srv.uuid), NATIVE_TMP), SAMPLE_TIMEOUT)
+            except Exception:       # noqa: BLE001 -- the reading still counts
+                heap = None
             if srv.running is running and got:
-                self.samples[srv.uuid] = {**got, "sampled_at": time.time()}
+                self.samples[srv.uuid] = {**got, **(heap or {}),
+                                          "sampled_at": time.time()}
 
         running = [s for s in self.servers.values() if s.running is not None]
         await asyncio.gather(*(one(s) for s in running))

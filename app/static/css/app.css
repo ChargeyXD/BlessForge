@@ -375,11 +375,12 @@
 .fmrow .kind-archive svg{color:var(--plum)}
 .fmrow .kind-image svg{color:var(--sage)}
 .fmrow .kind-world svg{color:var(--amber-ink)}
-@media (max-width:900px){
-  .fmrow{grid-template-columns:22px 26px minmax(0,1fr) 80px}
-  .fmrow .md{display:none}
-  .fmrow .ac{grid-column:1/-1;justify-content:flex-start;padding-left:58px}
-}
+/* There was a viewport rule here (max-width:900px) giving the row four
+   columns and the actions a line of their own. It came after the container
+   rules above and beat them, so on a phone -- where the narrowest of those
+   hides the icon column -- the name fell into the 26px icon track and broke
+   a letter or two a line ("con / fig"). The container rules size the row by
+   the list's own width, which is the thing that matters; they are enough. */
 
 /* ============================================================
    console

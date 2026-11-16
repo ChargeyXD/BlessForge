@@ -414,7 +414,7 @@ async def add_mod_with_dependencies(
     *,
     source: str,
     project_id: str | int,
-    file_id: str | int,
+    file_id: str | int | None = None,
     directory: str = "mods",
     replace_file: str | None = None,
     include_dependencies: bool = True,
@@ -426,6 +426,13 @@ async def add_mod_with_dependencies(
     server, so dependencies are resolved first and installed alongside.
     `skip_projects` lets the user deselect individual dependencies in the
     preview before confirming.
+
+    With no `file_id` the newest build that fits this server is chosen: a
+    stable release for its Minecraft version and loader before a beta, a
+    beta before an alpha (deps._pick_file). That is what "Add" means from
+    the catalogue -- nine times in ten the newest build is the one wanted,
+    and making a person pick it from a list each time made adding ten mods
+    twenty dialogs. A specific build is still one click further in.
     """
     directory = guard_dir(directory)
     if replace_file:
@@ -435,7 +442,17 @@ async def add_mod_with_dependencies(
         server_id, source=source, project_id=project_id, file_id=file_id
     )
     if not plan.get("root"):
+        if file_id is None:
+            fits = " ".join(x for x in (plan.get("loader"), plan.get("minecraft")) if x)
+            raise RuntimeError(
+                "this mod publishes no build for " + (fits or "this server")
+                + ". Pick a build by hand to install one made for another version")
         raise RuntimeError("could not resolve this mod on its source")
+    if file_id is None:
+        root = plan["root"]
+        job.log_line(f"Newest build that fits: {root.get('file_name') or root.get('name')}"
+                     + (f" ({root['release_type']})"
+                        if root.get("release_type") not in (None, "release") else ""))
 
     skip = {str(s) for s in (skip_projects or [])}
     queue = [plan["root"]]

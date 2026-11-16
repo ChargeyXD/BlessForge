@@ -18,6 +18,30 @@ to the heap plus what the JVM needs around it for this many mods, and
 records whether a person chose the heap (`heap_set_by_user`): repair may
 lower a heap BlessForge picked itself, never one a person set. `set_heap()`
 writes -Xmx/-Xms too, for the paths that have not already.
+
+The other number a person can fix (2026-11)
+-------------------------------------------
+A heap is not what a server uses. A JVM with an 8 GB heap holds 9.5 to 10 GB:
+metaspace, the JIT's code cache, thread stacks and direct buffers all sit
+outside -Xmx, and the container was sized to hold them. That is correct, and
+it read as "I gave it 8 and it took 10" -- the limit shown was never the
+number typed. For a host selling memory it is worse than confusing: an "8 GB"
+server that holds 10 is a plan nobody can price.
+
+So a person may fix the TOTAL instead (`limits.memory_cap`). Then the
+container is exactly the number typed, and the heap is the part BlessForge
+derives to fit inside it -- the same sum as before, solved for the other
+unknown (`specs.heap_for_container_mb`). The two modes are one rule seen from
+each end: whichever number a person fixed stays exactly as typed, and the
+other follows.
+
+  * heap fixed   -> the container follows the heap (`resize`, `set_heap`)
+  * total fixed  -> the heap follows the container (`cap`, `set_memory`)
+
+Under a cap nothing grows the container on its own. An OOM kill there means
+the JVM needs more room around its heap than it was left, so repair lowers
+the heap a step (`shrink_for_oom`) -- the heap is BlessForge's number in
+that mode, and the cap is the person's.
 """
 from __future__ import annotations
 
@@ -28,6 +52,13 @@ from app import engine, specs
 log = logging.getLogger(__name__)
 
 MIN_HEAP_MB = 512
+# The smallest total: the smallest heap plus the JVM's floor around it.
+MIN_TOTAL_MB = 1280
+# Under a fixed total, each OOM kill lowers the heap by this share (at least
+# SHRINK_MIN_MB), and never below half of the total: past that the problem is
+# not the split, and a smaller heap only moves the crash into the game.
+SHRINK_SHARE = 0.12
+SHRINK_MIN_MB = 512
 # Above this share of the machine's memory a server gets a plain warning.
 WARN_SHARE = 0.85
 # Repair's step when the kernel kills a server for memory: a quarter more
@@ -94,19 +125,142 @@ def plan(heap_mb: int, mods: int, host: dict) -> dict:
             "warnings": warnings(memory, host)}
 
 
+def capped(server: dict) -> bool:
+    """Whether a person fixed this server's total memory (the heap follows)."""
+    return bool((server.get("limits") or {}).get("memory_cap"))
+
+
+def check_total(total_mb: int, host: dict) -> None:
+    """The refusals for a total: too small to hold any heap, or more than
+    the machine has."""
+    if total_mb < MIN_TOTAL_MB:
+        raise ValueError(f"a server needs at least {MIN_TOTAL_MB} MB in all: "
+                         f"{MIN_HEAP_MB} MB of heap and room for Java around it")
+    total = host_total_mb(host)
+    if total and total_mb > total:
+        raise ValueError(f"this machine has {_gb(total / 1024)} GB; a server "
+                         f"holding {_gb(total_mb / 1024)} GB cannot fit on it")
+
+
+def plan_total(total_mb: int, mods: int, host: dict) -> dict:
+    """What a fixed total means for the heap inside it, for a control to show."""
+    total_mb = int(total_mb)
+    heap_mb = specs.heap_for_container_mb(total_mb, mods)
+    return {"heap_mb": heap_mb, "memory_mb": total_mb,
+            "overhead_mb": total_mb - heap_mb, "mod_count": mods,
+            "host_total_mb": host_total_mb(host), "capped": True,
+            "warnings": warnings(total_mb, host)}
+
+
 async def resize(server_id: str, heap_mb: int, *, by_user: bool,
                  mods: int | None = None, host: dict | None = None) -> dict:
     """The container follows the heap: memory_mb = heap + overhead for its
-    mods, written with the heap and who chose it."""
+    mods, written with the heap and who chose it.
+
+    Unless a person fixed the total and this heap is not theirs: then the
+    total stays where they put it and only the heap is recorded. A person
+    typing a heap ends the cap -- the last number a person fixed is the one
+    that holds.
+    """
     host = host if host is not None else await specs.host_for(server_id)
     mods = mods if mods is not None else await mod_count(server_id)
-    out = plan(heap_mb, mods, host)
     server = await engine.get_server(server_id)
+    if capped(server) and not by_user:
+        cap_mb = int(server.get("memory_mb") or 0)
+        limits = {**(server.get("limits") or {}), "heap_mb": int(heap_mb),
+                  "heap_set_by_user": False}
+        await engine.update_server(server_id, {"limits": limits})
+        return {"heap_mb": int(heap_mb), "memory_mb": cap_mb,
+                "overhead_mb": cap_mb - int(heap_mb), "mod_count": mods,
+                "host_total_mb": host_total_mb(host), "capped": True,
+                "warnings": warnings(cap_mb, host), "by_user": False}
+    out = plan(heap_mb, mods, host)
     limits = {**(server.get("limits") or {}), "memory_mb": out["memory_mb"],
-              "heap_mb": int(heap_mb), "heap_set_by_user": bool(by_user)}
+              "heap_mb": int(heap_mb), "heap_set_by_user": bool(by_user),
+              "memory_cap": False}
     await engine.update_server(server_id, {"memory_mb": out["memory_mb"],
                                            "limits": limits})
-    return {**out, "by_user": bool(by_user)}
+    return {**out, "by_user": bool(by_user), "capped": False}
+
+
+async def cap(server_id: str, total_mb: int, heap_mb: int | None = None, *,
+              mods: int | None = None, host: dict | None = None) -> dict:
+    """Record a total a person fixed, and the heap that fits inside it.
+
+    Only the record: -Xmx is the caller's to write (it is already writing
+    flags), or `set_memory`'s.
+    """
+    host = host if host is not None else await specs.host_for(server_id)
+    mods = mods if mods is not None else await mod_count(server_id)
+    out = plan_total(total_mb, mods, host)
+    if heap_mb:
+        out["heap_mb"] = int(heap_mb)
+        out["overhead_mb"] = int(total_mb) - int(heap_mb)
+    server = await engine.get_server(server_id)
+    limits = {**(server.get("limits") or {}), "memory_mb": int(total_mb),
+              "heap_mb": out["heap_mb"], "heap_set_by_user": False,
+              "memory_cap": True}
+    await engine.update_server(server_id, {"memory_mb": int(total_mb),
+                                           "limits": limits})
+    return {**out, "by_user": True}
+
+
+async def set_memory(server_id: str, total_mb: int) -> dict:
+    """A person fixes the total: the container is exactly this, and -Xmx/-Xms
+    are rewritten to the heap that fits inside it."""
+    from app import perf
+    host = await specs.host_for(server_id)
+    check_total(int(total_mb), host)
+    mods = await mod_count(server_id)
+    # The record first: perf.apply ends in resize(), which must find the cap
+    # already there or it would size the container around the new heap.
+    out = await cap(server_id, int(total_mb), mods=mods, host=host)
+    await perf.apply(server_id, jvm_fixes=[{"set_heap_mb": out["heap_mb"]}],
+                     yaml_ids=[], by_user=False)
+    return out
+
+
+def reading(server: dict, stats: dict) -> dict:
+    """A server's memory as a person should be shown it.
+
+    Two readings exist and they answer different questions. The node's
+    resident set is what the kernel has given the process; with
+    AlwaysPreTouch (one of the flags BlessForge writes) that is the whole
+    heap from the first second, so it says "full" for a server with one
+    player in it. The JVM's own account of its last collection
+    (agent/heapstat.py) is how full the heap actually is. Where the JVM has
+    said, that is the level shown; the resident set stays beside it as what
+    the process holds against its limit.
+
+    Every figure is None when nobody measured it -- never zero.
+    """
+    stats = stats or {}
+    limits = (server or {}).get("limits") or {}
+    out = {**describe(server or {}), "heap_used": None, "heap_max": None,
+           "heap_percent": None, "heap_at": None, "kind": "process"}
+    used = stats.get("heap_used")
+    if not stats.get("running") or used is None:
+        return out
+    # The ceiling is -Xmx, which the record carries; a server whose heap was
+    # set by hand in a file BlessForge never wrote falls back to what the JVM
+    # had committed at that collection (with -Xms equal to -Xmx, the same).
+    top = int(limits.get("heap_mb") or 0) * 1024 * 1024 or stats.get("heap_committed")
+    out.update(heap_used=int(used), heap_at=stats.get("heap_at"), kind="heap")
+    if top:
+        top = max(int(top), int(used))
+        out.update(heap_max=top, heap_percent=round(int(used) / top * 100, 1))
+    return out
+
+
+def describe(server: dict) -> dict:
+    """The two numbers and which one a person fixed, for anything that shows
+    a server's memory: `mode` is "total", "heap" or "auto"."""
+    limits = server.get("limits") or {}
+    memory_mb = int(server.get("memory_mb") or limits.get("memory_mb") or 0)
+    heap_mb = int(limits.get("heap_mb") or 0)
+    mode = ("total" if limits.get("memory_cap")
+            else "heap" if limits.get("heap_set_by_user") else "auto")
+    return {"mode": mode, "memory_mb": memory_mb, "heap_mb": heap_mb or None}
 
 
 async def set_heap(server_id: str, heap_mb: int, *, by_user: bool) -> dict:
@@ -125,6 +279,26 @@ async def set_heap(server_id: str, heap_mb: int, *, by_user: bool) -> dict:
 
 def set_by_user(server: dict) -> bool:
     return bool((server.get("limits") or {}).get("heap_set_by_user"))
+
+
+def shrink_for_oom(server: dict, heap_mb: int) -> tuple[int | None, str]:
+    """After an OOM kill under a fixed total: the next heap down, or None and
+    why when lowering it further would not help.
+
+    The total is the person's and does not move. What the kill proves is that
+    the JVM needed more around its heap than the split left it, so the heap
+    gives some back -- a step at a time, because each step costs a boot.
+    """
+    limit = int(server.get("memory_mb") or 0)
+    step = max(SHRINK_MIN_MB, int(heap_mb * SHRINK_SHARE))
+    lower = max(MIN_HEAP_MB, (heap_mb - step) // 256 * 256)
+    floor = max(MIN_HEAP_MB, limit // 2)
+    if lower >= heap_mb or lower < floor:
+        return None, (f"the server was killed for memory inside the {limit} MB it is "
+                      f"limited to, with a {heap_mb} MB heap -- already as low as is "
+                      "useful. This pack needs more memory than the limit set for it: "
+                      "raise the limit in Tune, or run fewer mods")
+    return lower, ""
 
 
 async def grow_for_oom(server_id: str, heap_mb: int, mods: int) -> tuple[int | None, str]:

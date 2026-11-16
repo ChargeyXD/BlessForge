@@ -312,8 +312,10 @@ export async function render() {
           ? `${s.cpu_cores.toFixed(1)} of the ${s.cpu_allowance} cores it may use are busy`
           : 'A share of the cores this server may use' },
         h('span.pl', 'CPU'), cpuMeter, cpu),
-        h('div.pm', { title: 'Its memory, against its own limit' },
-          h('span.pl', 'RAM'), ramMeter, ram),
+        h('div.pm', { title: s.mem_kind === 'heap'
+          ? 'How full its heap is, after Java\'s last collection'
+          : 'Its memory, against its own limit' },
+        h('span.pl', s.mem_kind === 'heap' ? 'Heap' : 'RAM'), ramMeter, ram),
         h('div.pm', h('span.pl', 'Players'), players)),
       h('div.ema-foot',
         h('span.mono', lastRan(s)),

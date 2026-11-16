@@ -893,3 +893,317 @@ html .sec-head h2,html .adm-title{font-family:var(--brush);text-transform:none;l
 
 /* Bold text inside a dark band takes the band's ink, not the page's. */
 .voice-hero b,.gate-door b,.node-card.dark b,.needs-band b,.ofuda-banner b{color:inherit}
+
+/* ============================================================
+   TUNE, reorganised (2026-11)
+   ------------------------------------------------------------
+   Every section is a <details>: its summary is drawn exactly like
+   a panel header, so an open section and an old panel look the
+   same. The long lists scroll inside their own box, so opening
+   server.properties does not turn the page into three hundred
+   rows. Nothing here animates from opacity 0.
+   ============================================================ */
+.tune{display:grid;gap:14px;padding-bottom:84px}
+.tune-nav{display:flex;flex-wrap:wrap;gap:6px;position:sticky;top:64px;z-index:5;
+  padding:8px 10px;background:color-mix(in srgb,var(--paper) 88%,transparent);
+  border:2px solid var(--rule);backdrop-filter:blur(6px)}
+.tune-nav .chip{font-size:12px}
+.tsec{scroll-margin-top:120px}
+.tsec > summary{
+  list-style:none;cursor:pointer;user-select:none;
+  padding:12px 16px;background:var(--slab-bg);color:var(--slab-fg);
+  display:flex;align-items:center;gap:12px;position:relative;overflow:hidden;
+}
+.tsec > summary::-webkit-details-marker{display:none}
+.tsec > summary::after{
+  content:"";position:absolute;inset:0;pointer-events:none;opacity:.5;
+  background-image:
+    repeating-linear-gradient(60deg,transparent 0 13px,
+      color-mix(in srgb,var(--sakura) 22%,transparent) 13px 14px),
+    repeating-linear-gradient(120deg,transparent 0 13px,
+      color-mix(in srgb,var(--sakura) 22%,transparent) 13px 14px);
+}
+.tsec > summary h3{font-family:var(--disp);font-size:13px;text-transform:uppercase;
+  letter-spacing:.02em;margin:0;position:relative;z-index:1}
+.tsec > summary svg,.tsec > summary .sp{position:relative;z-index:1}
+.tsec > summary .sp{margin-left:auto;font-family:var(--mono);font-size:10px;
+  letter-spacing:.1em;text-transform:uppercase;opacity:.85}
+.tsec > summary:focus-visible{outline:3px solid var(--rose);outline-offset:-3px}
+.tsec-chev{display:inline-flex;transition:transform var(--t-tap) var(--ease-out)}
+.tsec:not([open]) .tsec-chev{transform:rotate(-90deg)}
+.tsec.has-fault > summary .sp{color:var(--sakura);opacity:1}
+.tsec-body{padding:16px;display:grid;gap:12px}
+.tsec-scroll{max-height:min(56vh,560px);overflow:auto;overscroll-behavior:contain;
+  border:2px solid var(--rule-2);display:grid;gap:6px;padding:8px;background:var(--paper-2)}
+
+/* memory: the mode, and the split between heap and Java */
+.memmode{display:grid;gap:6px}
+.memmode .seg{justify-self:start}
+.memmode p{font-size:12.5px;margin:0}
+.memsplit{display:flex;height:22px;border:2px solid var(--slab-bg);overflow:hidden;
+  font-family:var(--mono);font-size:10px;letter-spacing:.04em}
+.memsplit span{display:flex;align-items:center;padding:0 8px;white-space:nowrap;overflow:hidden;
+  transition:flex-basis .25s var(--ease-out)}
+.ms-heap{flex:0 0 75%;background:var(--rose);color:var(--slab-rose-fg)}
+.ms-java{flex:1 1 auto;background:var(--sakura-soft);color:var(--mid)}
+
+/* network: the game port and the address side by side, then the rest */
+.netgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px}
+.netcell{display:grid;gap:6px;align-content:start}
+.nc-lbl{font-family:var(--mono);font-size:10px;letter-spacing:.12em;text-transform:uppercase;
+  color:var(--faint)}
+.nc-row{display:flex;gap:8px}
+.nc-row .inp{flex:1;min-width:0}
+.netchecks{display:grid;gap:8px}
+.netchecks .check{display:flex;gap:10px;align-items:flex-start;font-size:13px;cursor:pointer}
+.netchecks .check input{margin-top:3px}
+.portlist-hd{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;margin-top:6px;
+  padding-top:12px;border-top:2px dashed var(--rule)}
+.portlist-hd h4{margin:0;font-family:var(--disp);font-size:13px;text-transform:uppercase}
+.portlist-hd .muted{font-size:12px}
+.portlist{display:grid;gap:8px}
+.portrow{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:12px;align-items:center;
+  padding:10px 12px;border:2px solid var(--rule);background:var(--card)}
+.portrow.clash{border-color:var(--danger)}
+.ptr-who{min-width:0;display:grid;gap:3px}
+.ptr-name{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-weight:700}
+.ptr-what{font-size:12px;color:var(--mid)}
+.ptr-what.bad{color:var(--danger);font-weight:600}
+.ptr-set{display:flex;gap:6px;align-items:center}
+.ptr-set .inp{width:104px}
+
+/* flags and properties: one row each, edited in place */
+.flagrow{display:flex;gap:11px;align-items:flex-start;padding:9px 11px;cursor:pointer;
+  border:2px solid var(--rule);background:var(--card)}
+.flagrow.on{background:var(--sakura-soft)}
+.flagrow.ai{border-color:var(--gold)}
+.fr-flag{font-size:12px;font-weight:700}
+.fr-why{font-size:12px;margin-top:2px}
+.tsec-scroll.props{gap:0;padding:0 10px}
+.proprow{display:grid;grid-template-columns:minmax(0,1fr) 210px;gap:12px;align-items:center;
+  padding:8px 0;border-bottom:1.5px solid var(--rule-2)}
+.proprow:last-child{border-bottom:0}
+.prop-key{font-size:12.5px;font-weight:700}
+.prop-desc{font-size:12px}
+.prop-changed{display:none;margin-left:6px;font-family:var(--mono);font-size:9.5px;
+  padding:1px 6px;background:var(--gold-soft);color:var(--gold-ink);border:1.5px solid var(--gold)}
+.proprow.edited .prop-changed{display:inline-block}
+.proprow.edited{background:color-mix(in srgb,var(--gold-soft) 45%,transparent)}
+
+/* the apply bar: what is waiting, along the bottom, until it is sent */
+.tune-apply{display:none}
+.tune-apply.on{display:flex;align-items:center;gap:10px;flex-wrap:wrap;
+  position:sticky;bottom:12px;z-index:6;padding:10px 14px;
+  background:var(--slab-bg);color:var(--slab-fg);border:var(--edge) solid var(--rose);
+  box-shadow:var(--lift-2)}
+.ta-words{flex:1;min-width:200px;font-size:13px}
+.ta-words .muted{color:inherit;opacity:.75}
+
+/* files: the selection bar, drawn in place above the list */
+.fm-selbar{background:var(--rose-soft)}
+
+@media (max-width:700px){
+  .tune-nav{top:56px}
+  .proprow{grid-template-columns:minmax(0,1fr)}
+  .portrow{grid-template-columns:minmax(0,1fr)}
+  .ptr-set .inp{flex:1;width:auto}
+  .tune-apply.on{bottom:8px}
+}
+
+/* The join address: stated, or plainly marked as a guess. */
+.th-joinrow{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.th-join.guess{border-style:dashed;opacity:.85}
+.th-joinset{font-family:var(--mono);font-size:10.5px;letter-spacing:.06em;color:var(--rose);
+  text-decoration:underline;text-underline-offset:3px}
+
+/* The catalogue: Add, a build picker beside it, and "installed" marked. */
+.addgroup{display:inline-flex;gap:0}
+.addgroup .addpick{padding-left:8px;padding-right:8px;margin-left:-2px}
+.addbtn.is-installed{background:var(--sage);border-color:var(--sage);color:#fff}
+.pkcard.installed{outline:2px solid color-mix(in srgb,var(--sage) 70%,transparent);outline-offset:-2px}
+
+/* ============================================================
+   THE COLOURED EDITOR (codehl.js)
+   ------------------------------------------------------------
+   The textarea defines the size and scrolls; the coloured <pre>
+   is laid exactly under it and follows its scroll. Same font,
+   same padding, same line height, same tab size, neither wraps:
+   that is the whole of why they line up.
+   ============================================================ */
+.ed-stack{position:relative;min-width:0}
+.editor .ed-stack textarea{display:block;width:100%;position:relative;z-index:1}
+.ed-hl{position:absolute;inset:0;margin:0;overflow:hidden;pointer-events:none;
+  font-family:var(--mono);font-size:12.5px;line-height:1.55;padding:12px;white-space:pre;
+  tab-size:2;color:var(--text);background:var(--card)}
+.editor:not(.coloured) .ed-hl{display:none}
+.editor.coloured .ed-stack textarea{background:transparent;color:transparent;
+  caret-color:var(--text)}
+.editor.coloured .ed-stack textarea::selection{
+  background:color-mix(in srgb,var(--rose) 34%,transparent);color:transparent}
+.hl-c{color:var(--faint);font-style:italic}
+.hl-s{color:var(--sage)}
+.hl-k{color:var(--rose);font-weight:600}
+.hl-h{color:var(--info);font-weight:700}
+.hl-n{color:var(--gold-ink)}
+.hl-b{color:var(--plum);font-weight:600}
+.hl-p{color:var(--faint)}
+.hl-t{color:var(--info)}
+.hl-a{color:var(--rose)}
+.hl-w{color:var(--plum);font-weight:600}
+
+/* Configs, grouped: server, then a fold per plugin, mod and script. */
+.cfg-bar{position:static;margin-bottom:12px;flex-wrap:wrap}
+.cfg-count{padding:10px 12px;border-bottom:2.5px solid var(--rule);font-family:var(--mono);
+  font-size:10px;letter-spacing:.12em;text-transform:uppercase;color:var(--faint)}
+.cfg-kind{display:flex;align-items:center;gap:7px;padding:9px 12px 6px;font-family:var(--mono);
+  font-size:10px;letter-spacing:.14em;text-transform:uppercase;color:var(--rose);
+  background:var(--paper-2);border-bottom:1.5px solid var(--rule-2);position:sticky;top:0;z-index:1}
+.cfg-kind .n,.cfg-group > summary .n{margin-left:auto;font-family:var(--num);font-weight:800;
+  font-size:11px;color:var(--faint);letter-spacing:0}
+.cfg-group > summary{list-style:none;display:flex;align-items:center;gap:8px;cursor:pointer;
+  padding:8px 12px;font-weight:700;font-size:13px;border-bottom:1.5px solid var(--rule-2)}
+.cfg-group > summary::-webkit-details-marker{display:none}
+.cfg-group > summary:hover{background:var(--sakura-soft)}
+.cfg-group > summary svg{transition:transform var(--t-tap) var(--ease-out)}
+.cfg-group:not([open]) > summary svg{transform:rotate(-90deg)}
+.cfg-group .cfgrow{padding-left:30px}
+.cfg-group .cfgrow:hover{padding-left:34px}
+.og-name{min-width:0;overflow-wrap:anywhere}
+.cfg-trunc{padding:9px 12px;font-size:11.5px;color:var(--faint);border-top:1.5px solid var(--rule-2)}
+.cfg-foot{display:flex;gap:10px;align-items:center;padding:9px 13px;border-top:2px solid var(--rule);
+  flex-wrap:wrap}
+/* A global `pre` margin pushed the line numbers 12.5px below their lines. */
+.editor .gut{margin:0}
+
+/* The world: each part by name, ticked to start it over. */
+.world-panel{margin-bottom:18px}
+.wr-parts{display:grid;gap:8px;margin:10px 0 14px}
+.wr-part{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:12px;align-items:center;
+  padding:10px 12px;border:2px solid var(--rule);background:var(--card);cursor:pointer}
+.wr-part:has(input:checked){border-color:var(--danger);
+  background:color-mix(in srgb,var(--danger) 9%,var(--card))}
+.wr-who{min-width:0;display:grid;gap:2px}
+.wr-name{display:flex;align-items:center;gap:8px;font-weight:700;flex-wrap:wrap}
+.wr-note{font-size:12px;color:var(--mid)}
+.wr-path{font-size:10.5px;color:var(--faint)}
+.wr-size{font-family:var(--num);font-weight:800;font-size:13px;color:var(--mid);white-space:nowrap}
+.wr-seed{display:grid;gap:6px;margin-bottom:12px}
+
+/* The register: where an account starts, and the servers it makes. */
+.adm-presets{display:grid;gap:8px;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));
+  margin-bottom:6px}
+.adm-note{display:flex;gap:10px;align-items:center;flex-wrap:wrap;font-size:12.5px;margin:0}
+.adm-facts{margin:0 0 12px;padding:0 0 0 18px;display:grid;gap:5px;font-size:12.5px;
+  color:var(--mid);line-height:1.45}
+.adm-facts b{color:var(--ink)}
+.adm-quota{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(200px,1fr))}
+.ou-made{color:var(--plum,var(--mid));font-weight:700}
+
+/* Join addresses: the machine's, and each server's. */
+.ja-rows{display:grid;gap:8px}
+.ja-row{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr) auto;gap:10px;
+  align-items:center;padding:9px 12px;border:2px solid var(--rule);background:var(--card)}
+.ja-name{min-width:0;display:grid;gap:2px}
+.ja-name b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ja-now{font-size:11px;color:var(--faint)}
+.ja-now.guess{color:var(--warn,var(--mid))}
+@media (max-width:640px){
+  .ja-row{grid-template-columns:1fr}
+}
+.adm-presets .rc-name{text-transform:none}
+
+/* ============================================================
+   ONE SERVER, ON A PHONE
+   The threshold, the vitals and the shelf were the desktop layout
+   stacked: the header alone filled the first screen (art on a row of
+   its own, the seal on another), the three readings took 350px one
+   under the other, and the slips that ARE the navigation began below
+   the fold -- reaching Console meant scrolling past the whole server
+   first, and back up again to leave it. Now the header is two rows,
+   the readings sit side by side, and the shelf stays pinned under the
+   top bar while a tab scrolls beneath it.
+   ============================================================ */
+@media (max-width:640px){
+  .threshold{padding:30px 14px 12px;margin-bottom:10px}
+  .th-beam .s2,.th-beam .s3{display:none}
+  .th-body{display:grid;grid-template-columns:52px minmax(0,1fr);gap:10px 12px;padding:14px 0 0}
+  .th-art{width:52px;height:52px;padding:6px}
+  .th-id{min-width:0}
+  .th-id > .eyebrow{font-size:9px;margin:0}
+  .th-name{font-size:25px;margin:2px 0 8px;text-shadow:2px 2px 0 var(--sakura-soft)}
+  /* One row of facts that scrolls sideways, not three rows that wrap. */
+  .threshold .chiprow{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;
+    margin-right:-14px;padding-right:14px}
+  .threshold .chiprow::-webkit-scrollbar{display:none}
+  .threshold .chiprow > *{flex:none}
+  .th-pack{margin-top:8px}
+  .th-joinrow{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px}
+  .th-join{max-width:100%;margin-top:8px}
+  .th-join .mono{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .th-joinset{margin-top:8px}
+  /* The seal and the power buttons share one row under the name. */
+  .th-side{grid-column:1/-1;flex-direction:row;align-items:center;gap:12px;width:auto}
+  .th-side .seal.lg{width:58px;height:58px;flex:none}
+  .th-side .seal.lg b{font-size:24px}
+  .th-side .seal.lg small{font-size:7px;margin-top:-9px}
+  .th-side .inst-actions{flex:1;min-width:0;display:flex;flex-wrap:wrap;gap:8px;
+    justify-content:flex-end}
+  .th-side .th-note{flex-basis:100%;text-align:right}
+
+  /* The readings, three across. The art keeps its proportions: zoomed,
+     which shrinks its layout box with it. Not a transform -- the lantern's
+     swing is a transform animation, and it overrode the scale outright. */
+  .vitals{grid-template-columns:repeat(3,minmax(0,1fr));gap:7px;padding:9px}
+  .vital{padding:9px 8px 8px}
+  .vt-row{flex-direction:column;align-items:flex-start;gap:4px}
+  .vt-art{zoom:.55}
+  .vt-lbl{font-size:8.5px;letter-spacing:.1em}
+  .vt-num{margin-top:3px;gap:3px}
+  .vt-val{font-size:19px}
+  .vt-unit{font-size:10px}
+  .vt-sub{font-size:9px;margin-top:4px;display:-webkit-box;-webkit-line-clamp:2;
+    -webkit-box-orient:vertical;overflow:hidden}
+
+  /* The shelf: pinned under the top bar, slips a size smaller, so it is
+     always one tap to another tab. */
+  .shelf{position:sticky;top:61px;z-index:6;margin-top:10px;padding:13px 10px 9px;gap:10px;
+    scrollbar-width:none}
+  .shelf::-webkit-scrollbar{display:none}
+  .sg-label{font-size:8px;padding:4px 1px}
+  .slipbtn{min-width:52px;min-height:50px;padding:6px 6px 5px}
+  .sl-kanji{font-size:16px}
+  .sl-label{font-size:10.5px}
+  .slipbtn[aria-selected="true"]{transform:translateY(4px)}
+}
+@media (max-width:640px){
+  /* Desktop lets the players plaque take a row of its own; here all three
+     share one, and the tide is kept inside its gate. */
+  .vitals > .vital-players{grid-column:auto}
+  .vt-art.vt-torii{overflow:hidden}
+}
+@media (max-width:640px){
+  /* A list that scrolls inside a page that scrolls is two thumbs' worth of
+     fiddling on a phone; here the page does the scrolling. */
+  .fm-list{max-height:none}
+}
+
+/* The Gate on a narrow screen. Its narrow rule (a row of sections that
+   scrolls sideways) sat ABOVE the desktop .gate-nav rule and lost to it, so
+   a phone got the desktop column: eight sections stacked under the torii,
+   and the section you picked began a screen and a half down. */
+@media (max-width:860px){
+  .gate-nav{flex-direction:row;overflow-x:auto;position:static;scrollbar-width:none;
+    padding-bottom:4px}
+  .gate-nav::-webkit-scrollbar{display:none}
+  .gate-link{flex:none;min-height:44px}
+  .gate-link small{display:none}
+}
+@media (max-width:640px){
+  .gate-head{gap:8px;margin-bottom:14px}
+  .gate-guard{display:none}
+  .gate-arch{padding:28px 16px 12px}
+  .ga-kasagi{left:-10px;right:-10px}
+  .ga-nuki{left:-4px;right:-4px}
+  .ga-words h1{font-size:30px}
+  .ga-words .lede{font-size:13px}
+}

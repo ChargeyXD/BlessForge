@@ -547,7 +547,77 @@ export async function render(ctx) {
 
 /* ============================================================
    Add-a-mod browser (CurseForge + Modrinth)
+   ------------------------------------------------------------
+   "Add" adds. It used to open a list of builds every time, which
+   made ten mods twenty dialogs; nine times in ten the build wanted
+   is the newest one made for this server's version and loader,
+   and that is what the server now picks (app/mods.py). Choosing a
+   build by hand is still there, one click further in.
+
+   And the catalogue says what is already here. A card for a mod
+   this server has reads "installed" and does not offer to add it
+   again -- matched by project id, and by name for a jar that was
+   dropped in by hand or came from the other catalogue.
    ============================================================ */
+
+const norm = (x) => String(x || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+
+/* What this server already has, fetched once per browser. A promise, so
+   cards rendered before it lands mark themselves when it does. */
+function installedOf(ctx) {
+  const empty = { curseforge: new Set(), modrinth: new Set(), names: new Set() };
+  const done = api.get(`/api/instances/${ctx.id}/mods/installed`).then((d) => ({
+    curseforge: new Set((d.curseforge || []).map(String)),
+    modrinth: new Set((d.modrinth || []).map(String)),
+    names: new Set(d.names || []),
+  })).catch(() => empty);
+  return { done, now: empty, adding: new Set() };
+}
+
+function isInstalled(have, source, item) {
+  if (!have) return false;
+  if (have[source]?.has(String(item.id))) return true;
+  return [item.name, item.slug].some((x) => {
+    const k = norm(x);
+    return k.length >= 4 && have.names.has(k);
+  });
+}
+
+/* The Add button and its state, which changes in place: a card is never
+   rebuilt for it, so the grid does not jump while ten mods are queued. */
+function addButton(item, opts) {
+  const { have, source, onAdd, onPick, label = 'Add', disabled, disabledWhy } = opts;
+  const btn = h('button.btn.sm.primary.addbtn', { type: 'button' });
+  const pick = onPick ? h('button.btn.sm.ghost.addpick', {
+    type: 'button', title: 'Choose a build by hand',
+    'aria-label': `Choose a build of ${item.name}`, onclick: onPick,
+  }, icon('chevronDown', 13)) : null;
+  const key = `${source}:${item.id}`;
+  const show = () => {
+    const installed = isInstalled(have.now, source, item);
+    const busy = have.adding.has(key);
+    btn.replaceChildren(hl(), icon(installed ? 'check' : busy ? 'refresh' : 'plus', 13),
+      h('span', installed ? 'Installed' : busy ? 'Adding…' : label));
+    btn.disabled = installed || busy || !!disabled;
+    btn.title = disabled ? (disabledWhy || '') : installed
+      ? 'Already on this server' : `Add the newest build of ${item.name} that fits`;
+    btn.classList.toggle('is-installed', installed);
+    btn.classList.toggle('busy', busy);
+    btn.closest('.pkcard')?.classList.toggle('installed', installed);
+  };
+  btn.addEventListener('click', async () => {
+    if (btn.disabled) return;
+    have.adding.add(key);
+    show();
+    const ok = await onAdd().catch(() => false);
+    have.adding.delete(key);
+    if (ok) have.now[source]?.add(String(item.id));
+    show();
+  });
+  have.done.then((loaded) => { have.now = loaded; show(); });
+  queueMicrotask(show);
+  return h('span.addgroup', btn, pick);
+}
 
 export function openModBrowser(ctx, onDone, initial = {}) {
   // `initial` exists so the detail popup can put the operator back where they
@@ -556,6 +626,7 @@ export function openModBrowser(ctx, onDone, initial = {}) {
   let source = initial.source || prefs.get('mods.source', 'curseforge');
   let query = initial.query || '';
   const results = komaHost(h('div'));
+  const have = initial.have || installedOf(ctx);
 
   let feed = null;
 
@@ -566,7 +637,7 @@ export function openModBrowser(ctx, onDone, initial = {}) {
     // re-opens the browser on the same query, which re-fetches from the top.
     // Restoring a scroll offset into a catalogue that re-ranks per request
     // would land somewhere arbitrary, so it does not pretend to.
-    const back = () => openModBrowser(ctx, onDone, { query, source });
+    const back = () => openModBrowser(ctx, onDone, { query, source, have });
     feed = endlessFeed({
       container: grid,
       size: 20,
@@ -574,7 +645,7 @@ export function openModBrowser(ctx, onDone, initial = {}) {
         q: query, source, game_version: ctx.minecraft,
         loader: ctx.loader, index, page_size: size,
       })),
-      render: (m) => catalogueCard(m, source, ctx, onDone, back),
+      render: (m) => catalogueCard(m, source, ctx, onDone, back, have),
       empty: () => h('div.note',
         `Nothing on ${source} matches that for ${ctx.loader} ${ctx.minecraft}.`),
     });
@@ -600,8 +671,9 @@ export function openModBrowser(ctx, onDone, initial = {}) {
         }, 'Source'),
       ),
       h('p.muted', { style: { fontSize: '12.5px', marginBottom: '10px' } },
-        `Filtered to ${ctx.loader} ${ctx.minecraft}. Dependencies are resolved `
-        + 'and installed with whatever you pick.'),
+        `Filtered to ${ctx.loader} ${ctx.minecraft}. Add installs the newest build that `
+        + 'fits, with its dependencies; the arrow beside it picks a build by hand. Add '
+        + 'as many as you like — each one queues in Activity.'),
       results,
     ),
     footer: h('button.btn.ghost', { onclick: () => close() }, h('span', 'Close')),
@@ -609,7 +681,7 @@ export function openModBrowser(ctx, onDone, initial = {}) {
   search();
 }
 
-function catalogueCard(m, source, ctx, onDone, back) {
+function catalogueCard(m, source, ctx, onDone, back, have) {
   const card = h('div.card.hoverable.pkcard',
     h('div.head',
       m.logo ? h('img.art', { src: m.logo, alt: '', loading: 'lazy' })
@@ -628,16 +700,35 @@ function catalogueCard(m, source, ctx, onDone, back) {
         ? pill('client-only', 'bad', 'Its author says a server cannot use it')
         : null,
       h('div', { style: { flex: 1 } }),
-      h('button.btn.sm.primary', {
-        onclick: () => pickVersion(m, source, ctx, onDone),
-      }, hl(), icon('plus', 13), h('span', 'Add'))));
+      addButton(m, {
+        have, source,
+        onAdd: () => quickAddMod(m, source, ctx, onDone),
+        onPick: () => pickVersion(m, source, ctx, onDone),
+      })));
 
   return komaRow(card, { ...m, source }, {
     minecraft: ctx.minecraft, loader: ctx.loader, kind: 'mod', back,
-    primary: {
-      label: 'Choose a build', icon: 'plus',
-      onclick: () => pickVersion(m, source, ctx, onDone),
+    primary: isInstalled(have?.now, source, m) ? null : {
+      label: 'Add the newest build', icon: 'plus',
+      onclick: () => quickAddMod(m, source, ctx, onDone),
     },
+  });
+}
+
+/* Add without asking which build: the server picks the newest that fits.
+   Resolves true once the job is queued, so the card can say "Adding…" and
+   move on; the job's end refreshes the list behind the browser. */
+function quickAddMod(m, source, ctx, onDone) {
+  return new Promise((resolve) => {
+    run(`/api/instances/${ctx.id}/mods/add`, {
+      source, project_id: m.id, directory: ctx.modDir, name: m.name,
+      with_dependencies: true,
+    }, {
+      title: `Install ${m.name}`,
+      onEnd: (rec) => {
+        if (rec.status === 'done') { onDone?.(); resolve(true); } else resolve(false);
+      },
+    }).catch(() => resolve(false));
   });
 }
 
@@ -690,6 +781,7 @@ export function openPluginBrowser(ctx, onDone, initial = {}) {
   let category = initial.category || '';
   let sort = initial.sort || 'relevance';
   const results = komaHost(h('div'));
+  const have = initial.have || installedOf(ctx);
 
   const search = debounce(async () => {
     mount(results, loadingFox('Searching Modrinth'));
@@ -706,9 +798,9 @@ export function openPluginBrowser(ctx, onDone, initial = {}) {
         return;
       }
       const back = () =>
-        openPluginBrowser(ctx, onDone, { query, category, sort });
+        openPluginBrowser(ctx, onDone, { query, category, sort, have });
       mount(results, h('div.grid.gauto',
-        ...items.map((p) => pluginCard(p, ctx, onDone, back))));
+        ...items.map((p) => pluginCard(p, ctx, onDone, back, have))));
     } catch (e) {
       mount(results, h('div.note.bad', e.message));
     }
@@ -757,7 +849,7 @@ export function openPluginBrowser(ctx, onDone, initial = {}) {
 const COMPAT_TONE = { exact: 'ok', good: 'info', unknown: 'dead',
   risky: 'warn', blocked: 'bad' };
 
-function pluginCard(p, ctx, onDone, back) {
+function pluginCard(p, ctx, onDone, back, have) {
   const card = h('div.card.hoverable.pkcard',
     h('div.head',
       p.logo ? h('img.art', { src: p.logo, alt: '', loading: 'lazy' })
@@ -776,11 +868,12 @@ function pluginCard(p, ctx, onDone, back) {
     h('div.foot',
       pill(`${compact(p.downloads)} downloads`, 'ghost'),
       h('div', { style: { flex: 1 } }),
-      h('button.btn.sm.primary', {
-        disabled: p.compat === 'blocked',
-        title: p.compat === 'blocked' ? p.compat_note : null,
-        onclick: () => resolvePlugin(p, ctx, onDone),
-      }, hl(), icon('plus', 13), h('span', 'Add'))));
+      addButton(p, {
+        have, source: 'modrinth',
+        disabled: p.compat === 'blocked', disabledWhy: p.compat_note,
+        onAdd: () => quickAddPlugin(p, ctx, onDone),
+        onPick: p.compat === 'blocked' ? null : () => resolvePlugin(p, ctx, onDone),
+      })));
 
   return komaRow(card, p, {
     minecraft: ctx.minecraft, family: ctx.loader || 'paper', kind: 'plugin',
@@ -789,6 +882,26 @@ function pluginCard(p, ctx, onDone, back) {
       label: 'Plan the install', icon: 'plus',
       onclick: () => resolvePlugin(p, ctx, onDone),
     },
+  });
+}
+
+/* As quickAddMod: the newest build that fits this server's family and
+   version, with its dependencies. The plan dialog (what it pulls in, and
+   unticking any of it) is the arrow beside Add. */
+function quickAddPlugin(p, ctx, onDone) {
+  return new Promise((resolve) => {
+    run(`/api/instances/${ctx.id}/plugins/add`, {
+      project_id: p.id, name: p.name, family: ctx.loader,
+      game_version: ctx.minecraft, with_dependencies: true,
+    }, {
+      title: `Install ${p.name}`,
+      onEnd: (rec) => {
+        if (rec.status !== 'done') { resolve(false); return; }
+        if (rec.result?.note) toast(rec.result.note, 'ok', { timeout: 9000 });
+        onDone?.();
+        resolve(true);
+      },
+    }).catch(() => resolve(false));
   });
 }
 

@@ -269,27 +269,62 @@ async def create_empty(
     max_players: int | None = None,
     online_mode: bool = True,
     seed_mods: list[dict] | None = None,
+    memory_gb: float | None = None,
+    created_by: str | None = None,
+    rack_id: str | None = None,
+    join_address: str | None = None,
 ) -> dict:
-    """Create a bare server: a loader, a version, and an empty mod folder."""
+    """Create a bare server: a loader, a version, and an empty mod folder.
+
+    Memory is said one of two ways (app/heap.py). `memory_gb` fixes the
+    total: the server holds exactly that, and the heap is derived to fit
+    inside it. `mem_max` fixes the heap, and the total follows it.
+    """
     family = loaders.family_of(loader)
     tpl = templates.get(family)          # ValueError for a loader with no template
     if not re.match(r"^\d+\.\d+(\.\d+)?$", (mc_version or "").strip()):
         raise ValueError(f"'{mc_version}' is not a Minecraft version")
 
+    from app import heap as heaps
     host = await specs.host_for()
-    ram_max = int(mem_max or min(6, max(2, int(host.get("total_ram_gb") or 8) // 2)))
-    ram_min = int(mem_min or max(1, ram_max // 2))
+    total_mb = int(float(memory_gb) * 1024) if memory_gb else 0
+    if total_mb:
+        heaps.check_total(total_mb, host)
+        # A float, deliberately: 8 GB in all leaves a 6.5 GB heap, and
+        # rounding that to whole gigabytes would hand back half a gigabyte
+        # the person was told they had.
+        ram_max = specs.heap_for_container_mb(total_mb, 0) / 1024
+    else:
+        ram_max = int(mem_max or min(6, max(2, int(host.get("total_ram_gb") or 8) // 2)))
+    ram_min = mem_min or max(1, ram_max // 2)
     if ram_min > ram_max:
         ram_min = ram_max
 
+    # Before anything is made: an account with a limit on how much it may
+    # create is told now, not after a loader has been downloaded for it.
+    from app import ownership
+    await ownership.check_quota(created_by, memory_mb=total_mb
+                                or specs.container_memory_mb(ram_max))
+
     job.set_step(f"Creating {family} {mc_version}", 10)
     server_id = await engine.create_server(
-        name=name, port=port, memory_mb=specs.container_memory_mb(ram_max),
+        name=name, port=port,
+        memory_mb=total_mb or specs.container_memory_mb(ram_max),
         mc_version=mc_version, loader=family,
     )
     job.set_instance(server_id, name)
     job.emit("server_created", server_id, server_id=server_id)
     job.log_line(f"Created server {server_id}")
+    # It is theirs from the moment it exists, so the person who made it can
+    # watch it being built instead of losing sight of it until an admin
+    # hands it back.
+    await ownership.claim(server_id, created_by, rack_id=rack_id, job=job)
+    if join_address:
+        try:
+            from app import addresses
+            await addresses.set_for_server(server_id, join_address)
+        except ValueError as e:
+            job.log_line(f"The join address was not saved: {e}", "warn")
 
     # Stamp it immediately, marked unfinished: if the loader never arrives the
     # fleet list should say "half-finished" rather than showing a healthy
@@ -367,10 +402,16 @@ async def create_empty(
     except Exception as e:
         job.log_line(f"Could not set the heap: {e}", "warn")
     try:
-        # The container follows the heap, and remembers who chose it.
-        from app import heap as heaps
-        sized = await heaps.resize(server_id, int(ram_max * 1024), by_user=bool(mem_max),
-                                   mods=0, host=host)
+        if total_mb:
+            # The total is the number typed, exactly; the heap fits inside it.
+            sized = await heaps.cap(server_id, total_mb, int(ram_max * 1024),
+                                    mods=0, host=host)
+            job.log_line(f"Memory: {total_mb / 1024:g} GB in all, "
+                         f"{sized['heap_mb'] / 1024:g} GB of it heap")
+        else:
+            # The container follows the heap, and remembers who chose it.
+            sized = await heaps.resize(server_id, int(ram_max * 1024),
+                                       by_user=bool(mem_max), mods=0, host=host)
         for w in sized["warnings"]:
             job.log_line(w, "warn")
     except Exception as e:

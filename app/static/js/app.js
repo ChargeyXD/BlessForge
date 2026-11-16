@@ -139,10 +139,37 @@ function parse() {
   return { def: routes[0], params: {} };
 }
 
+/* The server page's shelf is sticky only on a phone (shrine.css). Pinned
+   means it is sitting at its sticky offset because the page scrolled past
+   where it would otherwise be. */
+function shelfPinned() {
+  const shelf = document.querySelector('#main .shelf');
+  if (!shelf || getComputedStyle(shelf).position !== 'sticky') return false;
+  const top = parseFloat(getComputedStyle(shelf).top) || 0;
+  // A little slack: at the very end of a short tab the shelf can stop a few
+  // pixels short of its pin, and that is still "up here, being used".
+  return window.scrollY > 0 && shelf.getBoundingClientRect().top <= top + 24;
+}
+
+function pinnedShelfTop() {
+  const shelf = document.querySelector('#main .shelf');
+  if (!shelf) return 0;
+  const top = parseFloat(getComputedStyle(shelf).top) || 0;
+  // Where the shelf sits in the page, less the offset it pins at.
+  return Math.max(0, shelf.getBoundingClientRect().top + window.scrollY - top);
+}
+
 let routeToken = 0;
 async function route() {
   const token = ++routeToken;
   const { def, params } = parse();
+  // Another tab of the same server, picked from a shelf that was pinned
+  // under the top bar (a phone, scrolled down): the new tab opens with the
+  // shelf still pinned and its content right under it, rather than back at
+  // the top of the page with the content a screen below.
+  const prev = state.route;
+  const keepShelf = def.name === 'instance' && prev?.name === 'instance'
+    && prev.params?.id === params.id && prev.params?.tab !== params.tab && shelfPinned();
   state.route = { name: def.name, params };
 
   try { currentView?.dispose?.(); } catch (e) { console.error(e); }
@@ -199,6 +226,9 @@ async function route() {
     main.classList.add('settling');
     main.scrollTop = 0;
     window.scrollTo({ top: 0, behavior: 'instant' });
+    // Measured from the top: a sticky shelf that is already stuck reports
+    // its pinned place, not where it sits in the page.
+    if (keepShelf) window.scrollTo({ top: pinnedShelfTop(), behavior: 'instant' });
   } catch (e) {
     console.error(e);
     if (token !== routeToken) return;
@@ -388,6 +418,11 @@ export async function refreshInstances({ quiet } = {}) {
     const data = await api.get('/api/instances');
     state.instances = data.items || [];
     state.instanceById = new Map(state.instances.map((i) => [i.server_id, i]));
+    // The host players reach this machine on, where an admin stated one
+    // (Gate -> Join addresses); each server adds its own port.
+    state.joinHost = data.join_host || '';
+    // "No servers" and "not asked yet" are both an empty list; this says which.
+    state.fleetLoaded = true;
     paintFleetRail();
     emit();
     // Deliberately not awaited: this is bookkeeping, and the fleet must not
@@ -934,8 +969,18 @@ function startFleetEvents() {
       const inst = state.instanceById.get(sid);
       if (!inst) continue;
       if (st.cpu !== undefined) inst.cpu = st.cpu;
-      if (st.mem_percent !== undefined) inst.mem = st.mem_percent;
-      if (st.mem !== undefined) inst.mem_bytes = st.mem;
+      // How full the heap is, where Java has said (app/heap.py), against the
+      // heap it was given. The resident set is only the fallback: pre-touched,
+      // it read 91% for a server with one player on it.
+      const heapTop = inst.memory?.heap_max || st.heap_committed;
+      if (st.heap_used && heapTop) {
+        inst.mem = Math.round((st.heap_used / Math.max(heapTop, st.heap_used)) * 1000) / 10;
+        inst.mem_bytes = st.heap_used;
+        inst.mem_kind = 'heap';
+      } else if (inst.mem_kind !== 'heap') {
+        if (st.mem_percent !== undefined) inst.mem = st.mem_percent;
+        if (st.mem !== undefined) inst.mem_bytes = st.mem;
+      }
       if (st.online !== undefined) inst.players = st.online;
       if (st.max !== undefined && st.max !== null) inst.max_players = st.max;
       changed = true;

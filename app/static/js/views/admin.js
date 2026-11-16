@@ -23,6 +23,26 @@ import { state } from '../app.js';
 
 let meta = null;          // permissions, roles, role->permissions
 
+// Megabytes as gigabytes, one decimal at most: 12288 -> 12, 1536 -> 1.5.
+const gb = (mb) => Math.round(((mb || 0) / 1024) * 10) / 10;
+
+/* Where most accounts start. A preset only fills the form in: everything
+   it sets can be changed below before the account is made. The first is
+   the case the register used to get wrong -- somebody who makes and runs
+   their own servers, and must be able to reach them. */
+const PRESETS = [
+  { key: 'tenant', label: 'Runs their own servers',
+    help: 'May make servers, up to a limit, and has full control of the ones they make. '
+      + 'Sees nothing else unless you give it to them.',
+    role: 'guest', permissions: ['server.create', 'roulette.use'], quota: { servers: 2, gb: 8 } },
+  { key: 'helper', label: 'Helps run mine',
+    help: 'Starts, stops and maintains the servers or racks you pick. Cannot make or delete servers.',
+    role: 'operator', permissions: [], quota: null },
+  { key: 'viewer', label: 'Only looks',
+    help: 'Sees the servers you pick and their consoles. Changes nothing.',
+    role: 'member', permissions: [], quota: null },
+];
+
 async function loadMeta() {
   if (meta) return meta;
   meta = await api.get('/api/admin/permissions');
@@ -155,12 +175,28 @@ function userCard(u, repaint) {
   const me = u.username === session.user?.username;
   const locked = (u.locked_until || 0) * 1000 > Date.now();
   const scope = u.scope || {};
+  // Servers reached by name, by a per-server grant, or both: counted once.
+  const named = new Set([...(scope.servers || []), ...Object.keys(u.server_permissions || {})]);
   const reach = u.is_admin ? 'every server'
     : scope.all ? 'every server'
       : [
-        scope.servers?.length ? `${scope.servers.length} server${scope.servers.length === 1 ? '' : 's'}` : null,
+        named.size ? `${named.size} server${named.size === 1 ? '' : 's'}` : null,
         scope.racks?.length ? `${scope.racks.length} rack${scope.racks.length === 1 ? '' : 's'}` : null,
       ].filter(Boolean).join(' · ') || 'nothing yet';
+  // What they made, against what they may make: the number an admin needs
+  // before deciding on a quota, and the one a tenant asks about.
+  const owns = u.owns || { servers: 0, memory_mb: 0 };
+  const quota = scope.quota || {};
+  const mayMake = u.is_admin || (u.permissions || []).includes('server.create');
+  const made = (u.is_admin || !mayMake) && !owns.servers ? null
+    : [
+      `made ${owns.servers}${quota.servers ? ` of ${quota.servers}` : ''} `
+        + `server${(quota.servers || owns.servers) === 1 ? '' : 's'}`,
+      owns.memory_mb || quota.memory_mb
+        ? `${gb(owns.memory_mb)}${quota.memory_mb ? ` of ${gb(quota.memory_mb)}` : ''} GB`
+        : null,
+      mayMake && !u.is_admin && !quota.servers && !quota.memory_mb ? 'no limit' : null,
+    ].filter(Boolean).join(' · ');
 
   return h(`div.ofuda-user${u.disabled ? '.off' : ''}${u.is_admin ? '.boss' : ''}`,
     h('span.ou-seal', { 'aria-hidden': 'true' },
@@ -179,6 +215,7 @@ function userCard(u, repaint) {
         h('span.ou-dot', '·'),
         h('span', u.sessions
           ? `${u.sessions} signed in` : 'not signed in')),
+      made ? h('div.ou-line.mono', h('span.ou-made', made)) : null,
       h('div.ou-line.mono.muted',
         u.last_login
           ? `last seen ${ago(u.last_login)}`
@@ -239,15 +276,88 @@ function editUser(existing, repaint) {
     display: existing?.display || '',
     role: existing?.role || 'member',
     password: '',
-    permissions: new Set(existing?.permissions || []),
+    // The extras alone, never the role's: saving the role's own permissions
+    // back as extras made them outlive a demotion. An account edited before
+    // this carries them already, so they are taken off here too -- the role
+    // still gives them while it is the role.
+    permissions: new Set((existing?.extra_permissions || existing?.permissions || [])
+      .filter((p) => !(meta.role_permissions[existing?.role] || []).includes(p))),
     scopeAll: !!existing?.scope?.all,
     servers: new Set(existing?.scope?.servers || []),
     racks: new Set(existing?.scope?.racks || []),
     mustChange: true,
+    quotaServers: existing?.scope?.quota?.servers || '',
+    quotaGb: existing?.scope?.quota?.memory_mb ? gb(existing.scope.quota.memory_mb) : '',
+    preset: null,
   };
 
   const permHost = h('div');
   const scopeHost = h('div');
+  const makeHost = h('div');
+  const presetHost = h('div');
+
+  const mayCreate = () => form.role === 'admin'
+    || (meta.role_permissions[form.role] || []).includes('server.create')
+    || form.permissions.has('server.create');
+
+  /* Servers they make: whose they are, where they hang, how many. Spelled
+     out, because the alternative is finding out by making one. */
+  const paintMake = () => {
+    if (form.role === 'admin') {
+      mount(makeHost, h('p.muted.adm-note', 'An admin may make any number of servers, and '
+        + 'reaches every server already.'));
+      return;
+    }
+    if (!mayCreate()) {
+      mount(makeHost, h('div.adm-note',
+        h('span.muted', 'They cannot make servers. '),
+        h('button.btn.xs', {
+          type: 'button',
+          onclick: () => { form.permissions.add('server.create'); paintPerms(); paintMake(); },
+        }, icon('plus', 11), h('span', 'Let them make their own'))));
+      return;
+    }
+    const racks = state.groups?.groups || [];
+    const name = (id) => racks.find((g) => g.id === id)?.name || 'a rack';
+    const mine = [...form.racks].filter((id) => racks.some((g) => g.id === id));
+    const where = form.scopeAll
+      ? 'on the rack they pick when making it, or on none'
+      : mine.length === 1 ? `on ${name(mine[0])}, their rack`
+        : mine.length > 1 ? 'on whichever of their racks they pick when making it'
+          : 'on no rack (give them one above to keep their servers together)';
+    const owns = existing?.owns;
+    mount(makeHost,
+      h('ul.adm-facts',
+        h('li', h('b', 'They own what they make. '),
+          'It is added to what they may touch, so it never disappears from their list.'),
+        h('li', h('b', 'They have full control of it: '),
+          'start, console, files, mods, backups, delete. Trim that under ',
+          h('i', 'Servers'), ' on their card.'),
+        h('li', h('b', 'It hangs '), where, '.')),
+      h('div.adm-quota',
+        field('At most this many servers', h('input.inp', {
+          type: 'number', min: 0, step: 1, value: form.quotaServers, placeholder: 'no limit',
+          oninput: (e) => { form.quotaServers = e.target.value; },
+        }), owns ? `They own ${owns.servers} now.` : 'Blank: no limit.'),
+        field('Memory between them (GB)', h('input.inp', {
+          type: 'number', min: 0, step: 0.5, value: form.quotaGb, placeholder: 'no limit',
+          oninput: (e) => { form.quotaGb = e.target.value; },
+        }), owns ? `${gb(owns.memory_mb)} GB is used now.` : 'What their servers may hold together.')));
+  };
+
+  const applyPreset = (p) => {
+    form.preset = p.key;
+    form.role = p.role;
+    form.permissions = new Set(p.permissions);
+    if (p.quota) { form.quotaServers = p.quota.servers; form.quotaGb = p.quota.gb; } else {
+      form.quotaServers = ''; form.quotaGb = '';
+    }
+    paintRole(); paintPerms(); paintMake(); paintPresets();
+  };
+  const paintPresets = () => mount(presetHost, h('div.adm-presets',
+    ...PRESETS.map((p) => h(`button.rolecard${form.preset === p.key ? '.on' : ''}`, {
+      type: 'button', onclick: () => applyPreset(p),
+    }, h('span.rc-name', p.label), h('span.rc-what', p.help)))));
 
   const paintPerms = () => {
     const base = new Set(meta.role_permissions[form.role] || []);
@@ -262,6 +372,7 @@ function editUser(existing, repaint) {
               if (e.target.checked) form.permissions.add(key);
               else form.permissions.delete(key);
               paintPerms();
+              if (key === 'server.create') paintMake();
             },
           }),
           h('span.pr-key.mono', key),
@@ -291,7 +402,9 @@ function editUser(existing, repaint) {
               paintScope();
             },
           }, h('span', g.name))))
-          : h('p.muted', { style: { fontSize: '12px' } }, 'No racks yet.'),
+          : h('p.muted', { style: { fontSize: '12px' } }, 'No racks yet. ',
+            h('a', { href: '#/groups', onclick: () => close() }, 'Make one in Racks'),
+            ' to give an account a group of servers that grows as servers are added.'),
         h('div.sp-head.mono', { style: { marginTop: '12px' } }, 'By server'),
         fleet.length
           ? h('div.chiprow', ...fleet.map((s) => h('button.chip', {
@@ -305,9 +418,12 @@ function editUser(existing, repaint) {
             },
           }, h('span', s.name || s.server_id))))
           : h('p.muted', { style: { fontSize: '12px' } }, 'No servers yet.')));
+    paintMake();          // which rack their servers hang on follows this
   };
 
   const body = h('div.adm-form',
+    isNew ? h('div.adm-sec.mono', { style: { marginTop: 0 } }, 'Start from') : null,
+    isNew ? presetHost : null,
     isNew
       ? field('Username', h('input.inp', {
         value: form.username, autocapitalize: 'none', spellcheck: 'false',
@@ -330,20 +446,23 @@ function editUser(existing, repaint) {
     field('Role', h('div.rolepick',
       ...Object.entries(meta.roles).map(([key, what]) =>
         h(`button.rolecard${form.role === key ? '.on' : ''}`, {
-          type: 'button',
-          onclick: () => { form.role = key; paintRole(); paintPerms(); },
+          type: 'button', 'data-role': key,
+          onclick: () => { form.role = key; paintRole(); paintPerms(); paintMake(); },
         }, h('span.rc-name', key), h('span.rc-what', what))))),
     h('div.adm-sec.mono', 'What they may do'),
     permHost,
     h('div.adm-sec.mono', 'What they may touch'),
-    scopeHost);
+    scopeHost,
+    h('div.adm-sec.mono', 'Servers they make'),
+    makeHost);
 
   const paintRole = () => {
-    [...body.querySelectorAll('.rolecard')].forEach((b) => {
-      b.classList.toggle('on', b.querySelector('.rc-name').textContent === form.role);
+    [...body.querySelectorAll('.rolecard[data-role]')].forEach((b) => {
+      b.classList.toggle('on', b.dataset.role === form.role);
     });
   };
 
+  if (isNew) paintPresets();
   paintPerms();
   paintScope();
 
@@ -355,6 +474,8 @@ function editUser(existing, repaint) {
       h('button.btn.ghost', { onclick: () => shut() }, h('span', 'Cancel')),
       h('button.btn.primary', {
         onclick: async () => {
+          const servers = Math.max(0, Math.floor(Number(form.quotaServers) || 0));
+          const memory = Math.max(0, Math.round((Number(form.quotaGb) || 0) * 1024));
           const payload = {
             display: form.display,
             role: form.role,
@@ -363,6 +484,9 @@ function editUser(existing, repaint) {
               all: form.scopeAll,
               servers: [...form.servers],
               racks: [...form.racks],
+              // Always sent from here: an empty quota is "no limit", and
+              // this form is where the limit is set.
+              quota: { servers, memory_mb: memory },
             },
           };
           try {

@@ -18,6 +18,7 @@ from fastapi.responses import (FileResponse, JSONResponse, RedirectResponse,
 from fastapi.staticfiles import StaticFiles
 
 from app import (
+    addresses,
     agent_api,
     ai,
     auth,
@@ -113,6 +114,12 @@ STATIC_DIR = Path(__file__).parent / "static"
 
 
 def _err(e: Exception) -> HTTPException:
+    # An answer somebody already chose passes through as it is. Without this
+    # a route that raised a deliberate 409 inside its own try block had it
+    # caught by the handler below and re-raised as a 500 with "409: ..." for
+    # a message.
+    if isinstance(e, HTTPException):
+        return e
     if isinstance(e, uploads.UploadError):
         return HTTPException(status_code=400, detail=str(e))
     if isinstance(e, engine.EngineError):
@@ -479,6 +486,10 @@ async def instances(request: Request) -> dict:
             "server_id": sid,
             "name": s.get("server_name"),
             "port": s.get("server_port"),
+            # The address players join by, where somebody stated one for this
+            # server (app/addresses.py); the panel-wide one is sent once, with
+            # the list, and the browser falls back to its own host name.
+            "join_address": addresses.of(s),
             "path": s.get("path"),
             "type": s.get("type"),
             "executable": s.get("executable"),
@@ -539,10 +550,20 @@ async def instances(request: Request) -> dict:
             info["cpu"] = stats.get("cpu")
             info["cpu_cores"] = stats.get("cpu_cores")
             info["cpu_allowance"] = stats.get("cpu_allowance")
-            # The gauges want the share; `mem` is the resident set in bytes
-            # and `mem_percent` its share of the server's own memory limit.
-            info["mem"] = stats.get("mem_percent")
-            info["mem_bytes"] = stats.get("mem")
+            # The gauges want a share. Where the JVM has said how full its
+            # heap is, that is the share (app/heap.py: the resident set is
+            # pinned at the top by AlwaysPreTouch and says nothing); otherwise
+            # the resident set against the server's own memory limit.
+            from app import heap as heaps
+            memory = heaps.reading(s, stats)
+            info["memory"] = memory
+            info["mem"] = (memory["heap_percent"] if memory["heap_percent"] is not None
+                           else stats.get("mem_percent"))
+            info["mem_kind"] = "heap" if memory["heap_percent"] is not None else "process"
+            # The figure beside the gauge is the same thing the gauge shows.
+            info["mem_bytes"] = (memory["heap_used"] if info["mem_kind"] == "heap"
+                                 else stats.get("mem"))
+            info["mem_limit"] = stats.get("mem_limit")
             info["world_size"] = stats.get("world_size")
             # The node tracks this itself; no need to go looking for crash
             # reports on every card of a fleet list to find out.
@@ -558,7 +579,8 @@ async def instances(request: Request) -> dict:
         info["state"] = _instance_state(info)
         return info
 
-    return {"items": await asyncio.gather(*(enrich(s) for s in servers))}
+    return {"items": await asyncio.gather(*(enrich(s) for s in servers)),
+            "join_host": await addresses.panel_default()}
 
 
 def _instance_state(info: dict) -> str:
@@ -598,10 +620,14 @@ async def instance_detail(server_id: str) -> dict:
             "crashed": bool(stats.get("crashed")),
             "incomplete": bool(manifest) and not manifest.get("complete", True),
         }
+        from app import heap as heaps
+        stats = {**stats, "memory": heaps.reading(server, stats)}
         return {
             "server": server,
             "manifest": manifest,
             "stats": stats,
+            "join_address": addresses.of(server),
+            "join_host": await addresses.panel_default(),
             # Same field, same rule as the fleet list: one word for what is
             # going on, decided in one place.
             "state": _instance_state(info),
@@ -719,7 +745,14 @@ async def instance_stats(server_id: str) -> dict:
     """
     try:
         stats = await engine.get_stats(server_id)
-        return {**stats, "uptime_s": engine.uptime_seconds(stats)}
+        # With how full the heap really is, beside what the process holds
+        # (app/heap.py). The record is a database read, not a trip to the node.
+        from app import heap as heaps
+        try:
+            memory = heaps.reading(await engine.get_server(server_id), stats)
+        except Exception:       # noqa: BLE001 -- the numbers still go out
+            memory = None
+        return {**stats, "memory": memory, "uptime_s": engine.uptime_seconds(stats)}
     except Exception as e:
         raise _err(e)
 
@@ -860,6 +893,11 @@ async def _prepare_for_start(server_id: str) -> dict:
 async def instance_delete(server_id: str, files: bool = True) -> dict:
     try:
         await engine.delete_server(server_id, delete_files=files)
+        # Nothing is left pointing at a server that is gone: not a rack,
+        # not an account's own list of what it may touch.
+        from app import ownership
+        await ownership.release(server_id)
+        await fleetgroups.forget(server_id)
         return {"ok": True}
     except Exception as e:
         raise _err(e)
@@ -957,7 +995,8 @@ async def add_mod(server_id: str, body: dict = Body(...)) -> dict:
             **dict(
                 source=body.get("source", "curseforge"),
                 project_id=body["project_id"],
-                file_id=body["file_id"],
+                # None: the newest build that fits this server (app/mods.py).
+                file_id=body.get("file_id"),
                 directory=body.get("directory", "mods"),
                 replace_file=body.get("replace_file"),
                 include_dependencies=True,
@@ -966,11 +1005,19 @@ async def add_mod(server_id: str, body: dict = Body(...)) -> dict:
         )
         return {"job_id": job.id}
     try:
+        file_id = body.get("file_id")
+        if file_id is None:
+            plan = await deps.resolve_for_instance(
+                server_id, source=body.get("source", "curseforge"),
+                project_id=body["project_id"])
+            if not plan.get("root"):
+                raise HTTPException(409, "this mod publishes no build for this server")
+            file_id = plan["root"]["file_id"]
         return await modmgr.add_mod(
             server_id,
             source=body.get("source", "curseforge"),
             project_id=body["project_id"],
-            file_id=body["file_id"],
+            file_id=file_id,
             directory=body.get("directory", "mods"),
             replace_file=body.get("replace_file"),
         )
@@ -2041,7 +2088,7 @@ async def roulette_reroll(body: dict = Body(...)) -> dict:
 
 
 @app.post("/api/roulette/install")
-async def roulette_install(body: dict = Body(...)) -> dict:
+async def roulette_install(request: Request, body: dict = Body(...)) -> dict:
     """Accept a hand: build the pack, install it, keep the export."""
     hand = body.get("hand") or []
     if not hand:
@@ -2049,12 +2096,14 @@ async def roulette_install(body: dict = Body(...)) -> dict:
     c = roulette.merge_constraints(body.get("constraints") or {})
     roll_id = roulette.safe_roll_id(body.get("roll_id"))
     name = (body.get("server_name") or f"Roulette {roll_id}").strip()
+    made_by = await _creation(request, body)
     job = registry.create("roulette", f"Rolling {name}", server_name=name)
 
     await registry.submit(
         job, "install_roll", roll_id=roll_id, constraints=c, hand=hand,
         server_name=name, port=int(body.get("port", 25565)),
         motd=body.get("motd"), optimize=bool(body.get("optimize", True)),
+        **made_by,
     )
     return {"job_id": job.id}
 
@@ -2174,6 +2223,162 @@ async def set_port(server_id: str, body: dict = Body(...)) -> dict:
 
 
 # --- world backups -----------------------------------------------------------
+
+
+@app.get("/api/instances/{server_id}/ports")
+async def instance_ports(server_id: str) -> dict:
+    """Every port this server opens -- the game port and each add-on's --
+    with what is taken on its node and by what (app/ports.py)."""
+    from app import ports
+    try:
+        return await ports.status(server_id)
+    except Exception as e:
+        raise _err(e)
+
+
+@app.post("/api/instances/{server_id}/ports")
+async def instance_set_port(server_id: str, request: Request,
+                            body: dict = Body(...)) -> dict:
+    """Move one add-on's port: {"key": "geyser", "port": 19133}, or
+    {"key": ..., "auto": true} for the next free one. Written into the
+    add-on's own config; takes effect at the next start."""
+    from app import ports
+    key = str(body.get("key") or "")
+    try:
+        out = await ports.set_port(server_id, key, body.get("port"),
+                                   auto=bool(body.get("auto")),
+                                   force=bool(body.get("force")))
+    except ports.PortError as e:
+        raise HTTPException(e.status, str(e))
+    except Exception as e:
+        raise _err(e)
+    await auth.audit(actor=request.state.user["username"], action="config.port",
+                     server_id=server_id, detail=f"{key} -> {out.get('port')}",
+                     ip=_client_ip(request))
+    return out
+
+
+@app.post("/api/instances/{server_id}/address")
+async def instance_set_address(server_id: str, request: Request,
+                               body: dict = Body(...)) -> dict:
+    """The address players join this server by: a host or IP, optionally with
+    a port. Blank goes back to the panel's own (app/addresses.py)."""
+    try:
+        address = await addresses.set_for_server(server_id, body.get("address"))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except Exception as e:
+        raise _err(e)
+    await auth.audit(actor=request.state.user["username"], action="config.address",
+                     server_id=server_id, detail=address or "(the panel's)",
+                     ip=_client_ip(request))
+    server = await engine.get_server(server_id)
+    return {"join_address": address, "resolved": await addresses.resolve(server),
+            "join_host": await addresses.panel_default()}
+
+
+@app.get("/api/admin/join-host")
+async def admin_join_host() -> dict:
+    return {"host": await addresses.panel_default()}
+
+
+@app.post("/api/admin/join-host")
+async def admin_set_join_host(request: Request, body: dict = Body(...)) -> dict:
+    """The host name or IP players reach this machine's game ports on. Each
+    server's port is added to it; a server with an address of its own keeps
+    that one."""
+    try:
+        host = await addresses.set_panel_default(body.get("host"))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    await auth.audit(actor=request.state.user["username"], action="admin.join_host",
+                     detail=host or "(none)", ip=_client_ip(request))
+    return {"host": host}
+
+
+@app.post("/api/instances/{server_id}/memory")
+async def instance_set_memory(server_id: str, body: dict = Body(...)) -> dict:
+    """Fix one of a server's two memory numbers and let the other follow:
+    {"memory_gb": 8} makes the server hold exactly 8 GB with the heap derived
+    inside it; {"heap_gb": 8} gives an 8 GB heap and sizes the server around
+    it (app/heap.py). Takes effect at the next start."""
+    from app import heap as heaps
+    try:
+        if body.get("memory_gb") not in (None, ""):
+            out = await heaps.set_memory(server_id, int(float(body["memory_gb"]) * 1024))
+        elif body.get("heap_gb") not in (None, ""):
+            out = await heaps.set_heap(server_id, int(float(body["heap_gb"]) * 1024),
+                                       by_user=True)
+        else:
+            raise HTTPException(400, "memory_gb or heap_gb is required")
+    except HTTPException:
+        raise
+    except (TypeError, ValueError) as e:
+        raise HTTPException(400, str(e))
+    except Exception as e:
+        raise _err(e)
+    return {**out, "restart_required": True}
+
+
+@app.get("/api/instances/{server_id}/worlds")
+async def instance_worlds(server_id: str) -> dict:
+    """The parts of this server's world that can be reset on their own."""
+    from app import worlds
+    try:
+        return await worlds.describe(server_id)
+    except worlds.WorldError as e:
+        raise HTTPException(400, str(e))
+    except Exception as e:
+        raise _err(e)
+
+
+@app.post("/api/instances/{server_id}/worlds/reset")
+async def instance_world_reset(server_id: str, body: dict = Body(...)) -> dict:
+    """Delete the named parts of the world so the next start generates them
+    again. A job: it may have to stop the server and back the world up first."""
+    from app import worlds
+    parts = body.get("parts")
+    if not isinstance(parts, list) or not parts:
+        raise HTTPException(400, "parts is a list: ['all'], or the keys /worlds lists")
+    try:
+        if body.get("seed") is not None:
+            worlds.clean_seed(body.get("seed"))
+    except worlds.WorldError as e:
+        raise HTTPException(400, str(e))
+    job = await _job_for("world_reset", "Reset the world", server_id)
+    await registry.submit(job, "world_reset", server_id=server_id,
+                          parts=[str(p) for p in parts][:50],
+                          seed=body.get("seed"), new_seed=bool(body.get("new_seed")),
+                          backup=bool(body.get("backup", True)),
+                          start_after=body.get("start_after"))
+    return {"job_id": job.id}
+
+
+@app.get("/api/instances/{server_id}/mods/installed")
+async def instance_mods_installed(server_id: str) -> dict:
+    """What is already in this server, in the shape a catalogue can be marked
+    with: project ids per source, and names reduced to what two spellings of
+    one mod have in common (a jar dropped in by hand has no project id, and a
+    mod installed from one catalogue is the same mod in the other)."""
+    out: dict = {"curseforge": [], "modrinth": [], "names": [], "count": 0}
+    seen: set = set()
+    for directory in ("mods", "plugins"):
+        try:
+            listing = await modmgr.list_mods(server_id, directory)
+        except Exception:       # noqa: BLE001 -- no such folder
+            continue
+        for mod in listing.get("mods") or []:
+            out["count"] += 1
+            source, pid = mod.get("source"), mod.get("project_id")
+            if source in ("curseforge", "modrinth") and pid:
+                out[source].append(str(pid))
+            for label in (mod.get("name"), modmgr._base_name(mod.get("file") or "")):
+                key = re.sub(r"[^a-z0-9]", "", str(label or "").lower()
+                             .rsplit(".jar", 1)[0])
+                if len(key) >= 3 and key not in seen:
+                    seen.add(key)
+                    out["names"].append(key)
+    return out
 
 
 @app.get("/api/instances/{server_id}/worldbackups")
@@ -3171,14 +3376,58 @@ async def fix_versions(server_id: str, body: dict = Body(...)) -> dict:
         raise _err(e)
 
 
+async def _creation(request: Request, body: dict) -> dict:
+    """What every route that makes a server passes down with it: who asked
+    (so the server is theirs from the moment it exists, app/ownership.py),
+    the rack they named, the total memory if they fixed one, and the address
+    players join by.
+
+    `memory_gb` is validated here rather than in the job: a number that is
+    not a number is a 400 for the person who typed it, not a failed install
+    they find out about a minute later.
+    """
+    user = getattr(request.state, "user", None) or {}
+    out: dict = {"created_by": user.get("username")}
+    if body.get("rack_id"):
+        out["rack_id"] = str(body["rack_id"])[:64]
+    if body.get("memory_gb") not in (None, ""):
+        try:
+            gb = float(body["memory_gb"])
+        except (TypeError, ValueError):
+            raise HTTPException(400, "memory_gb is a number of gigabytes")
+        if not 1 <= gb <= 1024:
+            raise HTTPException(400, "memory_gb is between 1 and 1024")
+        out["memory_gb"] = gb
+    if body.get("join_address"):
+        from app import addresses
+        try:
+            out["join_address"] = addresses.clean(body["join_address"])
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+    # An account with a limit on what it may own hears about it now. The job
+    # checks again with the real size (a pack that sizes itself is not known
+    # here), so this is the early answer, not the only one.
+    from app import ownership
+    try:
+        asked = out.get("memory_gb") or body.get("mem_max") or 0
+        await ownership.check_quota(out["created_by"],
+                                    memory_mb=int(float(asked) * 1024))
+    except ownership.QuotaExceeded as e:
+        raise HTTPException(409, str(e))
+    except (TypeError, ValueError):
+        pass
+    return out
+
+
 @app.post("/api/install/modpack")
-async def install_modpack(body: dict = Body(...)) -> dict:
+async def install_modpack(request: Request, body: dict = Body(...)) -> dict:
     ref = _pack_ref(body)
     default_name = (
         "Imported modpack" if "upload_id" in ref else f"Modpack {ref.get('mod_id')}"
     )
     name = body.get("server_name") or default_name
     target = body.get("server_id")
+    made_by = await _creation(request, body)
     job = registry.create(
         "install", f"Install {name}",
         server_id=target, server_name=await _instance_name(target) or name,
@@ -3200,6 +3449,7 @@ async def install_modpack(body: dict = Body(...)) -> dict:
             client_reasons=body.get("client_reasons"),
             optimize=bool(body.get("optimize", True)),
             boot_check=bool(body.get("boot_check", True)),
+            **made_by,
         ),
     )
     return {"job_id": job.id}
@@ -3254,7 +3504,7 @@ async def loader_versions(family: str) -> dict:
 
 
 @app.post("/api/provision/server")
-async def provision_server(body: dict = Body(...)) -> dict:
+async def provision_server(request: Request, body: dict = Body(...)) -> dict:
     """Create an empty instance: a loader, a version, an empty mod folder."""
     name = (body.get("name") or body.get("server_name") or "").strip()
     if not name:
@@ -3264,6 +3514,7 @@ async def provision_server(body: dict = Body(...)) -> dict:
     if not loader or not mc:
         raise HTTPException(400, "loader and minecraft are both required")
 
+    made_by = await _creation(request, body)
     job = registry.create("provision", f"Create {name}", server_name=name)
     await registry.submit(job, "create_server", **dict(
         name=name, loader=loader, mc_version=mc,
@@ -3274,6 +3525,7 @@ async def provision_server(body: dict = Body(...)) -> dict:
         max_players=body.get("max_players"),
         online_mode=bool(body.get("online_mode", True)),
         seed_mods=body.get("seed_mods") or [],
+        **made_by,
     ))
     return {"job_id": job.id}
 
@@ -4211,8 +4463,16 @@ async def admin_node_system(node_id: str) -> dict:
 async def admin_users() -> dict:
     users = await auth.list_users()
     counts = await auth.session_counts()      # one query, not one per user
+    # What each account owns, against what it may: the register shows it, and
+    # an admin deciding on a quota needs the first number to choose the second.
+    from app import ownership
+    try:
+        owned = await ownership.summary()
+    except Exception:           # noqa: BLE001 -- the register still lists accounts
+        owned = {}
     for u in users:
         u["sessions"] = counts.get(u["username"], 0)
+        u["owns"] = owned.get(u["username"], {"servers": 0, "memory_mb": 0})
     return {"items": users}
 
 

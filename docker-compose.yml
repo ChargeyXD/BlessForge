@@ -106,10 +106,10 @@ services:
 
       # ---- Mod sources --------------------------------------------------
       # Your own CurseForge key, base64-encoded: echo -n '<key>' | base64 -w0
-      # TEMPORARY: the owner's key is set here for their own deployment while
-      # the repository is private. Blank it again before the repo or this
-      # file is shared -- dev/tools/test_blocked_downloads.py fails until then.
-      CURSEFORGE_API_KEY_B64: "JDJhJDEwJEQzQm9OUjFQLkZYNGJ3OEVTeU1XUXVVVHFkZlJaU2ZiZ1p3UUFYOHhyYk5Vd3lZT0FYdnNx"
+      # Never a real key here: this file is in a public repository. Set it in
+      # the CasaOS dialog or an .env file (dev/tools/test_blocked_downloads.py
+      # fails if a value is committed).
+      CURSEFORGE_API_KEY_B64: ""
       MODRINTH_ENABLED: "true"
 
       # ---- AI troubleshooting assistant (optional, off by default) -------
@@ -265,7 +265,7 @@ services:
       # The same value as on the panel and on postgres.
       POSTGRES_PASSWORD: "CHANGE-ME"
       REDIS_URL: "redis://redis:6379/0"
-      CURSEFORGE_API_KEY_B64: "JDJhJDEwJEQzQm9OUjFQLkZYNGJ3OEVTeU1XUXVVVHFkZlJaU2ZiZ1p3UUFYOHhyYk5Vd3lZT0FYdnNx"
+      CURSEFORGE_API_KEY_B64: ""
       MODRINTH_ENABLED: "true"
       OLLAMA_URL: ""
       WORKER_CONCURRENCY: "3"

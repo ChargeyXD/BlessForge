@@ -194,6 +194,15 @@ async def world_backup(job: Job, server_id: str, reason: str = "") -> dict:
     return await worldbackups.take(server_id, reason=reason or "manual", job=job)
 
 
+@task("world_reset")
+async def world_reset(job: Job, server_id: str, parts: list, seed=None,
+                      new_seed: bool = False, backup: bool = True,
+                      start_after=None) -> dict:
+    from app import worlds
+    return await worlds.reset(server_id, parts=parts, seed=seed, new_seed=new_seed,
+                              backup=backup, start_after=start_after, job=job)
+
+
 @task("jar_update")
 async def jar_update(job: Job, server_id: str, force: bool = False) -> dict:
     from app import jarupdates
