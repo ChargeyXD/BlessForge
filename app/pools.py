@@ -307,6 +307,8 @@ async def meters(nodes: list[dict]) -> list[dict]:
     meter it always had: everything running against its RAM.
     """
     out = []
+    if not nodes:
+        return out
     async with db.session() as s:
         for seen in nodes:
             seen = dict(seen)

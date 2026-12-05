@@ -354,6 +354,8 @@ async def main_():
         row = await s.get(Server, sold)
     check("...and a heap somebody typed does not move it either",
           row.limits["memory_mb"] == 6 * GB and row.limits["heap_mb"] == 7 * GB, row.limits)
+    check("a server knows its machine when a node agent runs it",
+          await engine.node_of(sid) == "n2" and await engine.node_of("nope") is None)
     check("what a sold server could grow to is what is left unsold plus its own",
           await pools.ceiling(sold) == 6 * GB and await pools.ceiling("c2") == 4 * GB
           and await pools.ceiling(sid) == 6 * GB
@@ -597,6 +599,13 @@ async def main_():
         async with db.session() as s:
             row = await s.get(Node, "n3")
         check("...with the split as it was", row.house_reserve_ram_mb == 8 * GB)
+
+    # The in-memory engine has no machines, so nothing there asks the pools
+    # (or the database) anything: repair on it must work with neither.
+    engine.configure("mock")
+    some = (await engine.list_servers())[0]["server_id"]
+    check("a server on the in-memory engine has no machine and no pool",
+          await engine.node_of(some) is None and await pools.meters([]) == [])
 
     failed = out.count(False)
     print(f"\n{len(out) - failed}/{len(out)} checks passed ({_dbtest.label()})")

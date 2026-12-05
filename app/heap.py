@@ -329,8 +329,9 @@ async def grow_for_oom(server_id: str, heap_mb: int, mods: int) -> tuple[int | N
     # ...and never past the pool its memory comes from (app/pools.py): repair
     # works alone, and must not be how one side's server ends up holding the
     # other side's memory.
+    # (Only a server on a node has a pool; the in-memory engine has neither.)
     from app import pools
-    pool_mb = await pools.ceiling(server_id)
+    pool_mb = await pools.ceiling(server_id) if await engine.node_of(server_id) else None
     if pool_mb is not None and grown > pool_mb:
         if pool_mb < limit + GROW_MIN_MB // 2:
             return None, (f"the server was killed for memory in a {limit} MB container, "

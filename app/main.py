@@ -799,8 +799,7 @@ async def _pool_start(server_id: str) -> tuple[bool, dict | None]:
     """(whether the server's machine has a RAM split, and what starting it
     would break -- None if nothing). Asks the machine which servers are up."""
     from app import pools
-    server = await engine.get_server(server_id)
-    node_id = server.get("node")
+    node_id = await engine.node_of(server_id)
     if not await pools.configured(node_id):
         return False, None
     live = await engine.node_live(node_id)

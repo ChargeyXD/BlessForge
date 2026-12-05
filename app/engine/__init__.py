@@ -446,6 +446,17 @@ async def nodes_memory() -> list[dict]:
     return [f for f in found if f]
 
 
+async def node_of(server_id: str) -> str | None:
+    """The machine a server lives on, when a node agent runs it -- the only
+    kind of server that has a RAM pool (app/pools.py). None for the
+    in-memory engine, or a server nothing is known to hold."""
+    try:
+        drv = await _driver(server_id)
+    except EngineError:
+        return None
+    return getattr(drv, "node_id", None) if hasattr(drv, "_call") else None
+
+
 async def node_live(node_id: str, timeout: float = 5) -> dict | None:
     """What one node's agent says now, for the RAM pools (app/pools.py):
     its memory, whether it knows about pools, whether its kernel holds them,

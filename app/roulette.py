@@ -66,9 +66,23 @@ from app.jobs import Job
 ROLL_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
 
 
+# The tags handed out in the current second. Four letters are 923,521
+# combinations: plenty between seconds, but fifty rolls inside ONE second
+# collide about once in eight hundred runs, and an id names an archive.
+_minted: tuple[str, set[str]] = ("", set())
+
+
 def mint_roll_id() -> str:
-    tag = "".join(random.choice(ROLL_ALPHABET) for _ in range(4))
-    return f"{time.strftime('%Y%m%d-%H%M%S')}-{tag}"
+    global _minted
+    stamp = time.strftime('%Y%m%d-%H%M%S')
+    if _minted[0] != stamp:
+        _minted = (stamp, set())
+    while True:
+        tag = "".join(random.choice(ROLL_ALPHABET) for _ in range(4))
+        if tag not in _minted[1]:
+            break
+    _minted[1].add(tag)
+    return f"{stamp}-{tag}"
 
 
 def safe_roll_id(raw: str | None) -> str:
