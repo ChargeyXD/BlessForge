@@ -193,9 +193,9 @@ async def run():
         def reached_by(name, door):
             return reach.get((name, door), set())
 
-        auth_only = lambda hits: all(p.startswith("/api/auth/") or p == "/api/healthz"  # noqa: E731
-                                     for _, p in hits)
-        check("a customer reaches only signing in, at the console",
+        auth_only = lambda hits: all(p.startswith(("/api/auth/", "/api/account/"))  # noqa: E731
+                                     or p == "/api/healthz" for _, p in hits)
+        check("a customer reaches only signing in and their own account, at the console",
               auth_only(reached_by("customer", "console")) and reached_by("customer", "console"))
         for door in ("home", "panel", "config", "dash", "support"):
             hits = reached_by("customer", door) - reached_by(None, door)

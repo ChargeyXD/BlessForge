@@ -19,6 +19,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app import (
     access,
+    accounts,
     addresses,
     agent_api,
     ai,
@@ -37,6 +38,7 @@ from app import (
     fleetgroups,
     installer,
     kinship,
+    mail,
     policy,
     loaders,
     modrinth,
@@ -49,6 +51,7 @@ from app import (
     roulette,
     specs,
     surfaces,
+    turnstile,
     uploads,
     watcher,
     whitelist,
@@ -101,6 +104,9 @@ async def _lifespan(_app: FastAPI):
     # With Redis the worker owns the scheduled sweep; without it, the panel's
     # process does, as it always has.
     background = [asyncio.create_task(jobs_heartbeat())]
+    # Mail goes out from whichever process gets to it first; a mail is
+    # claimed before it is sent, so two never send the same one.
+    background.append(asyncio.create_task(mail.run_forever()))
     if not config.REDIS_URL and house:
         background.append(asyncio.create_task(watcher.run_forever()))
         from app import history, schedules
@@ -1702,6 +1708,7 @@ async def _socket_user(socket: WebSocket, server_id: str) -> dict | None:
     address's page is refused here by its Origin (surfaces.cross_site)."""
     path = socket.url.path
     door = _door(socket)
+    auth.audit_door.set(door or "")
     if door is None or policy.required("GET", path, door)[0] == policy.DENY:
         await socket.close(code=4404, reason="not found")
         return None
@@ -4244,6 +4251,8 @@ async def guard(request: Request, call_next):
     path = request.url.path
     method = request.method.upper()
     door = _door(request)
+    # Every audit entry written while answering this says where it happened.
+    auth.audit_door.set(door or "")
 
     # Liveness is asked by Docker on the container's own address, which is
     # no door's, so it answers whatever the Host header says.
@@ -4474,6 +4483,9 @@ _NO_MATCH = "That username and password do not match."
 @app.post("/api/auth/login")
 async def auth_login(request: Request, body: dict = Body(...)) -> Response:
     door = _door(request)
+    if door == surfaces.CONSOLE:
+        # A customer: an email address, and rules of their own.
+        return await _customer_login(request, body)
     if door == surfaces.PANEL:
         await auth.bootstrap()      # the first account is the panel's to make
     username = str(body.get("username") or "")
@@ -4614,12 +4626,180 @@ async def auth_password(request: Request, body: dict = Body(...)) -> Response:
     await auth.revoke_all(user["username"])
     await auth.audit(actor=user["username"], action="auth.password",
                detail="changed their own password", ip=_client_ip(request))
+    await accounts.password_changed(user)
     token, _ = await auth.start_session(user, agent=request.headers.get("user-agent", ""),
                                  ip=_client_ip(request), door=door)
     response = JSONResponse({"ok": True, "user": auth.public_user(user),
                              "csrf": access.csrf_token(token)})
     _set_session_cookie(response, token, request, auth.SESSION_TTL, door)
     return response
+
+
+# --- a customer's account (app/accounts.py) -----------------------------------
+#
+# All of these are open -- there is nobody to be signed in as yet -- and at
+# the console address only. The guard has already refused a POST that came
+# from another site.
+
+
+def _account_refusal(e: Exception) -> Response:
+    """An accounts error as an answer. A wait says how long, and whether
+    proving you are a person would be taken instead."""
+    if isinstance(e, accounts.Throttled):
+        return JSONResponse(
+            {"detail": str(e), "error": "throttled", "retry_after": int(e.wait + 0.999),
+             "challenge": bool(e.challenge)},
+            status_code=429, headers={"Retry-After": str(int(e.wait + 0.999)),
+                                      "Cache-Control": "no-store"})
+    if isinstance(e, mail.MailError):
+        return JSONResponse({"detail": str(e), "error": "bad_address"}, status_code=400)
+    return JSONResponse({"detail": str(e)}, status_code=getattr(e, "status", 400),
+                        headers={"Cache-Control": "no-store"})
+
+
+async def _person(request: Request, body: dict) -> Response | None:
+    """With Turnstile set up, the forms that send mail need its answer.
+    None when the request may go on."""
+    if not turnstile.enabled():
+        return None
+    if await turnstile.verify(str(body.get("turnstile") or ""), _client_ip(request)):
+        return None
+    return JSONResponse({"detail": "Confirm you are a person, then try again.",
+                         "error": "challenge"}, status_code=403)
+
+
+async def _customer_login(request: Request, body: dict) -> Response:
+    """Signing in at the console: an address and a password."""
+    ip = _client_ip(request)
+    email = str(body.get("email") or body.get("username") or "")
+    sent = str(body.get("turnstile") or "")
+    human = bool(sent) and turnstile.enabled() and await turnstile.verify(sent, ip)
+    try:
+        user = await accounts.sign_in(email, str(body.get("password") or ""),
+                                      ip=ip, human=human)
+    except auth.AuthError as e:
+        # The address is not put in the log: it is somebody's, typed by
+        # anybody. A wait is not logged at all -- it is the same event again.
+        if not isinstance(e, accounts.Throttled):
+            await auth.audit(actor="?", action="auth.login", detail=str(e), ip=ip, ok=False)
+        return _account_refusal(e)
+    if user.get("two_factor"):
+        challenge, until = access.make_challenge(user)
+        await auth.audit(actor=user["username"], action="auth.login",
+                         detail="password accepted, waiting for the code", ip=ip)
+        return JSONResponse({"two_factor": True, "challenge": challenge, "expires": until})
+    return await _signed_in(request, user, "signed in")
+
+
+@app.get("/api/account/options")
+async def account_options() -> Response:
+    """What the console's sign-in screen offers: whether new accounts are
+    open, and the Turnstile site key if there is one."""
+    return JSONResponse(accounts.options(), headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/account/signup")
+async def account_signup(request: Request, body: dict = Body(...)) -> Response:
+    """Ask for an account: an address, and a link is sent to it. The answer
+    is the same whether or not the address already has one."""
+    if not accounts.signup_open():
+        return JSONResponse({"detail": "New accounts are not open here.",
+                             "error": "signup_closed"}, status_code=503)
+    if (refused := await _person(request, body)) is not None:
+        return refused
+    try:
+        await accounts.request_signup(body.get("email"), ip=_client_ip(request))
+    except (auth.AuthError, mail.MailError) as e:
+        return _account_refusal(e)
+    return JSONResponse({"ok": True, "detail": accounts.SIGNUP_SENT},
+                        headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/account/link")
+async def account_link(request: Request, body: dict = Body(...)) -> Response:
+    """What an emailed link is for, before it is used."""
+    try:
+        info = await accounts.link_info(str(body.get("token") or ""),
+                                        ip=_client_ip(request))
+    except auth.AuthError as e:
+        return _account_refusal(e)
+    return JSONResponse(info, headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/account/finish")
+async def account_finish(request: Request, body: dict = Body(...)) -> Response:
+    """Use a sign-up link: choose the password, and be signed in."""
+    try:
+        user = await accounts.finish_signup(
+            str(body.get("token") or ""), str(body.get("password") or ""),
+            str(body.get("display") or ""), ip=_client_ip(request))
+    except auth.AuthError as e:
+        return _account_refusal(e)
+    return await _signed_in(request, user, "signed in (new account)")
+
+
+@app.post("/api/account/reset")
+async def account_reset(request: Request, body: dict = Body(...)) -> Response:
+    """Ask for a link to set a new password. The answer is the same whether
+    or not the address has an account."""
+    if (refused := await _person(request, body)) is not None:
+        return refused
+    try:
+        await accounts.request_reset(body.get("email"), ip=_client_ip(request))
+    except (auth.AuthError, mail.MailError) as e:
+        return _account_refusal(e)
+    return JSONResponse({"ok": True, "detail": accounts.RESET_SENT},
+                        headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/account/reset/finish")
+async def account_reset_finish(request: Request, body: dict = Body(...)) -> Response:
+    """Use a reset link: set the password. Every device is signed out, and
+    this one is sent to the sign-in page."""
+    try:
+        await accounts.finish_reset(str(body.get("token") or ""),
+                                    str(body.get("password") or ""),
+                                    ip=_client_ip(request))
+    except auth.AuthError as e:
+        return _account_refusal(e)
+    return JSONResponse({"ok": True}, headers={"Cache-Control": "no-store"})
+
+
+# --- where your account is signed in -----------------------------------------
+
+
+@app.get("/api/auth/devices")
+async def auth_devices(request: Request) -> Response:
+    user = request.state.user
+    items = await auth.devices(user["id"], _session_token(request, _door(request)))
+    return JSONResponse({"items": items}, headers={"Cache-Control": "no-store"})
+
+
+@app.delete("/api/auth/devices/{device_id}")
+async def auth_device_end(device_id: str, request: Request) -> dict:
+    """Sign one other device out. This one signs out the usual way."""
+    user = request.state.user
+    token = _session_token(request, _door(request))
+    mine = next((d for d in await auth.devices(user["id"], token) if d["current"]), None)
+    if mine and mine["id"] == device_id:
+        raise HTTPException(status_code=409, detail="That is this device. Use Sign out.")
+    if not await auth.end_device(user["id"], device_id):
+        raise HTTPException(status_code=404, detail="No such device.")
+    await auth.audit(actor=user["username"], action="auth.devices",
+                     detail="signed another device out", ip=_client_ip(request))
+    return {"ok": True}
+
+
+@app.post("/api/auth/devices/end-others")
+async def auth_devices_end_others(request: Request) -> dict:
+    user = request.state.user
+    token = _session_token(request, _door(request))
+    if not token:
+        raise HTTPException(status_code=409, detail="Sign in with a browser to do that.")
+    ended = await auth.end_other_devices(user["id"], token)
+    await auth.audit(actor=user["username"], action="auth.devices",
+                     detail=f"signed {ended} other device(s) out", ip=_client_ip(request))
+    return {"ok": True, "ended": ended}
 
 
 # --- two-factor sign-in and API tokens (your own) ----------------------------
@@ -5192,15 +5372,18 @@ async def admin_end_sessions(username: str, request: Request) -> dict:
 async def admin_audit(limit: int = 200, actor: str = "", action: str = "",
                       server_id: str = "", since: float = 0.0,
                       q: str = "") -> dict:
+    # The panel's own log: what customers do at the console and what the
+    # owner does at the business doors is kept from it (auth.PANEL_LOG).
     return {"items": await auth.audit_entries(limit=limit, actor=actor, action=action,
                                         server_id=server_id, since=since,
-                                        query=q)}
+                                        query=q, doors=auth.PANEL_LOG)}
 
 
 @app.get("/api/admin/audit/actions")
 async def admin_audit_actions() -> dict:
-    return {"actions": await auth.audit_actions(),
-            "actors": sorted({u["username"] for u in await auth.list_users()})}
+    return {"actions": await auth.audit_actions(doors=auth.PANEL_LOG),
+            "actors": sorted({u["username"]
+                              for u in await auth.list_users(realm=surfaces.HOUSE)})}
 
 
 # The backdrop, resolved server-side rather than probed from the browser.

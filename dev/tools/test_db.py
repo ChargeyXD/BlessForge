@@ -307,9 +307,9 @@ async def main():
         that was: every required column gets a plain value of its type."""
         command.upgrade(db._alembic_config(connection), "0003")
         meta = _sa.MetaData()
-        meta.reflect(connection, only=["users", "sessions", "nodes"])
+        meta.reflect(connection, only=["users", "sessions", "nodes", "audit_log"])
         users, sessions = meta.tables["users"], meta.tables["sessions"]
-        nodes = meta.tables["nodes"]
+        nodes, audit_log = meta.tables["nodes"], meta.tables["audit_log"]
 
         def row(table, **given):
             out = {}
@@ -341,7 +341,11 @@ async def main():
         connection.execute(nodes.insert().values(**row(
             nodes, id="old-box", fqdn="old-box.test", token_id="tid-old",
             house_reserve_ram_mb=4096, reserved_ram_mb=1)))
-        return {c.name for c in users.columns} | {f"nodes.{c.name}" for c in nodes.columns}
+        # Something the log already holds, from before it knew about doors (0006).
+        connection.execute(audit_log.insert().values(**row(
+            audit_log, actor="boss", action="server.start")))
+        return ({c.name for c in users.columns} | {f"nodes.{c.name}" for c in nodes.columns}
+                | {f"audit_log.{c.name}" for c in audit_log.columns})
 
     async with eng.begin() as conn:
         cols = await conn.run_sync(_seed)
@@ -354,6 +358,9 @@ async def main():
         box = (await conn.execute(_t(
             "SELECT pools_set_at, commercial_cpu_weight, house_reserve_ram_mb "
             "FROM nodes WHERE id = 'old-box'"))).one()
+        logged = (await conn.execute(_t("SELECT door FROM audit_log"))).scalars().all()
+        made = {t for t in ("account_tokens", "outbound_mail", "throttles", "allowances")
+                if (await conn.execute(_t(f"SELECT count(*) FROM {t}"))).scalar() == 0}
     await eng.dispose()
     check("the upgrade makes the longest-standing working admin the owner",
           bool(rows["boss"][1]) and not rows["gone"][1] and not rows["later"][1]
@@ -386,6 +393,17 @@ async def main():
           split["configured"] is False and split["house_mb"] == 16384
           and split["commercial_mb"] == 0 and refused == "no_pool", (split, refused))
     await db.dispose()
+
+    # --- 6. the upgrade that added customer accounts (0006) --------------------------
+    check("before the upgrade the log does not say where a thing happened",
+          "audit_log.door" not in cols and "audit_log.actor" in cols)
+    check("the upgrade leaves what was logged as the panel's own (no address)",
+          logged == [""], logged)
+    check("...and adds the four tables customer accounts need, empty",
+          made == {"account_tokens", "outbound_mail", "throttles", "allowances"}, made)
+    from app import auth as _auth
+    check("the panel's own log is what has no address, or the panel's",
+          _auth.PANEL_LOG == ("", "panel"))
 
     passed = sum(out)
     print(f"\n{passed}/{len(out)} checks passed")

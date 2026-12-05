@@ -59,6 +59,7 @@ PANEL_ONLY = frozenset({surfaces.PANEL})
 # sign-in needs these, and each keeps its own sessions.
 SIGN_IN = surfaces.SIGN_IN
 CONFIG_ONLY = frozenset({surfaces.CONFIG})
+CONSOLE_ONLY = frozenset({surfaces.CONSOLE})
 EVERYWHERE = frozenset(surfaces.ALL)
 
 
@@ -114,6 +115,21 @@ RULES: list[Rule] = [
     _r("GET", "/api/auth/tokens", ANY),
     _r("POST", "/api/auth/tokens", ANY),
     _r("DELETE", "/api/auth/tokens/{token_id}", ANY),
+    # Where your own account is signed in, and signing a device out.
+    _r("GET", "/api/auth/devices", ANY, doors=SIGN_IN),
+    _r("POST", "/api/auth/devices/end-others", ANY, doors=SIGN_IN),
+    _r("DELETE", "/api/auth/devices/{device_id}", ANY, doors=SIGN_IN),
+
+    # --- a customer's account, before there is one (app/accounts.py) ----
+    # Open, and at the console only: asking for an account, the emailed
+    # link, a forgotten password. None of them says whether an address has
+    # an account, and each is counted per network and per mailbox.
+    _r("GET", "/api/account/options", PUBLIC, doors=CONSOLE_ONLY),
+    _r("POST", "/api/account/signup", PUBLIC, doors=CONSOLE_ONLY),
+    _r("POST", "/api/account/link", PUBLIC, doors=CONSOLE_ONLY),
+    _r("POST", "/api/account/finish", PUBLIC, doors=CONSOLE_ONLY),
+    _r("POST", "/api/account/reset", PUBLIC, doors=CONSOLE_ONLY),
+    _r("POST", "/api/account/reset/finish", PUBLIC, doors=CONSOLE_ONLY),
 
     # --- the node agents (node token, checked in the route) -------------
     _r("GET", "/api/agent/servers", NODE),

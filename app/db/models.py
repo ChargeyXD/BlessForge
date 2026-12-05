@@ -149,6 +149,93 @@ class Customer(Base):
     created_at: Mapped[dt.datetime] = _created()
 
 
+class AccountToken(Base):
+    """A one-time link sent by email (app/accounts.py): `signup` finishes
+    making an account, `reset` sets a new password on one.
+
+    Stored by the SHA-256 of the token, like a session, so the table is not
+    a drawer of working links. A sign-up has no account yet -- the account
+    is made when the link is used, by whoever holds the mailbox -- so the
+    link carries the address; a reset carries the account. `used_at` is
+    what makes it work once.
+    """
+    __tablename__ = "account_tokens"
+    id: Mapped[int] = _pk()
+    purpose: Mapped[str] = mapped_column(String(16), nullable=False)
+    token_sha256: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    email: Mapped[str] = mapped_column(String(254), nullable=False, index=True)
+    user_id: Mapped[int | None] = mapped_column(
+        BigID, ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    # The owner who asked for it, when it is an invitation.
+    invited_by: Mapped[int | None] = mapped_column(
+        BigID, ForeignKey("users.id", ondelete="SET NULL"))
+    created_at: Mapped[dt.datetime] = _created()
+    expires_at: Mapped[dt.datetime] = mapped_column(TS, nullable=False, index=True)
+    used_at: Mapped[dt.datetime | None] = mapped_column(TS)
+    ip: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+
+
+class OutboundMail(Base):
+    """Mail waiting to go out, and what became of it (app/mail.py).
+
+    Written in the same transaction as the thing it is about, so a link
+    exists exactly when its email does. `claimed_until` is one process
+    saying "I am sending this" so two do not; a body is blanked the moment
+    it is sent or given up on, because it holds a working link.
+    """
+    __tablename__ = "outbound_mail"
+    id: Mapped[int] = _pk()
+    kind: Mapped[str] = mapped_column(String(24), nullable=False, default="")
+    to_addr: Mapped[str] = mapped_column(String(254), nullable=False)
+    subject: Mapped[str] = mapped_column(String(200), nullable=False)
+    body: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    created_at: Mapped[dt.datetime] = _created()
+    next_try_at: Mapped[dt.datetime | None] = mapped_column(TS, index=True)
+    claimed_until: Mapped[dt.datetime | None] = mapped_column(TS)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    sent_at: Mapped[dt.datetime | None] = mapped_column(TS)
+    failed_at: Mapped[dt.datetime | None] = mapped_column(TS)
+    error: Mapped[str] = mapped_column(String(200), nullable=False, default="")
+
+
+class Throttle(Base):
+    """How often something has been tried lately (app/throttle.py): wrong
+    passwords for one address, sign-ups from one network, mail to one
+    mailbox. `key` is a keyed hash of what is being counted, so the table
+    is not a list of addresses. A row is forgotten when its window ends."""
+    __tablename__ = "throttles"
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    window_start: Mapped[dt.datetime] = mapped_column(TS, nullable=False, default=now)
+    until: Mapped[dt.datetime | None] = mapped_column(TS, index=True)
+
+
+class Allowance(Base):
+    """Room for one server of a fixed size on one machine, given to a
+    customer (app/allowances.py). Until billing exists the owner grants one
+    by hand; a paid plan will grant one the same way.
+
+    It holds its memory in the machine's commercial pool from the moment it
+    is granted, used or not, so what has been promised can always start.
+    `server_id` is the server made in it; that server then carries the
+    memory and the allowance stops counting on its own.
+    """
+    __tablename__ = "allowances"
+    id: Mapped[int] = _pk()
+    user_id: Mapped[int] = mapped_column(
+        BigID, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    node_id: Mapped[str | None] = mapped_column(
+        String(64), ForeignKey("nodes.id", ondelete="SET NULL"), index=True)
+    memory_mb: Mapped[int] = mapped_column(Integer, nullable=False)
+    note: Mapped[str] = mapped_column(String(200), nullable=False, default="")
+    granted_by: Mapped[int | None] = mapped_column(
+        BigID, ForeignKey("users.id", ondelete="SET NULL"))
+    created_at: Mapped[dt.datetime] = _created()
+    revoked_at: Mapped[dt.datetime | None] = mapped_column(TS)
+    server_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("servers.uuid", ondelete="SET NULL"), unique=True)
+
+
 # --- capacity -------------------------------------------------------------------
 
 
@@ -410,6 +497,12 @@ class AuditEntry(Base):
     detail: Mapped[str] = mapped_column(Text, nullable=False, default="")
     ip: Mapped[str] = mapped_column(String(64), nullable=False, default="")
     ok: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    # The address it happened at (app/surfaces.py); blank for what happened
+    # before the doors, or outside a request. The panel's log shows the
+    # panel's own: what customers do at the console, and what the owner
+    # does at the business doors, is not for every admin in the house.
+    door: Mapped[str] = mapped_column(String(16), nullable=False, default="",
+                                      server_default="")
     before: Mapped[dict | None] = mapped_column(JSONType)
     after: Mapped[dict | None] = mapped_column(JSONType)
 

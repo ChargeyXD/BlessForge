@@ -224,6 +224,17 @@ def hosts() -> dict[str, str]:
     return dict(_hosts)
 
 
+def origin(door: str) -> str | None:
+    """Where a door lives, as `https://host`, for a link in an email: the
+    first address BLESSFORGE_HOSTS gives it. Always from the settings and
+    never from the request -- a link built from the Host header is a link
+    the sender of the request chose."""
+    for name, d in _hosts.items():
+        if d == door:
+            return f"{config.LINK_SCHEME}://{name}"
+    return None
+
+
 # --- who to believe about the connection ----------------------------------------
 
 

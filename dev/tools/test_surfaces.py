@@ -296,20 +296,38 @@ check("only the liveness probe is at every door",
       [r.pattern.pattern for r in everywhere] == [policy._r("GET", "/api/healthz", policy.PUBLIC).pattern.pattern],
       f"{len(everywhere)} rule(s)")
 not_panel = [r for r in policy.RULES if "panel" not in r.doors]
-check("the only rules away from the panel are the config address's RAM split, there alone",
-      len(not_panel) == 3
-      and all(r.pattern.pattern.startswith("^/api/config/pools") and r.doors == frozenset({"config"})
-              and r.permission == policy.ADMIN for r in not_panel),
+at_config = [r for r in not_panel if r.doors == frozenset({"config"})]
+at_console = [r for r in not_panel if r.doors == frozenset({"console"})]
+check("the rules away from the panel are each at one address: config's or the console's",
+      len(at_config) + len(at_console) == len(not_panel),
       f"{[(r.method, r.pattern.pattern, sorted(r.doors)) for r in not_panel]}")
+check("the config address has the RAM split, for an admin, and nothing else",
+      len(at_config) == 3
+      and all(r.pattern.pattern.startswith("^/api/config/pools")
+              and r.permission == policy.ADMIN for r in at_config),
+      f"{[(r.method, r.pattern.pattern) for r in at_config]}")
+check("the console alone has a customer's account before there is one: six open routes",
+      sorted(r.pattern.pattern for r in at_console) == sorted(
+          f"^/api/account/{tail}$" for tail in ("options", "signup", "link", "finish",
+                                                 "reset", "reset/finish"))
+      and all(r.permission == policy.PUBLIC for r in at_console)
+      and [r.method for r in at_console].count("GET") == 1,
+      f"{[(r.method, r.pattern.pattern) for r in at_console]}")
 check("...so the split cannot be read or set from the panel, the console or home",
       all(policy.required(m, p, d)[0] == policy.DENY
           for m, p in (("GET", "/api/config/pools"), ("PUT", "/api/config/pools/local"),
                        ("DELETE", "/api/config/pools/local"))
           for d in ("panel", "console", "home", "dash", "support")))
 console_rules = [r for r in policy.RULES if "console" in r.doors]
-check("everything the console can call is about signing in or liveness",
-      all(r.pattern.pattern.startswith(("^/api/auth/", "^/api/healthz")) for r in console_rules),
+check("everything the console can call is signing in, a customer's account, or liveness",
+      all(r.pattern.pattern.startswith(("^/api/auth/", "^/api/account/", "^/api/healthz"))
+          for r in console_rules),
       f"{len(console_rules)} rules at the console")
+check("...and none of the account routes exists at home or at a house address",
+      all(policy.required(m, f"/api/account/{tail}", d)[0] == policy.DENY
+          for d in ("home", "panel", "config", "dash", "support")
+          for m, tail in (("GET", "options"), ("POST", "signup"), ("POST", "link"),
+                          ("POST", "finish"), ("POST", "reset"), ("POST", "reset/finish"))))
 
 # --- 10. the public process does not carry the private routes ------------------------
 probe = r"""
@@ -347,8 +365,9 @@ check("no server, file, node or agent route is loaded there either",
       ", ".join(api(public))[:300])
 check("first-run setup is not reachable from the public process",
       "/api/auth/setup" not in api(public))
-check("what is left there is signing in, liveness and the status page",
-      all(p.startswith(("/api/auth/", "/api/healthz", "/api/status")) for p in api(public)),
+check("what is left there is signing in, a customer's account, liveness and the status page",
+      all(p.startswith(("/api/auth/", "/api/account/", "/api/healthz", "/api/status"))
+          for p in api(public)),
       ", ".join(api(public)))
 check("the private process keeps the panel whole",
       "/api/admin/users" in api(private) and "/api/agent/servers" in api(private))

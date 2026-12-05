@@ -341,6 +341,52 @@ FIRST_RUN = (os.environ.get("BLESSFORGE_FIRST_RUN", "") or "").strip().lower()
 if FIRST_RUN not in ("default", "code"):
     FIRST_RUN = "code" if HOSTS else "default"
 
+# --- Customer accounts (app/accounts.py) ---------------------------------
+# Whether a stranger may ask for an account at the console address. Off
+# until it is turned on, and off whatever this says while there is no way
+# to send mail: an account is made from a link sent to its address, so
+# without mail there is nothing to make one with. The owner can always
+# invite an address from the config panel.
+CUSTOMER_SIGNUP = _bool("CUSTOMER_SIGNUP", False)
+# The scheme of the links put in emails. `http` exists for a test rig on
+# one machine; anything public is https.
+LINK_SCHEME = (os.environ.get("BLESSFORGE_LINK_SCHEME", "") or "https").strip().lower()
+if LINK_SCHEME not in ("https", "http"):
+    LINK_SCHEME = "https"
+
+# --- Mail (app/mail.py) ---------------------------------------------------
+# Any SMTP service. MAIL_FROM and SMTP_HOST together are "mail is set up".
+#
+#   MAIL_FROM      the sender, `BlessForge <no-reply@example.com>` or a bare
+#                  address
+#   SMTP_HOST      the server, and SMTP_PORT its port (587, or 465 for `tls`)
+#   SMTP_TLS       starttls (default), tls (encrypted from the first byte),
+#                  or none. `none` is for a relay on this machine: a name
+#                  and password are never sent over it.
+#   SMTP_USER / SMTP_PASSWORD (or SMTP_PASSWORD_FILE, a file holding it)
+MAIL_FROM = (os.environ.get("MAIL_FROM", "") or "").strip()
+SMTP_HOST = (os.environ.get("SMTP_HOST", "") or "").strip()
+SMTP_TLS = (os.environ.get("SMTP_TLS", "") or "starttls").strip().lower()
+if SMTP_TLS not in ("starttls", "tls", "none"):
+    SMTP_TLS = "starttls"
+SMTP_PORT = _int("SMTP_PORT", 465 if SMTP_TLS == "tls" else 587)
+SMTP_USER = (os.environ.get("SMTP_USER", "") or "").strip()
+SMTP_PASSWORD = os.environ.get("SMTP_PASSWORD", "") or ""
+_SMTP_PASSWORD_FILE = (os.environ.get("SMTP_PASSWORD_FILE", "") or "").strip()
+if _SMTP_PASSWORD_FILE and not SMTP_PASSWORD:
+    try:
+        SMTP_PASSWORD = Path(_SMTP_PASSWORD_FILE).read_text(encoding="utf-8").strip()
+    except OSError:
+        SMTP_PASSWORD = ""
+SMTP_TIMEOUT = _int("SMTP_TIMEOUT", 20)
+
+# --- "Are you a person" (app/turnstile.py) --------------------------------
+# Cloudflare Turnstile, when both are set: asked for with a sign-up and a
+# password reset, and with a sign-in once wrong passwords pile up. Blank,
+# the limits in app/throttle.py stand on their own.
+TURNSTILE_SITE_KEY = (os.environ.get("TURNSTILE_SITE_KEY", "") or "").strip()
+TURNSTILE_SECRET = (os.environ.get("TURNSTILE_SECRET", "") or "").strip()
+
 GAME_ID_MINECRAFT = 432
 CLASS_ID_MODPACKS = 4471
 CLASS_ID_MODS = 6

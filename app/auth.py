@@ -50,6 +50,7 @@ them. Until then an admin sets passwords.
 """
 from __future__ import annotations
 
+import contextvars
 import datetime as dt
 import hashlib
 import hmac
@@ -142,6 +143,17 @@ STAFF_ROLES: dict[str, str] = {
 }
 CUSTOMER_ROLE = "customer"
 REALMS = ("house", "customer")
+# Everything a customer can ever hold, and only on a server that is theirs
+# (a grant, written when the server is made in their allowance). Not here
+# on purpose: memory and JVM tuning (the size is what was bought), deleting
+# the server (it would free room that belongs to the allowance, not to
+# them), and everything that is not about one server.
+CUSTOMER_PERMISSIONS = frozenset({
+    "server.view", "server.power", "server.kill", "console.read",
+    "console.command", "files.read", "files.write", "mods.manage",
+    "config.edit", "players.manage", "backups.make", "backups.restore",
+    "schedules.manage",
+})
 
 ROLE_PERMISSIONS: dict[str, list[str]] = {
     "billing": [],
@@ -269,6 +281,14 @@ def effective_permissions(user: dict[str, Any], server_id: str | None = None) ->
     An admin is every permission by definition rather than by a list that
     can drift out of date as permissions are added.
     """
+    if (user.get("realm") or "house") == "customer":
+        # A customer holds nothing by role, by extras or anywhere "in
+        # general": only what was granted on this one server, and of that
+        # only what a customer can hold. Whatever else the row says.
+        if server_id is None:
+            return set()
+        return {p for p in (user.get("grants") or {}).get(server_id, [])
+                if p in CUSTOMER_PERMISSIONS}
     if user.get("role") == "admin":
         granted = set(PERMISSIONS)
     else:
@@ -312,6 +332,9 @@ def in_scope(user: dict[str, Any] | None, server_id: str | None,
     if token and token.get("servers") and server_id is not None \
             and server_id not in token["servers"]:
         return False                    # a token kept to some servers
+    if (user.get("realm") or "house") == "customer":
+        # Their own servers, by grant, and nothing a scope or a rack says.
+        return server_id is None or server_id in (user.get("grants") or {})
     if user.get("role") == "admin":
         return True
     scope = user.get("scope") or {}
@@ -453,15 +476,56 @@ async def create_user(*, username: str, password: str, role: str = "member",
             owner=bool(owner),
             role=role,
             password_hash=hash_password(password),
-            permissions=[p for p in (permissions or DEFAULT_PERMISSIONS)
-                         if p in PERMISSIONS],
+            permissions=([] if realm == "customer" else
+                         [p for p in (permissions or DEFAULT_PERMISSIONS)
+                          if p in PERMISSIONS]),
             denied=[],
-            scope=_clean_scope(scope),
+            scope=_clean_scope(None if realm == "customer" else scope),
             must_change=bool(must_change),
         )
         s.add(row)
         await s.flush()
         return _as_dict(row)
+
+
+async def add_customer(s, *, email: str, password: str, display: str = "") -> User:
+    """Make a customer's account inside the caller's transaction
+    (app/accounts.py: the same one that spends the emailed link, so the
+    link is spent exactly when the account exists).
+
+    A customer signs in with their address, which the link has just proved
+    is theirs; `username` is a handle nobody types, there because every
+    other table knows an account by one. No role permissions, no scope, no
+    extras: everything a customer may do comes from a server being theirs.
+    """
+    problem = password_problem(password)
+    if problem:
+        raise AuthError(problem)
+    for _ in range(8):
+        handle = "c-" + secrets.token_hex(6)
+        if not await _row(s, handle):
+            break
+    else:
+        raise AuthError("Could not make the account. Try again.", 500)
+    shown = " ".join(unicodedata.normalize("NFKC", str(display or "")).split())
+    shown = "".join(ch for ch in shown if ch.isprintable())[:60]
+    row = User(
+        username=handle,
+        email=email,
+        email_verified_at=_now(),
+        display=shown or email.partition("@")[0][:60],
+        realm="customer",
+        owner=False,
+        role=CUSTOMER_ROLE,
+        password_hash=hash_password(password),
+        permissions=[],
+        denied=[],
+        scope=_clean_scope(None),
+        must_change=False,
+    )
+    s.add(row)
+    await s.flush()
+    return row
 
 
 async def _guard_last_admin(s, row: User) -> None:
@@ -738,6 +802,49 @@ async def sessions_for(username: str) -> list[dict[str, Any]]:
                  "last_seen": db.epoch(r.last_seen)} for r in rows]
 
 
+def _device_id(key: str) -> str:
+    """A name for one signed-in device that can be shown and sent back:
+    neither the token nor the hash it is stored under."""
+    return hashlib.sha256(b"device:" + key.encode("ascii", "replace")).hexdigest()[:16]
+
+
+async def devices(user_id: int, current_token: str | None = None) -> list[dict[str, Any]]:
+    """Where this account is signed in, newest activity first. `current`
+    marks the one asking."""
+    mine = _token_key(current_token) if current_token else ""
+    now = time.time()
+    async with db.session() as s:
+        rows = (await s.execute(select(SessionRow)
+                                .where(SessionRow.user_id == user_id))).scalars().all()
+    out = [{"id": _device_id(r.token_sha256), "created": db.epoch(r.created_at),
+            "last_seen": db.epoch(r.last_seen), "expires": db.epoch(r.expires_at),
+            "agent": r.user_agent, "ip": r.ip, "door": r.door,
+            "current": r.token_sha256 == mine}
+           for r in rows if (db.epoch(r.expires_at) or 0) > now]
+    return sorted(out, key=lambda d: (not d["current"], -(d["last_seen"] or 0)))
+
+
+async def end_device(user_id: int, device_id: str) -> bool:
+    """Sign one device out. Only ever one of this account's own."""
+    async with db.session() as s:
+        rows = (await s.execute(select(SessionRow)
+                                .where(SessionRow.user_id == user_id))).scalars().all()
+        for r in rows:
+            if hmac.compare_digest(_device_id(r.token_sha256), str(device_id or "")):
+                await s.delete(r)
+                return True
+    return False
+
+
+async def end_other_devices(user_id: int, current_token: str) -> int:
+    """Sign out everywhere but here."""
+    async with db.session() as s:
+        result = await s.execute(delete(SessionRow).where(
+            SessionRow.user_id == user_id,
+            SessionRow.token_sha256 != _token_key(current_token)))
+        return int(result.rowcount or 0)
+
+
 async def session_counts() -> dict[str, int]:
     """Live sessions per username, in one query (the admin register)."""
     async with db.session() as s:
@@ -751,15 +858,22 @@ async def session_counts() -> dict[str, int]:
 # --- logging in ---------------------------------------------------------
 
 async def authenticate(username: str, password: str) -> dict[str, Any]:
-    """Check a username and password, with throttling.
+    """Check a house account's username and password, with throttling.
 
     The failure message is the same whether the account does not exist or
     the password is wrong. Saying which would turn the login form into a
     tool for discovering usernames.
+
+    House accounts only. A customer signs in with their address, at the
+    console, under different rules (app/accounts.py `sign_in`); here a
+    customer's handle is an account that does not exist -- which also means
+    nobody can run this function's lock against a customer.
     """
     now = time.time()
     async with db.session() as s:
         row = await _row(s, username, lock=True)
+        if row is not None and (row.realm or "house") != "house":
+            row = None
         if row and (db.epoch(row.locked_until) or 0) > now:
             wait = int((db.epoch(row.locked_until) - now) / 60) + 1
             raise AuthError(
@@ -936,9 +1050,19 @@ async def using_default_password() -> bool:
 
 # --- audit --------------------------------------------------------------
 
+# The door the current request arrived at, set by the guard (app/main.py)
+# so that every entry written while answering it says where it happened
+# without each of two hundred call sites having to.
+audit_door: contextvars.ContextVar[str] = contextvars.ContextVar("audit_door", default="")
+# What the panel's own log shows: the panel's, and everything from before
+# there were doors.
+PANEL_LOG = ("", "panel")
+
+
 async def audit(*, actor: str, action: str, server_id: str = "", detail: str = "",
                 ip: str = "", ok: bool = True, ticket_id: str | None = None,
-                before: dict | None = None, after: dict | None = None) -> None:
+                before: dict | None = None, after: dict | None = None,
+                door: str | None = None) -> None:
     """Record one action. Never raises.
 
     Nothing in the app should fail because the audit log could not be
@@ -951,6 +1075,7 @@ async def audit(*, actor: str, action: str, server_id: str = "", detail: str = "
                 actor=(actor or "?")[:64], action=(action or "?")[:64],
                 target=(server_id or "")[:64], detail=(detail or "")[:2000],
                 ip=(ip or "")[:64], ok=bool(ok), ticket_id=ticket_id,
+                door=str(audit_door.get() if door is None else door)[:16],
                 before=before, after=after))
     except Exception:       # noqa: BLE001 -- the audit must never break an action
         return
@@ -969,9 +1094,13 @@ def _entry(r: AuditEntry) -> dict[str, Any]:
 
 async def audit_entries(*, limit: int = 200, actor: str = "", action: str = "",
                         server_id: str = "", since: float = 0.0,
-                        query: str = "") -> list[dict[str, Any]]:
-    """Newest first, filtered in the database."""
+                        query: str = "",
+                        doors: tuple[str, ...] | None = None) -> list[dict[str, Any]]:
+    """Newest first, filtered in the database. `doors` keeps it to what
+    happened at those addresses (PANEL_LOG for the panel's own log)."""
     q = select(AuditEntry)
+    if doors is not None:
+        q = q.where(AuditEntry.door.in_(doors))
     if actor:
         q = q.where(AuditEntry.actor == actor)
     if action:
@@ -991,8 +1120,11 @@ async def audit_entries(*, limit: int = 200, actor: str = "", action: str = "",
         return [_entry(r) for r in (await s.execute(q)).scalars().all()]
 
 
-async def audit_actions() -> list[str]:
+async def audit_actions(doors: tuple[str, ...] | None = None) -> list[str]:
     """Every action name that actually appears, for the filter dropdown."""
+    q = select(AuditEntry.action).distinct()
+    if doors is not None:
+        q = q.where(AuditEntry.door.in_(doors))
     async with db.session() as s:
-        rows = (await s.execute(select(AuditEntry.action).distinct())).scalars().all()
+        rows = (await s.execute(q)).scalars().all()
     return sorted(a for a in rows if a)
