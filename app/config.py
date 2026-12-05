@@ -301,6 +301,46 @@ ROULETTE_POOL_PAGES = _int("ROULETTE_POOL_PAGES", 4)
 
 PORT = _int("PORT", 8710)
 
+# --- The front doors (app/surfaces.py) ----------------------------------
+# Which address is which panel, as `door=host` pairs:
+#
+#   BLESSFORGE_HOSTS=home=example.com,home=www.example.com,
+#                    console=console.example.com,panel=panel.example.com,
+#                    config=config.example.com,dash=dash.example.com,
+#                    support=support.example.com
+#
+# Blank is how every install ran before the doors existed, and still the
+# right answer for a box on a home network: one panel, on whatever address
+# the browser used. Set, a request for an address that is not listed is
+# answered "not found", and each listed address serves only its own panel.
+HOSTS = (os.environ.get("BLESSFORGE_HOSTS", "") or "").strip()
+# Which doors THIS process answers: `all` (the default), `public` (home and
+# console: what strangers reach), `private` (panel, config, dash, support)
+# or a comma list of door names. A process that does not serve a door does
+# not load that door's routes at all.
+SERVE = (os.environ.get("BLESSFORGE_SERVE", "") or "").strip().lower()
+# The reverse proxies whose X-Forwarded-* headers are believed, as addresses
+# or networks (`172.20.0.0/16,10.0.0.2`). Anyone can send those headers; only
+# a proxy in front of BlessForge knows the truth. Blank believes this machine
+# only once BLESSFORGE_HOSTS is set, and this machine plus private addresses
+# before that (a home network, where it has always been so). `none` believes
+# nobody.
+TRUSTED_PROXIES = (os.environ.get("TRUSTED_PROXIES", "") or "").strip()
+# How the first account comes to exist.
+#
+#   default  the first start makes `admin` / `password` and forces a change at
+#            the first sign-in. Fine on a home network, where the only people
+#            who can reach the panel in that window are in the house.
+#   code     no account is made. The server log shows a one-time setup code,
+#            and whoever types it into the panel chooses the owner's name and
+#            password. Nothing with a known password ever exists.
+#
+# Blank picks `code` as soon as BLESSFORGE_HOSTS is set, because that is an
+# install with a public address, and `default` otherwise.
+FIRST_RUN = (os.environ.get("BLESSFORGE_FIRST_RUN", "") or "").strip().lower()
+if FIRST_RUN not in ("default", "code"):
+    FIRST_RUN = "code" if HOSTS else "default"
+
 GAME_ID_MINECRAFT = 432
 CLASS_ID_MODPACKS = 4471
 CLASS_ID_MODS = 6

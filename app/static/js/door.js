@@ -1,0 +1,64 @@
+/* ============================================================
+   door — the page at an address whose own interface is not
+   built yet (home, console, config, dash, support).
+
+   Each address is its own front door with its own sign-in and
+   its own session (app/surfaces.py). Until the interface behind
+   one exists, this is what answers there: the sign-in for that
+   door, and a plain statement of who is signed in. It is enough
+   to see that a session at one address is not a session at the
+   next, which is the point of having separate addresses.
+
+   The panel address never serves this; it has the full shell.
+   ============================================================ */
+
+import { h, hl, mount, mascot, applyTheme, readTheme } from './core.js';
+import { session, refreshSession, loginScreen, logout } from './auth.js';
+
+const DOORS = {
+  home: ['BlessForge hosting', 'The public site is being built. Nothing can be ordered here yet.'],
+  console: ['Your servers', 'The customer console is being built.'],
+  config: ['Configuration', 'Memory pools, plans, prices and payment settings will live here.'],
+  dash: ['Dashboard', 'Every sold server, capacity and revenue will be shown here.'],
+  support: ['Support', 'Tickets, and a customer\'s server with their consent, will be handled here.'],
+};
+
+const main = document.getElementById('door');
+
+function card(title, line, ...more) {
+  return h('div.sp-wrap', h('div.empty',
+    mascot('idle', 120),
+    h('h3', title),
+    h('p', line),
+    ...more));
+}
+
+async function paint() {
+  await refreshSession();
+  const [title, line] = DOORS[session.door] || ['BlessForge', 'There is nothing at this address.'];
+  document.title = `${title} · BlessForge`;
+
+  if (session.door === 'home' || !DOORS[session.door]) {
+    mount(main, card(title, line));
+    return;
+  }
+  const changing = session.authenticated && session.user?.must_change_password;
+  if (!session.authenticated || changing) {
+    mount(main, loginScreen({
+      mustChangeFor: changing ? session.user.username : null,
+      onSignedIn: paint,
+    }));
+    return;
+  }
+  const who = session.user.display || session.user.username;
+  mount(main, card(title, line,
+    h('p.muted', `Signed in as ${who}, at this address only.`),
+    h('div.btnrow', { style: { justifyContent: 'center', marginTop: '14px' } },
+      h('button.btn.ghost', {
+        onclick: async () => { await logout(); },
+      }, hl(), h('span', 'Sign out')))));
+}
+
+applyTheme(readTheme());
+setTimeout(() => document.documentElement.classList.add('js-motion'), 0);
+paint();

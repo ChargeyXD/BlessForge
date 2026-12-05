@@ -59,10 +59,10 @@ import time
 import unicodedata
 from typing import Any
 
-from sqlalchemy import delete, func, or_, select, update
+from sqlalchemy import delete, func, or_, select, text, update
 
-from app import db
-from app.db.models import AuditEntry, ServerUser, Session as SessionRow, User
+from app import config, db
+from app.db.models import AuditEntry, Meta, ServerUser, Session as SessionRow, User
 
 # scrypt parameters. Stored alongside every hash so these can be raised
 # without locking anyone out -- an old hash keeps verifying with the
@@ -131,7 +131,22 @@ ROLES: dict[str, str] = {
     "member": "Look, and use the console",
     "guest": "Look only",
 }
+# Roles that are not about the house servers at all (app/surfaces.py says
+# which door each opens). They hold no permission here on purpose: billing
+# and support staff work at the business doors, and a customer's rights are
+# the per-server grants on the servers they own -- none of them has any
+# business with a server at the panel.
+STAFF_ROLES: dict[str, str] = {
+    "billing": "Invoices, refunds and billing tickets; no servers",
+    "support": "Tickets, and a customer's server under that customer's grant",
+}
+CUSTOMER_ROLE = "customer"
+REALMS = ("house", "customer")
+
 ROLE_PERMISSIONS: dict[str, list[str]] = {
+    "billing": [],
+    "support": [],
+    CUSTOMER_ROLE: [],
     "admin": list(PERMISSIONS),
     "operator": [
         "server.view", "server.power", "server.kill", "console.read",
@@ -234,6 +249,8 @@ def public_user(user: dict[str, Any]) -> dict[str, Any]:
         "last_login": user.get("last_login"),
         "locked_until": user.get("locked_until") or 0,
         "is_admin": user.get("role") == "admin",
+        "is_owner": bool(user.get("owner")),
+        "realm": user.get("realm") or "house",
         "two_factor": bool(user.get("two_factor")),
         # Per-server grants (app/access.py), so the front end can show a
         # server's controls to somebody whose role alone would hide them.
@@ -354,6 +371,8 @@ def _as_dict(row: User) -> dict[str, Any]:
         "email": row.email,
         "display": row.display or row.username,
         "role": row.role,
+        "realm": row.realm or "house",
+        "owner": bool(row.owner),
         "password": row.password_hash,
         "permissions": list(row.permissions or []),
         "denied": list(row.denied or []),
@@ -393,8 +412,16 @@ async def create_user(*, username: str, password: str, role: str = "member",
                       display: str = "", permissions: list[str] | None = None,
                       scope: dict[str, Any] | None = None,
                       must_change: bool = True,
-                      enforce_policy: bool = True) -> dict[str, Any]:
+                      enforce_policy: bool = True,
+                      realm: str = "house", owner: bool = False,
+                      staff: bool = False) -> dict[str, Any]:
     """Make an account.
+
+    `realm` is the kind of account: `house` (the default, and all there was)
+    or `customer`. A customer's role is always `customer`, and nothing else
+    is. `staff` lets the role be one of STAFF_ROLES; only the owner's own
+    screens pass it, so the panel's account editor cannot hand out a way
+    into the business doors.
 
     `enforce_policy` exists for exactly one caller. `bootstrap` has to
     create an account whose password is `password`, which is precisely
@@ -404,8 +431,14 @@ async def create_user(*, username: str, password: str, role: str = "member",
     the gate.
     """
     name = normalise_username(username)
-    if role not in ROLES:
+    if realm not in REALMS:
+        raise AuthError(f"Unknown kind of account {realm!r}.")
+    if realm == "customer":
+        role, owner = CUSTOMER_ROLE, False
+    elif role not in ROLES and not (staff and role in STAFF_ROLES):
         raise AuthError(f"Unknown role {role!r}.")
+    if owner and role != "admin":
+        raise AuthError("The owner is an admin.")
     if enforce_policy:
         problem = password_problem(password)
         if problem:
@@ -416,6 +449,8 @@ async def create_user(*, username: str, password: str, role: str = "member",
         row = User(
             username=name,
             display=str(display or "").strip()[:60] or name,
+            realm=realm,
+            owner=bool(owner),
             role=role,
             password_hash=hash_password(password),
             permissions=[p for p in (permissions or DEFAULT_PERMISSIONS)
@@ -443,6 +478,25 @@ async def _guard_last_admin(s, row: User) -> None:
         raise AuthError(
             "That is the only admin left. Make somebody else an admin first, "
             "or you will lock yourself out with no way back in from here.", 409)
+
+
+async def _guard_last_owner(s, row: User) -> None:
+    """Refuse to remove the last account that can open the config panel.
+
+    The same trap as the last admin, one door further in: with no owner,
+    nobody can change a price, a key or the staff, and nothing in the
+    interface can make a new one. Called with the admin rows already locked
+    (`_lock_admins`), which every owner is one of.
+    """
+    if not row.owner:
+        return
+    owners = (await s.execute(
+        select(User.id).where(User.owner.is_(True), User.disabled.is_(False))
+    )).scalars().all()
+    if len(owners) <= 1 and row.id in owners:
+        raise AuthError(
+            "That is the only owner. Make somebody else the owner first, or "
+            "nobody will be able to open the config panel.", 409)
 
 
 async def _lock_admins(s) -> None:
@@ -474,11 +528,23 @@ async def update_user(username: str, **changes: Any) -> dict[str, Any]:
         if not row:
             raise AuthError("No such user.", 404)
         if "role" in changes and changes["role"] is not None:
-            if changes["role"] not in ROLES:
-                raise AuthError(f"Unknown role {changes['role']!r}.")
-            if row.role == "admin" and changes["role"] != "admin":
+            wanted = changes["role"]
+            if row.realm == "customer":
+                raise AuthError("A customer account has no role to change.")
+            if wanted not in ROLES and not (changes.get("staff") and wanted in STAFF_ROLES):
+                raise AuthError(f"Unknown role {wanted!r}.")
+            if row.role in STAFF_ROLES and wanted != row.role and not changes.get("staff"):
+                # Taking a staff role away is the owner's call too: an admin
+                # at the panel must not be able to turn the billing clerk
+                # into a guest, or into another admin.
+                raise AuthError("Staff roles are changed from the config panel.", 403)
+            if row.role == "admin" and wanted != "admin":
+                if row.owner:
+                    raise AuthError(
+                        "That account is the owner, and the owner is an admin. "
+                        "Pass ownership to somebody else first.", 409)
                 await _guard_last_admin(s, row)
-            row.role = changes["role"]
+            row.role = wanted
         if changes.get("display") is not None:
             row.display = str(changes["display"]).strip()[:60] or row.username
         if changes.get("permissions") is not None:
@@ -495,6 +561,7 @@ async def update_user(username: str, **changes: Any) -> dict[str, Any]:
         if changes.get("disabled") is not None:
             if changes["disabled"] and row.role == "admin":
                 await _guard_last_admin(s, row)
+                await _guard_last_owner(s, row)
             row.disabled = bool(changes["disabled"])
             if row.disabled:
                 await s.execute(delete(SessionRow).where(SessionRow.user_id == row.id))
@@ -530,12 +597,38 @@ async def delete_user(username: str) -> None:
             raise AuthError("No such user.", 404)
         if row.role == "admin":
             await _guard_last_admin(s, row)
+            await _guard_last_owner(s, row)
         await s.delete(row)             # sessions go with it (ON DELETE CASCADE)
 
 
-async def list_users() -> list[dict[str, Any]]:
+async def set_owner(username: str, owner: bool) -> dict[str, Any]:
+    """Make an admin the owner, or take it away while another owner remains."""
     async with db.session() as s:
-        rows = (await s.execute(select(User).order_by(User.username))).scalars().all()
+        await _lock_admins(s)
+        row = await _row(s, username, lock=True)
+        if not row:
+            raise AuthError("No such user.", 404)
+        if owner:
+            if row.role != "admin" or row.realm != "house" or row.disabled:
+                raise AuthError("Only a working admin account can be the owner.", 409)
+            row.owner = True
+        else:
+            await _guard_last_owner(s, row)
+            row.owner = False
+            # What being the owner opened closes now, not in thirty days.
+            await s.execute(delete(SessionRow).where(
+                SessionRow.user_id == row.id, SessionRow.door == "config"))
+        await s.flush()
+        return _as_dict(row)
+
+
+async def list_users(realm: str | None = None) -> list[dict[str, Any]]:
+    """Every account, or the accounts of one kind ("house", "customer")."""
+    async with db.session() as s:
+        q = select(User).order_by(User.username)
+        if realm:
+            q = q.where(User.realm == realm)
+        rows = (await s.execute(q)).scalars().all()
         # Per-server grants too, in one query: an account that reaches a
         # server only by a grant read "nothing yet" in the register.
         grants: dict[int, dict[str, list[str]]] = {}
@@ -566,26 +659,32 @@ def _now() -> dt.datetime:
 
 
 async def start_session(user: dict[str, Any], *, agent: str = "",
-                        ip: str = "") -> tuple[str, float]:
+                        ip: str = "", door: str = "panel") -> tuple[str, float]:
+    """Open a session at one door (app/surfaces.py). It is a session there
+    and nowhere else."""
     token = secrets.token_urlsafe(TOKEN_BYTES)
     expires = time.time() + SESSION_TTL
     async with db.session() as s:
         s.add(SessionRow(token_sha256=_token_key(token), user_id=user["id"],
                          expires_at=db.from_epoch(expires),
                          user_agent=str(agent or "")[:200],
-                         ip=str(ip or "")[:64]))
+                         ip=str(ip or "")[:64], door=str(door)[:16]))
     return token, expires
 
 
-async def session_user(token: str | None) -> dict[str, Any] | None:
-    """The account behind a token, or None. Expired sessions are dropped."""
+async def session_user(token: str | None, door: str = "panel") -> dict[str, Any] | None:
+    """The account behind a token at this door, or None. Expired sessions
+    are dropped. A token from another door is not found, exactly as a
+    made-up one is not: the door is part of the lookup, not a check after
+    it that somebody could forget."""
     if not token:
         return None
     key = _token_key(token)
     async with db.session() as s:
         found = (await s.execute(
             select(SessionRow, User).join(User, User.id == SessionRow.user_id)
-            .where(SessionRow.token_sha256 == key))).first()
+            .where(SessionRow.token_sha256 == key,
+                   SessionRow.door == door))).first()
         if not found:
             return None
         rec, user = found
@@ -635,7 +734,7 @@ async def sessions_for(username: str) -> list[dict[str, Any]]:
         rows = (await s.execute(select(SessionRow)
                                 .where(SessionRow.user_id == row.id))).scalars().all()
         return [{"created": db.epoch(r.created_at), "expires": db.epoch(r.expires_at),
-                 "agent": r.user_agent, "ip": r.ip,
+                 "agent": r.user_agent, "ip": r.ip, "door": r.door,
                  "last_seen": db.epoch(r.last_seen)} for r in rows]
 
 
@@ -701,26 +800,37 @@ async def authenticate(username: str, password: str) -> dict[str, Any]:
 
 # --- first run ----------------------------------------------------------
 
+def first_run_by_code() -> bool:
+    """Whether the first account is made with the setup code (config.FIRST_RUN)
+    rather than shipped with a known password."""
+    return config.FIRST_RUN == "code"
+
+
 async def bootstrap() -> dict[str, Any]:
     """Make sure there is a way in, exactly once.
 
-    An install with no accounts has no credentials to hand anyone. So the
-    first start creates `admin` / `password` and marks it must-change --
-    the next screen after that first login is a password change that cannot
-    be skipped.
+    An install with no accounts has no credentials to hand anyone. On a home
+    network the first start creates `admin` / `password` and marks it
+    must-change -- the next screen after that first login is a password
+    change that cannot be skipped. It is a real risk for as long as it
+    lasts, which is why it is reported loudly by `/api/auth/session` and why
+    the default password is the one value `password_problem` refuses to
+    accept as a replacement.
 
-    It is a real risk for as long as it lasts, which is why it is reported
-    loudly by `/api/auth/session` and why the default password is the one
-    value `password_problem` refuses to accept as a replacement.
+    An install with a public address does not take that risk at all: no
+    account is made here, and the first one is made by whoever can read the
+    setup code from the server's log (`first_owner`).
     """
     if not await needs_bootstrap():
         async with db.session() as s:
             count = (await s.execute(select(func.count(User.id)))).scalar_one()
         return {"created": False, "users": int(count)}
+    if first_run_by_code():
+        return {"created": False, "users": 0, "setup": True}
     try:
         await create_user(username=DEFAULT_ADMIN, password=DEFAULT_PASSWORD,
                           role="admin", display="Administrator", must_change=True,
-                          enforce_policy=False)
+                          enforce_policy=False, owner=True)
     except AuthError as e:
         if e.status == 409:             # a concurrent first request got there
             return {"created": False, "users": 1}
@@ -729,6 +839,86 @@ async def bootstrap() -> dict[str, Any]:
                 detail="created the first admin account")
     return {"created": True, "username": DEFAULT_ADMIN,
             "password": DEFAULT_PASSWORD}
+
+
+async def setup_pending() -> bool:
+    """True while the install is waiting for its setup code to be used."""
+    return first_run_by_code() and await needs_bootstrap()
+
+
+async def first_owner(*, username: str, password: str,
+                      display: str = "") -> dict[str, Any]:
+    """The first account, for whoever proved they hold the setup code.
+
+    It is the owner, with the name and password they chose, so nothing with
+    a known password ever exists. Only while there are no accounts at all:
+    the table is locked while it is counted, so two first requests cannot
+    both find it empty and each make an owner.
+    """
+    name = normalise_username(username)
+    problem = password_problem(password)
+    if problem:
+        raise AuthError(problem)
+    async with db.session() as s:
+        if db.dialect() == "sqlite":
+            # No table locks; a write that changes nothing takes the
+            # database's write lock (see _lock_admins).
+            await s.execute(update(User).values(role=User.role))
+        else:
+            await s.execute(text("LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE"))
+        if (await s.execute(select(func.count(User.id)))).scalar_one():
+            raise AuthError("This install is already set up. Sign in instead.", 409)
+        row = User(
+            username=name, display=str(display or "").strip()[:60] or name,
+            realm="house", owner=True, role="admin",
+            password_hash=hash_password(password),
+            permissions=[], denied=[], scope=_clean_scope(None),
+            must_change=False,
+        )
+        s.add(row)
+        # The code has done its one job; what it was derived from goes.
+        await s.execute(delete(Meta).where(Meta.key == "setup"))
+        await s.flush()
+        made = _as_dict(row)
+    await audit(actor=name, action="auth.setup",
+                detail="set the install up and became its owner")
+    return made
+
+
+async def owner_ready() -> bool:
+    """Whether an owner has finished setting up: a password of their own and
+    two-factor sign-in on."""
+    async with db.session() as s:
+        n = (await s.execute(select(func.count(User.id)).where(
+            User.owner.is_(True), User.disabled.is_(False),
+            User.must_change.is_(False), User.totp_secret.is_not(None),
+            User.totp_enabled_at.is_not(None)))).scalar_one()
+    return bool(n)
+
+
+async def public_open() -> bool:
+    """Whether the public addresses (home, console) answer yet.
+
+    They stay shut until an owner is ready (`owner_ready`): the account that
+    holds the keys to a business should not be one password away from a
+    stranger on the day the doors open. Once open they stay open -- it is
+    recorded, not recomputed -- so an owner moving two-factor to a new phone
+    does not take the shop down for every customer.
+    """
+    from sqlalchemy.exc import IntegrityError
+    async with db.session() as s:
+        if await s.get(Meta, "public_open") is not None:
+            return True
+    if not await owner_ready():
+        return False
+    try:
+        async with db.session() as s:
+            s.add(Meta(key="public_open", value={"at": int(time.time())}))
+    except IntegrityError:
+        pass                        # another process recorded it first
+    await audit(actor="system", action="doors.open",
+                detail="an owner has two-factor on: the public addresses now answer")
+    return True
 
 
 async def needs_bootstrap() -> bool:

@@ -18,6 +18,7 @@ from fastapi.responses import (FileResponse, JSONResponse, RedirectResponse,
 from fastapi.staticfiles import StaticFiles
 
 from app import (
+    access,
     addresses,
     agent_api,
     ai,
@@ -47,6 +48,7 @@ from app import (
     properties,
     roulette,
     specs,
+    surfaces,
     uploads,
     watcher,
     whitelist,
@@ -67,24 +69,39 @@ async def _lifespan(_app: FastAPI):
     in-memory views of racks and mod decisions.
     """
     await db.init()
-    try:
-        await importer.run()
-    except Exception as e:      # noqa: BLE001 -- logged; the app still starts
-        logging.getLogger(__name__).error("the JSON import failed: %s", e)
-    await auth.bootstrap()
-    if config.ENGINE == "agent":
+    # The process that faces the internet (BLESSFORGE_SERVE=public) answers
+    # requests and nothing else. Importing an old install, registering this
+    # machine's agent, writing its config and running the scheduled sweeps
+    # belong to the one that serves the panel -- once, not once per process.
+    house = surfaces.PANEL in surfaces.served()
+    if house:
         try:
-            # The one-box install's own agent: registered on the first start.
-            await nodes.ensure_local()
-        except Exception as e:      # noqa: BLE001 -- logged; the panel still starts
-            logging.getLogger(__name__).error("could not register the bundled agent: %s", e)
+            await importer.run()
+        except Exception as e:      # noqa: BLE001 -- logged; the app still starts
+            logging.getLogger(__name__).error("the JSON import failed: %s", e)
+    if house:
+        await auth.bootstrap()
+    if house and await auth.setup_pending():
+        # No account exists and none is shipped. Whoever can read this log
+        # is who may make the first one.
+        logging.getLogger("blessforge.setup").warning(
+            "\n\n  BlessForge has no accounts yet.\n"
+            "  Open the panel address and enter this setup code to make the "
+            "owner's account:\n\n      %s\n", await access.setup_code())
+    if config.ENGINE == "agent":
+        if house:
+            try:
+                # The one-box install's own agent: registered on the first start.
+                await nodes.ensure_local()
+            except Exception as e:      # noqa: BLE001 -- logged; the panel still starts
+                logging.getLogger(__name__).error("could not register the bundled agent: %s", e)
         await engine.load_nodes()
     await fleetgroups.load()
     await whitelist.load()
-    # With Redis the worker owns the scheduled sweep; without it, this
+    # With Redis the worker owns the scheduled sweep; without it, the panel's
     # process does, as it always has.
     background = [asyncio.create_task(jobs_heartbeat())]
-    if not config.REDIS_URL:
+    if not config.REDIS_URL and house:
         background.append(asyncio.create_task(watcher.run_forever()))
         from app import history, schedules
         background.append(asyncio.create_task(schedules.run_forever()))
@@ -107,7 +124,12 @@ async def _lifespan(_app: FastAPI):
         await close_clients()
 
 
-app = FastAPI(title="BlessForge", version="2.2.0", lifespan=_lifespan)
+# The interactive API pages (/docs, /redoc) and the schema are a convenience
+# on a home box. An install with public addresses does not publish a map of
+# its own routes, at any door.
+_API_DOCS = {} if not surfaces.split() else {
+    "docs_url": None, "redoc_url": None, "openapi_url": None}
+app = FastAPI(title="BlessForge", version="2.2.0", lifespan=_lifespan, **_API_DOCS)
 app.include_router(agent_api.router)
 
 STATIC_DIR = Path(__file__).parent / "static"
@@ -1617,33 +1639,29 @@ async def console_socket(server_id: str, request: Request) -> dict:
             "may_type": auth.may(user, "console.command", server_id)}
 
 
-def _same_origin(socket: WebSocket) -> bool:
-    """A websocket carries the session cookie whoever opened it, so one
-    opened by another site's page is refused here (the http guard's
-    SameSite=Lax defence does not cover a websocket handshake everywhere)."""
-    origin = socket.headers.get("origin")
-    if not origin:
-        return True             # not a browser
-    from urllib.parse import urlsplit
-    netloc = urlsplit(origin).netloc.lower()
-    hosts = {socket.headers.get("host", "").lower(),
-             socket.headers.get("x-forwarded-host", "").split(",")[0].strip().lower()}
-    return netloc in hosts - {""}
-
-
 async def _socket_user(socket: WebSocket, server_id: str) -> dict | None:
     """The http guard's checks, for a websocket (which never passes through
-    it): signed in, password not pending, console.read, the server in scope.
-    Closes the socket and returns None when any of them fails."""
+    it): the right door, our own page, signed in, password not pending,
+    console.read, the server in scope. Closes the socket and returns None
+    when any of them fails.
+
+    A websocket carries the session cookie whoever opened it, and a browser
+    does not apply the same-origin rule to one, so a socket opened by another
+    address's page is refused here by its Origin (surfaces.cross_site)."""
     path = socket.url.path
-    if not _same_origin(socket):
+    door = _door(socket)
+    if door is None or policy.required("GET", path, door)[0] == policy.DENY:
+        await socket.close(code=4404, reason="not found")
+        return None
+    if surfaces.cross_site(socket):
         await socket.close(code=4403, reason="cross-site")
         return None
-    user = await auth.session_user(socket.cookies.get(COOKIE))
-    if not user:
+    token = _session_token(socket, door)
+    user = await auth.session_user(token, door) if token else None
+    if not user or not surfaces.account_allowed(user, door):
         await socket.close(code=4401, reason="sign in to continue")
         return None
-    permission, scoped = policy.required("GET", path)
+    permission, scoped = policy.required("GET", path, door)
     if user.get("must_change") or permission == policy.DENY or (
             permission not in (policy.ANY,)
             and not auth.may(user, permission, server_id if scoped else None)):
@@ -4024,39 +4042,103 @@ class _StaticCache(StaticFiles):
 # must not depend on a handler having been reached.
 # ======================================================================
 
-COOKIE = "bf_session"
+def _door(conn) -> str | None:
+    """The door this request or websocket came in by (app/surfaces.py); None
+    for an address that is not ours to answer."""
+    return surfaces.of(conn)
+
+
+def _cookie(conn, door: str | None = None) -> str:
+    """The name of the session cookie at this door, on this connection."""
+    return surfaces.cookie_name(door or _door(conn) or surfaces.PANEL,
+                                surfaces.is_https(conn))
+
+
+def _session_token(conn, door: str | None = None) -> str | None:
+    return conn.cookies.get(_cookie(conn, door))
 
 
 def _client_ip(request: Request) -> str:
-    fwd = request.headers.get("x-forwarded-for", "")
-    if fwd:
-        return fwd.split(",")[0].strip()[:60]
-    return getattr(getattr(request, "client", None), "host", "") or ""
+    """The browser's address: X-Forwarded-For only from a proxy we trust,
+    and read from the right (surfaces.client_ip)."""
+    return surfaces.client_ip(request)
 
 
 def _is_https(request: Request) -> bool:
-    if request.headers.get("x-forwarded-proto", "").lower() == "https":
-        return True
-    return request.url.scheme == "https"
+    return surfaces.is_https(request)
 
 
 def _set_session_cookie(response: Response, token: str, request: Request,
-                        max_age: int) -> None:
-    """HttpOnly, SameSite=Lax, Secure when the connection is.
+                        max_age: int, door: str | None = None) -> None:
+    """HttpOnly, host-only, SameSite, Secure when the connection is.
 
     HttpOnly so a script cannot read it, which is what turns an XSS into a
-    stolen session. SameSite=Lax so another site cannot make the browser
-    send it on a POST -- that is the CSRF defence, and it is why there is
-    no separate CSRF token to manage.
+    stolen session. No Domain, ever: the cookie belongs to the one address
+    that set it, so a session at the console is not a session at the config
+    panel (and over HTTPS the `__Host-` name makes the browser enforce that
+    a sibling address cannot plant one either).
+
+    SameSite stops another *site* sending it on a POST. It does not stop a
+    sibling address of our own, which is the same site -- that is what the
+    Origin check and the X-BF-CSRF token in the guard are for.
 
     Secure is set only on HTTPS on purpose: a LAN box on plain HTTP is the
     normal deployment, and a Secure cookie there is simply never sent,
     which would lock everybody out rather than protect them.
     """
+    door = door or _door(request) or surfaces.PANEL
     response.set_cookie(
-        COOKIE, token, max_age=max_age, httponly=True, samesite="lax",
+        _cookie(request, door), token, max_age=max_age, httponly=True,
+        samesite=surfaces.cookie_samesite(door) if surfaces.split() else "lax",
         secure=_is_https(request), path="/",
     )
+
+
+def _drop_session_cookie(response: Response, request: Request,
+                         door: str | None = None) -> None:
+    door = door or _door(request) or surfaces.PANEL
+    response.delete_cookie(
+        _cookie(request, door), path="/", httponly=True,
+        samesite=surfaces.cookie_samesite(door) if surfaces.split() else "lax",
+        secure=_is_https(request))
+
+
+# An answer from the API is data. If a browser is ever talked into showing
+# one as a page -- a server's file that happens to be HTML, opened in a tab --
+# it is shown inert: no scripts, no origin, nothing fetched.
+_API_CSP = "default-src 'none'; frame-ancestors 'none'; sandbox"
+# FastAPI's interactive API pages load their script from a CDN, so they
+# cannot live under the pages' policy. They exist only on a one-panel
+# install (see `app = FastAPI(...)`), and there they go without one.
+_DOCS_PATHS = ("/docs", "/redoc", "/docs/oauth2-redirect")
+
+
+def _with_headers(request: Request, response: Response, door: str | None) -> Response:
+    """Every answer leaves with the browser's instructions on it: no inline
+    script, no framing, no sniffing (surfaces.security_headers)."""
+    path = request.url.path
+    for name, value in surfaces.security_headers(door, _is_https(request)).items():
+        if name == "Content-Security-Policy":
+            if path in _DOCS_PATHS and not surfaces.split():
+                continue
+            if path.startswith("/api"):
+                value = _API_CSP
+        response.headers.setdefault(name, value)
+    return response
+
+
+def _refuse(request: Request, door: str | None, status: int, detail: str,
+            error: str = "", **extra) -> Response:
+    body = {"detail": detail, **extra}
+    if error:
+        body["error"] = error
+    return _with_headers(request, JSONResponse(body, status_code=status), door)
+
+
+_NOT_FOUND = "Not found."
+_UNSAFE = ("POST", "PUT", "PATCH", "DELETE")
+# What a session whose password must change may still call.
+_HALF_OPEN = ("/api/auth/password", "/api/auth/session", "/api/auth/logout")
 
 
 def _rack_of(server_id: str) -> str | None:
@@ -4067,33 +4149,146 @@ def _rack_of(server_id: str) -> str | None:
         return None
 
 
+# The public addresses (home, console) answer only once an owner has
+# finished setting up (auth.public_open). The database is asked every few
+# seconds until the answer is yes, and never again: it does not change back,
+# and the process that serves strangers is not the one where it changes.
+_open_state = {"open": False, "at": 0.0}
+
+
+async def _public_open() -> bool:
+    if _open_state["open"]:
+        return True
+    now = time.monotonic()
+    if now - _open_state["at"] > 3:
+        _open_state["at"] = now
+        try:
+            _open_state["open"] = await auth.public_open()
+        except Exception:       # noqa: BLE001 -- closed is the safe answer
+            _open_state["open"] = False
+    return _open_state["open"]
+
+
+_CLOSED_PAGE = (
+    "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\">"
+    "<meta name=\"robots\" content=\"noindex\"><title>Not open yet</title></head>"
+    "<body><h1>Not open yet</h1><p>This site is being set up. "
+    "Please come back soon.</p></body></html>")
+
+
+def _closed(request: Request, door: str, path: str) -> Response:
+    headers = {"Retry-After": "300", "Cache-Control": "no-store"}
+    if path.startswith("/api"):
+        response = JSONResponse({"detail": "This site is not open yet.",
+                                 "error": "not_open"}, status_code=503, headers=headers)
+    else:
+        response = Response(_CLOSED_PAGE, status_code=503, media_type="text/html",
+                            headers=headers)
+    return _with_headers(request, response, door)
+
+
 @app.middleware("http")
 async def guard(request: Request, call_next):
     path = request.url.path
+    method = request.method.upper()
+    door = _door(request)
+
+    # Liveness is asked by Docker on the container's own address, which is
+    # no door's, so it answers whatever the Host header says.
+    if path in ("/healthz", "/api/healthz"):
+        return _with_headers(request, await call_next(request), door)
+
+    # A node's agent calls the panel on an internal address too. Its routes
+    # check the node token themselves (app/agent_api.py) and never take a
+    # cookie. They are refused at a door that is not the panel's: the public
+    # site has no business relaying to them.
+    if path.startswith("/api") and policy.required(method, path)[0] == policy.NODE:
+        if surfaces.PANEL not in surfaces.served() or door not in (None, surfaces.PANEL):
+            return _refuse(request, door, 404, _NOT_FOUND)
+        return await call_next(request)
+
+    if door is None:
+        # Not one of our addresses: an IP typed by hand, a scanner, a name
+        # that points here by mistake. Nothing is served to it, not even
+        # the shell, so there is nothing to learn from asking.
+        return _refuse(request, None, 404, _NOT_FOUND)
+
+    if door in surfaces.PUBLIC_SIDE and not await _public_open():
+        # Strangers are not let in before the owner has locked up behind
+        # themselves: their own password, and two-factor sign-in.
+        return _closed(request, door, path)
+
     # The shell, its assets and the login screen have to load before
     # anybody can log in. Nothing under /api is exempt except by rule.
     if not path.startswith("/api"):
-        return await call_next(request)
+        return _with_headers(request, await call_next(request), door)
 
-    method = request.method.upper()
     if method == "OPTIONS":
+        return _with_headers(request, await call_next(request), door)
+
+    response = await _guarded(request, call_next, door, method, path)
+    return _with_headers(request, response, door)
+
+
+async def _guarded(request: Request, call_next, door: str, method: str,
+                   path: str) -> Response:
+    """The API half of the guard: which rule, whose session, may they."""
+    permission, scoped = policy.required(method, path, door)
+    unsafe = method in _UNSAFE
+
+    if permission == policy.PUBLIC:
+        # Nothing to authorise, but a sign-in posted from another address
+        # is "login CSRF": it signs the victim's browser in as the attacker.
+        if unsafe and (why := surfaces.cross_site(request)):
+            return JSONResponse(
+                {"detail": f"That request was refused because {why}.",
+                 "error": "cross_site"}, status_code=403)
         return await call_next(request)
 
-    permission, scoped = policy.required(method, path)
-    if permission in (policy.PUBLIC, policy.NODE):
-        return await call_next(request)
+    if permission == policy.DENY and policy.rule_for(method, path) is not None:
+        # A real route, at another door. Here it does not exist, signed in
+        # or not -- the console has no /api/admin to probe.
+        return JSONResponse({"detail": _NOT_FOUND}, status_code=404)
 
-    user = await auth.session_user(request.cookies.get(COOKIE))
-    if not user:
+    token = _session_token(request, door)
+    user = await auth.session_user(token, door) if token else None
+    if user and not surfaces.account_allowed(user, door):
+        # The role that opened this door has been taken away since.
+        await auth.revoke(token)
+        user = None
+    via_cookie = bool(user)
+    if not user and door == surfaces.PANEL:
         # A script or bot: an API token (app/access.py), acting as its owner
-        # with only what the token was given.
+        # with only what the token was given. Tokens are a panel thing; no
+        # other door takes one.
         bearer = request.headers.get("authorization", "")
         if bearer[:7].lower() == "bearer ":
-            from app import access
             user = await access.token_user(bearer[7:].strip(), _client_ip(request))
+            if user and not surfaces.account_allowed(user, door):
+                user = None
     if not user:
         return JSONResponse({"detail": "Sign in to continue.",
                              "error": "unauthenticated"}, status_code=401)
+
+    if via_cookie and unsafe:
+        # The cookie rides along whoever started the request, so prove the
+        # page that started it is ours: it came from this address, and it
+        # knows the session's token (which only a page on this address can
+        # read from /api/auth/session). A client that is not a browser has
+        # no page to forge from and is not asked.
+        if (why := surfaces.cross_site(request)):
+            await auth.audit(actor=user["username"], action="denied.cross_site",
+                             detail=f"{method} {path}: {why}",
+                             ip=_client_ip(request), ok=False)
+            return JSONResponse(
+                {"detail": f"That request was refused because {why}.",
+                 "error": "cross_site"}, status_code=403)
+        if surfaces.from_browser(request) and not access.csrf_ok(
+                token, request.headers.get(surfaces.CSRF_HEADER, "")):
+            return JSONResponse(
+                {"detail": "This page is out of date. Reload it and try again.",
+                 "error": "csrf"}, status_code=403)
+
     if user.get("via_token") and (permission == policy.ADMIN
                                   or path.startswith("/api/auth/")):
         # A token cannot run accounts, mint tokens or turn 2FA off: those
@@ -4103,8 +4298,7 @@ async def guard(request: Request, call_next):
 
     # A password that must change is a half-open door: allow exactly the
     # calls needed to close it, and nothing else.
-    if user.get("must_change") and path not in (
-            "/api/auth/password", "/api/auth/session", "/api/auth/logout"):
+    if user.get("must_change") and path not in _HALF_OPEN:
         return JSONResponse(
             {"detail": "Set a new password before continuing.",
              "error": "password_change_required"}, status_code=403)
@@ -4190,12 +4384,53 @@ def _action_for(method: str, path: str) -> str:
 
 # --- signing in ---------------------------------------------------------
 
+@app.post("/api/auth/setup")
+async def auth_setup(request: Request, body: dict = Body(...)) -> Response:
+    """Make the first account with the setup code from the server log.
+
+    Open to anyone who can reach the panel address, because there is nobody
+    to be signed in as yet; what it asks for instead is the code, which only
+    somebody with the machine's logs can read. It works once: as soon as an
+    account exists it is "not found", like any route that is not there.
+    """
+    if not await auth.setup_pending():
+        raise HTTPException(status_code=404, detail=_NOT_FOUND)
+    await asyncio.sleep(0.4)        # a guess costs time whatever the answer
+    if not await access.setup_code_ok(str(body.get("code") or "")):
+        await auth.audit(actor="?", action="auth.setup", detail="wrong setup code",
+                         ip=_client_ip(request), ok=False)
+        raise HTTPException(status_code=403,
+                            detail="That is not the setup code. It is in the "
+                                   "server's log, printed when BlessForge started.")
+    try:
+        user = await auth.first_owner(username=str(body.get("username") or ""),
+                                      password=str(body.get("password") or ""),
+                                      display=str(body.get("display") or ""))
+    except auth.AuthError as e:
+        raise HTTPException(status_code=e.status, detail=str(e))
+    return await _signed_in(request, user, "signed in (first-run setup)")
+
+
+_NO_MATCH = "That username and password do not match."
+
+
 @app.post("/api/auth/login")
 async def auth_login(request: Request, body: dict = Body(...)) -> Response:
-    await auth.bootstrap()
+    door = _door(request)
+    if door == surfaces.PANEL:
+        await auth.bootstrap()      # the first account is the panel's to make
     username = str(body.get("username") or "")
     try:
         user = await auth.authenticate(username, str(body.get("password") or ""))
+        if not surfaces.account_allowed(user, door):
+            # The right password at the wrong door: a customer at the panel,
+            # a friend at the config address. Said exactly as a wrong
+            # password is, so no door tells a stranger which accounts exist
+            # behind another.
+            await auth.audit(actor=username or "?", action="auth.login",
+                             detail=f"right password, but not an account for the "
+                                    f"{door} address", ip=_client_ip(request), ok=False)
+            raise HTTPException(status_code=401, detail=_NO_MATCH)
     except auth.AuthError as e:
         await auth.audit(actor=username or "?", action="auth.login",
                    detail=str(e), ip=_client_ip(request), ok=False)
@@ -4203,7 +4438,6 @@ async def auth_login(request: Request, body: dict = Body(...)) -> Response:
 
     if user.get("two_factor"):
         # Right password; the session waits for the code (app/access.py).
-        from app import access
         challenge, until = access.make_challenge(user)
         await auth.audit(actor=user["username"], action="auth.login",
                          detail="password accepted, waiting for the code",
@@ -4218,7 +4452,6 @@ async def auth_login(request: Request, body: dict = Body(...)) -> Response:
 async def auth_login_code(request: Request, body: dict = Body(...)) -> Response:
     """The second step: the challenge from the password step and a code from
     the authenticator app, or one of the recovery codes."""
-    from app import access
     try:
         user, how, left = await access.finish_login(str(body.get("challenge") or ""),
                                                     str(body.get("code") or ""))
@@ -4235,49 +4468,77 @@ async def auth_login_code(request: Request, body: dict = Body(...)) -> Response:
 
 async def _signed_in(request: Request, user: dict, detail: str,
                      extra: dict | None = None) -> Response:
+    door = _door(request)
+    if not surfaces.account_allowed(user, door):
+        # A challenge earned at one door, spent at another.
+        await auth.audit(actor=user["username"], action="auth.login",
+                         detail=f"not an account for the {door} address",
+                         ip=_client_ip(request), ok=False)
+        raise HTTPException(status_code=401, detail=_NO_MATCH)
     token, expires = await auth.start_session(
         user, agent=request.headers.get("user-agent", ""),
-        ip=_client_ip(request))
+        ip=_client_ip(request), door=door)
     await auth.audit(actor=user["username"], action="auth.login",
-               detail=detail, ip=_client_ip(request))
-    payload = {"user": auth.public_user(user), "expires": expires, **(extra or {})}
+               detail=detail if not surfaces.split() else f"{detail} ({door})",
+               ip=_client_ip(request))
+    payload = {"user": auth.public_user(user), "expires": expires,
+               "csrf": access.csrf_token(token), "door": door, **(extra or {})}
     response = JSONResponse(payload)
-    _set_session_cookie(response, token, request, auth.SESSION_TTL)
+    _set_session_cookie(response, token, request, auth.SESSION_TTL, door)
     return response
 
 
 @app.post("/api/auth/logout")
 async def auth_logout(request: Request) -> Response:
-    token = request.cookies.get(COOKIE)
-    user = await auth.session_user(token)
+    door = _door(request)
+    token = _session_token(request, door)
+    user = await auth.session_user(token, door) if token else None
     if token:
         await auth.revoke(token)
     if user:
         await auth.audit(actor=user["username"], action="auth.logout",
                    detail="signed out", ip=_client_ip(request))
     response = JSONResponse({"ok": True})
-    response.delete_cookie(COOKIE, path="/")
+    _drop_session_cookie(response, request, door)
     return response
 
 
 @app.get("/api/auth/session")
-async def auth_session(request: Request) -> dict:
-    """Who am I. Public, because the login screen asks it before signing in."""
-    await auth.bootstrap()
-    user = await auth.session_user(request.cookies.get(COOKIE))
-    return {
+async def auth_session(request: Request) -> Response:
+    """Who am I. Public, because the login screen asks it before signing in.
+
+    Also where a page learns its request token (`csrf`): readable only by a
+    script on this address, and asked for with every change it makes.
+    """
+    door = _door(request)
+    if door == surfaces.PANEL:
+        await auth.bootstrap()
+    token = _session_token(request, door)
+    user = await auth.session_user(token, door) if token else None
+    if user and not surfaces.account_allowed(user, door):
+        user = None
+    body = {
         "authenticated": bool(user),
         "user": auth.public_user(user) if user else None,
-        "default_password_in_use": await auth.using_default_password(),
+        "csrf": access.csrf_token(token) if user else None,
+        "door": door,
+        "default_password_in_use": (await auth.using_default_password()
+                                    if door == surfaces.PANEL else False),
+        # No account exists yet: the panel shows the setup screen instead of
+        # a sign-in nobody could pass.
+        "setup_required": door == surfaces.PANEL and await auth.setup_pending(),
         "roles": auth.ROLES,
         "session_days": auth.SESSION_DAYS,
     }
+    # Never from a cache: the answer is a person's, and holds their token.
+    return JSONResponse(body, headers={"Cache-Control": "no-store"})
 
 
 @app.post("/api/auth/password")
-async def auth_password(request: Request, body: dict = Body(...)) -> dict:
+async def auth_password(request: Request, body: dict = Body(...)) -> Response:
     """Change your own password. Requires the current one."""
-    user = await auth.session_user(request.cookies.get(COOKIE))
+    door = _door(request)
+    user = getattr(request.state, "user", None)
     if not user:
         raise HTTPException(status_code=401, detail="Sign in to continue.")
     current = str(body.get("current") or "")
@@ -4291,17 +4552,16 @@ async def auth_password(request: Request, body: dict = Body(...)) -> dict:
         await auth.set_password(user["username"], str(body.get("password") or ""))
     except auth.AuthError as e:
         raise HTTPException(status_code=e.status, detail=str(e))
-    # Every OTHER session for this account dies: changing a password is
-    # what you do when you think somebody else has it.
-    kept = request.cookies.get(COOKIE)
+    # Every OTHER session for this account dies, at every door: changing a
+    # password is what you do when you think somebody else has it.
     await auth.revoke_all(user["username"])
     await auth.audit(actor=user["username"], action="auth.password",
                detail="changed their own password", ip=_client_ip(request))
     token, _ = await auth.start_session(user, agent=request.headers.get("user-agent", ""),
-                                 ip=_client_ip(request))
-    response = JSONResponse({"ok": True, "user": auth.public_user(user)})
-    _set_session_cookie(response, token, request, auth.SESSION_TTL)
-    del kept
+                                 ip=_client_ip(request), door=door)
+    response = JSONResponse({"ok": True, "user": auth.public_user(user),
+                             "csrf": access.csrf_token(token)})
+    _set_session_cookie(response, token, request, auth.SESSION_TTL, door)
     return response
 
 
@@ -4459,9 +4719,34 @@ async def admin_node_system(node_id: str) -> dict:
         raise _err(e)
 
 
+async def _house_account(request: Request, username: str, *,
+                         change: bool = True) -> dict:
+    """The account an admin route is about, or the refusal.
+
+    Two walls. A customer's account is not the panel's to see or touch, so
+    it is "no such user" here. And an owner's account can only be changed by
+    an owner: otherwise any admin could reset the owner's password, sign in
+    as them and walk into the config address, which is the one thing the
+    owner flag exists to prevent.
+    """
+    target = await auth.find_user(username)
+    if not target or (target.get("realm") or surfaces.HOUSE) != surfaces.HOUSE:
+        raise HTTPException(status_code=404, detail="No such user.")
+    if change and target.get("owner") and not request.state.user.get("owner"):
+        await auth.audit(actor=request.state.user["username"], action="denied.owner",
+                         detail=f"tried to change the owner account {target['username']}",
+                         ip=_client_ip(request), ok=False)
+        raise HTTPException(status_code=403,
+                            detail="Only an owner can change an owner's account.")
+    return target
+
+
 @app.get("/api/admin/users")
 async def admin_users() -> dict:
-    users = await auth.list_users()
+    # The house's own accounts. Customers are a different kind of account
+    # with a different register (the support and config doors); the panel
+    # neither lists nor changes them.
+    users = await auth.list_users(realm=surfaces.HOUSE)
     counts = await auth.session_counts()      # one query, not one per user
     # What each account owns, against what it may: the register shows it, and
     # an admin deciding on a quota needs the first number to choose the second.
@@ -4500,6 +4785,7 @@ async def admin_create_user(request: Request, body: dict = Body(...)) -> dict:
 @app.post("/api/admin/users/{username}")
 async def admin_update_user(username: str, request: Request,
                             body: dict = Body(...)) -> dict:
+    await _house_account(request, username)
     try:
         user = await auth.update_user(
             username,
@@ -4525,6 +4811,7 @@ async def admin_set_password(username: str, request: Request,
     in for a user who has forgotten theirs -- which is why it forces a
     change on next login and kills every session they had.
     """
+    await _house_account(request, username)
     try:
         await auth.set_password(username, str(body.get("password") or ""),
                           must_change=bool(body.get("must_change", True)))
@@ -4544,6 +4831,7 @@ async def admin_delete_user(username: str, request: Request) -> dict:
     if username == request.state.user["username"]:
         raise HTTPException(status_code=409,
                             detail="You cannot delete your own account.")
+    await _house_account(request, username)
     try:
         await auth.delete_user(username)
     except auth.AuthError as e:
@@ -4553,11 +4841,62 @@ async def admin_delete_user(username: str, request: Request) -> dict:
     return {"ok": True}
 
 
+_REAUTH_TRIES = 5
+_reauth_misses: dict[str, int] = {}     # session (by hash) -> wrong passwords in a row
+
+
+@app.post("/api/admin/users/{username}/owner")
+async def admin_set_owner(username: str, request: Request,
+                          body: dict = Body(...)) -> dict:
+    """Make an admin an owner, or stop one being an owner.
+
+    The owner is who the config address opens for: the money, the keys, the
+    memory split. Only an owner hands that out, only to a working admin, and
+    only after typing their own password again -- a session left open on a
+    shared computer should not be enough to give the business away.
+    """
+    actor = request.state.user
+    if not actor.get("owner"):
+        await auth.audit(actor=actor["username"], action="denied.owner",
+                         detail=f"tried to change who owns the install ({username})",
+                         ip=_client_ip(request), ok=False)
+        raise HTTPException(status_code=403, detail="Only an owner can do that.")
+    token = _session_token(request) or ""
+    key = auth._token_key(token)        # never the token itself, even in memory
+    if not auth.verify_password(actor.get("password"), str(body.get("password") or "")):
+        await auth.audit(actor=actor["username"], action="admin.users.owner",
+                         detail="wrong password", ip=_client_ip(request), ok=False)
+        # Somebody guessing here already holds the owner's session. A few
+        # wrong passwords and that session is gone, which is the one thing
+        # that costs a thief and not the owner (who can sign in again).
+        _reauth_misses[key] = _reauth_misses.get(key, 0) + 1
+        if _reauth_misses[key] >= _REAUTH_TRIES:
+            _reauth_misses.pop(key, None)
+            await auth.revoke(token)
+            raise HTTPException(status_code=401,
+                                detail="Too many wrong passwords. Sign in again.")
+        raise HTTPException(status_code=403,
+                            detail="That is not your current password.")
+    _reauth_misses.pop(key, None)
+    await _house_account(request, username)
+    make = bool(body.get("owner", True))
+    try:
+        user = await auth.set_owner(username, make)
+    except auth.AuthError as e:
+        raise HTTPException(status_code=e.status, detail=str(e))
+    await auth.audit(actor=actor["username"], action="admin.users.owner",
+                     detail=(f"made {username} an owner" if make
+                             else f"{username} is no longer an owner"),
+                     ip=_client_ip(request))
+    return {"user": auth.public_user(user)}
+
+
 @app.delete("/api/admin/users/{username}/2fa")
 async def admin_reset_2fa(username: str, request: Request) -> dict:
     """Turn somebody's two-factor sign-in off (a lost phone and no recovery
     codes). Their sessions end; they sign in with the password and can set
     it up again."""
+    await _house_account(request, username)
     from app import access
     try:
         was = await access.admin_reset(username)
@@ -4572,8 +4911,8 @@ async def admin_reset_2fa(username: str, request: Request) -> dict:
 
 
 @app.get("/api/admin/users/{username}/servers")
-async def admin_user_grants(username: str) -> dict:
-    from app import access
+async def admin_user_grants(username: str, request: Request) -> dict:
+    await _house_account(request, username, change=False)
     try:
         return {"items": await access.grants_of(username), "grantable": access.GRANTABLE}
     except auth.AuthError as e:
@@ -4585,6 +4924,7 @@ async def admin_set_grant(username: str, server_id: str, request: Request,
                           body: dict = Body(...)) -> dict:
     """What `username` may do on this one server, on top of their role. An
     empty list takes it away."""
+    await _house_account(request, username)
     from app import access
     try:
         grant = await access.set_grant(username, server_id, body.get("permissions"))
@@ -4600,6 +4940,7 @@ async def admin_set_grant(username: str, server_id: str, request: Request,
 
 @app.delete("/api/admin/users/{username}/servers/{server_id}")
 async def admin_remove_grant(username: str, server_id: str, request: Request) -> dict:
+    await _house_account(request, username)
     from app import access
     try:
         await access.set_grant(username, server_id, [])
@@ -4637,12 +4978,14 @@ async def admin_revoke_token(token_id: int, request: Request) -> dict:
 
 
 @app.get("/api/admin/users/{username}/sessions")
-async def admin_user_sessions(username: str) -> dict:
+async def admin_user_sessions(username: str, request: Request) -> dict:
+    await _house_account(request, username, change=False)
     return {"items": await auth.sessions_for(username)}
 
 
 @app.delete("/api/admin/users/{username}/sessions")
 async def admin_end_sessions(username: str, request: Request) -> dict:
+    await _house_account(request, username)
     dropped = await auth.revoke_all(username)
     await auth.audit(actor=request.state.user["username"],
                action="admin.users.sessions",
@@ -4709,29 +5052,35 @@ if STATIC_DIR.exists():
                   name="assets")
 
 
-@app.get("/")
-async def index() -> Response:
-    """Serve the shell."""
+def _page(name: str, missing: int = 500) -> Response:
     try:
-        html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+        html = (STATIC_DIR / name).read_text(encoding="utf-8")
     except OSError:
-        raise HTTPException(500, "frontend is missing from this image")
-    return Response(
-        content=html,
-        media_type="text/html",
-        headers={"Cache-Control": "no-cache, must-revalidate"},
-    )
+        raise HTTPException(missing, "frontend is missing from this image"
+                            if missing == 500 else "Not found.")
+    return Response(content=html, media_type="text/html",
+                    headers={"Cache-Control": "no-cache, must-revalidate"})
+
+
+@app.get("/")
+async def index(request: Request) -> Response:
+    """Serve the shell of whichever door this is.
+
+    The panel's is the interface every install has had. The other doors get
+    one small page each until their own interface is built: enough to sign
+    in and see that the session belongs to that address alone.
+    """
+    if _door(request) == surfaces.PANEL:
+        return _page("index.html")
+    return _page("door.html")
 
 
 @app.get("/status")
-async def status_page() -> Response:
+async def status_page(request: Request) -> Response:
     """The public status page (its data is /api/status)."""
-    try:
-        html = (STATIC_DIR / "status.html").read_text(encoding="utf-8")
-    except OSError:
+    if _door(request) not in policy.doors_of("GET", "/api/status"):
         raise HTTPException(404, "Not found.")
-    return Response(content=html, media_type="text/html",
-                    headers={"Cache-Control": "no-cache, must-revalidate"})
+    return _page("status.html", missing=404)
 
 
 @app.get("/favicon.ico")
@@ -4740,3 +5089,36 @@ async def favicon():
     if not path.is_file():
         raise HTTPException(404, "no icon")
     return FileResponse(path, media_type="image/png")
+
+
+
+# --- one image, two processes ---------------------------------------------------
+#
+# The public process (BLESSFORGE_SERVE=public) answers the home page and the
+# customer console; the private one answers the panel and the business
+# doors. They are the same code, and the guard already refuses a route at a
+# door it does not belong to. This goes one step further for the process
+# that faces the internet: the routes of doors it does not serve are taken
+# out of its table altogether, so a mistake in the guard, a spoofed Host
+# header or a proxy that forwards the wrong name still finds nothing there
+# to call.
+
+def _prune_routes() -> int:
+    served = surfaces.served()
+    if not surfaces.split() or served >= frozenset(surfaces.ALL):
+        return 0
+    kept, dropped = [], 0
+    for route in app.router.routes:
+        path = getattr(route, "path", "")
+        if path.startswith("/api") and path != "/api/healthz":
+            concrete = re.sub(r"\{[^}]*\}", "x", path)
+            methods = (getattr(route, "methods", None) or {"GET"}) - {"HEAD", "OPTIONS"}
+            if not any(policy.doors_of(m, concrete) & served for m in methods):
+                dropped += 1
+                continue
+        kept.append(route)
+    app.router.routes[:] = kept
+    return dropped
+
+
+_PRUNED = _prune_routes()

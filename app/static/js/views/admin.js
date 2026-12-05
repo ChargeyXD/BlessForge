@@ -174,6 +174,10 @@ async function serversOf(u) {
 function userCard(u, repaint) {
   const me = u.username === session.user?.username;
   const locked = (u.locked_until || 0) * 1000 > Date.now();
+  // The server refuses a change to an owner's account from anybody who is
+  // not one; this only keeps the buttons from promising otherwise.
+  const iOwn = !!session.user?.is_owner;
+  const ownerOnly = u.is_owner && !iOwn;
   const scope = u.scope || {};
   // Servers reached by name, by a per-server grant, or both: counted once.
   const named = new Set([...(scope.servers || []), ...Object.keys(u.server_permissions || {})]);
@@ -205,6 +209,8 @@ function userCard(u, repaint) {
       h('div.ou-top',
         h('span.ou-name.trunc', { title: u.username }, u.display || u.username),
         u.is_admin ? pill('admin', 'gold') : pill(u.role, 'ghost'),
+        u.is_owner ? pill('owner', 'gold',
+          'Owns this install: the only kind of account the config address opens for.') : null,
         me ? pill('you', 'plum') : null,
         u.disabled ? pill('suspended', 'dead') : null,
         locked ? pill('locked out', 'bad') : null),
@@ -221,7 +227,10 @@ function userCard(u, repaint) {
           ? `last seen ${ago(u.last_login)}`
           : 'never signed in',
         u.must_change_password ? ' · must set a new password' : ''),
-      h('div.ou-acts',
+      ownerOnly
+        ? h('div.ou-line.mono.muted', 'Only an owner can change this account.')
+        : null,
+      ownerOnly ? null : h('div.ou-acts',
         h('button.btn.xs.ghost', { onclick: () => editUser(u, repaint) },
           icon('edit', 11), h('span', 'Edit')),
         h('button.btn.xs.ghost', { onclick: () => resetPassword(u, repaint) },
@@ -249,6 +258,10 @@ function userCard(u, repaint) {
               } catch (e) { toastError(e); }
             },
           }, icon('x', 11), h('span', 'Sign out everywhere'))
+          : null,
+        iOwn && u.is_admin && !u.disabled
+          ? h('button.btn.xs.ghost', { onclick: () => changeOwner(u, repaint) },
+            icon('key', 11), h('span', u.is_owner ? 'Stop being an owner' : 'Make an owner'))
           : null,
         me ? null : h('button.btn.xs.ghost', {
           onclick: async () => {
@@ -543,6 +556,42 @@ function resetPassword(u, repaint) {
           } catch (e) { toastError(e); }
         },
       }, hl(), h('span', 'Set it'))),
+  });
+}
+
+/* Who owns the install. An owner is an admin the config address opens for
+   (money, keys, the memory split), so handing it out asks for the password
+   of whoever is doing it: an unlocked screen should not be enough. */
+function changeOwner(u, repaint) {
+  const make = !u.is_owner;
+  let password = '';
+  const { close: shut } = modal({
+    title: make ? `Make ${u.username} an owner?` : `Stop ${u.username} being an owner?`,
+    body: h('div.adm-form',
+      h('p.muted', { style: { fontSize: '13px', marginBottom: '12px' } },
+        make
+          ? 'An owner can open the config address: plans, prices, payment keys, '
+            + 'the memory split and staff. Give it only to somebody you would '
+            + 'give the business to.'
+          : 'They stay an admin of the panel. Their config sessions end now. '
+            + 'There must always be one owner left.'),
+      field('Your password', h('input.inp', {
+        type: 'password', autocomplete: 'current-password', autofocus: true,
+        oninput: (e) => { password = e.target.value; },
+      }), 'Yours, not theirs: to confirm it is you asking.')),
+    footer: h('div.btnrow',
+      h('button.btn.ghost', { onclick: () => shut() }, h('span', 'Cancel')),
+      h(`button.btn.${make ? 'primary' : 'danger'}`, {
+        onclick: async () => {
+          try {
+            await api.post(`/api/admin/users/${encodeURIComponent(u.username)}/owner`,
+              { owner: make, password });
+            toast(make ? `${u.username} is now an owner` : `${u.username} is no longer an owner`, 'ok');
+            shut();
+            repaint();
+          } catch (e) { toastError(e); }
+        },
+      }, hl(), h('span', make ? 'Make an owner' : 'Stop being an owner'))),
   });
 }
 

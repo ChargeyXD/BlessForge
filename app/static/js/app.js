@@ -1037,6 +1037,7 @@ async function gate() {
     const show = (mustChangeFor) => {
       mount(host, loginScreen({
         mustChangeFor,
+        setup: !mustChangeFor && session.setupRequired,
         onSignedIn: async () => {
           await refreshSession();
           if (session.user?.must_change_password) {

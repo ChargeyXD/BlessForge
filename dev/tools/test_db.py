@@ -277,6 +277,82 @@ async def main():
           wp("postgresql+asyncpg://u:keep@h/d", "") == "postgresql+asyncpg://u:keep@h/d"
           and wp("sqlite+aiosqlite:///x.db", "pw") == "sqlite+aiosqlite:///x.db")
 
+    # --- 4. the upgrade that added the front doors (0004) --------------------------
+    # An install from before the doors: accounts and sessions, no owner. After
+    # the upgrade somebody must be able to open the config address, every
+    # account is the house's, and nobody is signed out.
+    from alembic import command
+    from sqlalchemy import text as _t
+    from sqlalchemy.ext.asyncio import create_async_engine as _engine
+    await db.dispose()
+    if _dbtest.label() == "postgres":
+        old_url = url
+        wipe = _engine(old_url)
+        async with wipe.begin() as conn:
+            await conn.execute(_t("DROP SCHEMA public CASCADE"))
+            await conn.execute(_t("CREATE SCHEMA public"))
+        await wipe.dispose()
+    else:
+        old_url = f"sqlite+aiosqlite:///{(_dbtest.TMP / 'before-doors.db').as_posix()}"
+    eng = _engine(old_url)
+
+    def _to(rev):
+        return lambda connection: command.upgrade(db._alembic_config(connection), rev)
+
+    import datetime as _dt
+    import sqlalchemy as _sa
+
+    def _seed(connection):
+        """Rows in the tables as revision 0003 left them, whatever columns
+        that was: every required column gets a plain value of its type."""
+        command.upgrade(db._alembic_config(connection), "0003")
+        meta = _sa.MetaData()
+        meta.reflect(connection, only=["users", "sessions"])
+        users, sessions = meta.tables["users"], meta.tables["sessions"]
+
+        def row(table, **given):
+            out = {}
+            for col in table.columns:
+                t = col.type
+                # A timestamp is always given: its server default is now(),
+                # which SQLite cannot evaluate (the app never relies on it).
+                if col.name in given or col.nullable \
+                        or (col.server_default is not None and not isinstance(t, _sa.DateTime)) \
+                        or (col.primary_key and col.autoincrement is not False
+                            and isinstance(t, _sa.Integer)):
+                    continue
+                out[col.name] = (False if isinstance(t, _sa.Boolean)
+                                 else 0 if isinstance(t, _sa.Integer)
+                                 else _dt.datetime.now(_dt.timezone.utc) if isinstance(t, _sa.DateTime)
+                                 else {} if isinstance(t, _sa.JSON) else "")
+            return {**out, **given}
+
+        for name, role, disabled in (("gone", "admin", True), ("boss", "admin", False),
+                                     ("later", "admin", False), ("friend", "member", False)):
+            connection.execute(users.insert().values(**row(
+                users, username=name, role=role, disabled=disabled)))
+        boss = connection.execute(_sa.select(users.c.id)
+                                  .where(users.c.username == "boss")).scalar()
+        connection.execute(sessions.insert().values(**row(
+            sessions, token_sha256="h" * 64, user_id=boss)))
+        return {c.name for c in users.columns}
+
+    async with eng.begin() as conn:
+        cols = await conn.run_sync(_seed)
+    check("before the upgrade there is no owner column", "owner" not in cols, sorted(cols))
+    async with eng.begin() as conn:
+        await conn.run_sync(_to("head"))
+        rows = {r[0]: r for r in (await conn.execute(_t(
+            "SELECT username, owner, realm FROM users"))).all()}
+        door = (await conn.execute(_t("SELECT door FROM sessions"))).scalar()
+    await eng.dispose()
+    check("the upgrade makes the longest-standing working admin the owner",
+          bool(rows["boss"][1]) and not rows["gone"][1] and not rows["later"][1]
+          and not rows["friend"][1], {k: bool(v[1]) for k, v in rows.items()})
+    check("...every existing account is a house account",
+          {r[2] for r in rows.values()} == {"house"})
+    check("...and an open session is still the panel's", door == "panel", door)
+
     passed = sum(out)
     print(f"\n{passed}/{len(out)} checks passed")
     return passed == len(out)

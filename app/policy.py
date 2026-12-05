@@ -23,11 +23,22 @@ Fail closed
 route is unreachable until someone adds a rule, which is the safe
 direction to be wrong in: a locked-out admin files a bug, an open
 endpoint does not.
+
+A third question: at which door
+-------------------------------
+BlessForge answers on several addresses (app/surfaces.py), and a rule also
+names the doors it exists at. The default is the panel alone, so a new
+route is a panel route until somebody decides a customer or the public may
+reach it -- the same fail-closed direction, one level up. At any other door
+the route is `DENY`, and the guard answers "not found": the console does
+not have an /api/admin that refuses customers, it has no /api/admin.
 """
 from __future__ import annotations
 
 import re
 from typing import NamedTuple
+
+from app import surfaces
 
 # Sentinels. `PUBLIC` needs no session at all; `ANY` needs a session but no
 # particular permission; `ADMIN` needs the admin role; `DENY` is the
@@ -42,14 +53,24 @@ DENY = "@deny"
 NODE = "@node"
 
 
+# Where a rule exists. Nearly everything is the panel's and nobody else's.
+PANEL_ONLY = frozenset({surfaces.PANEL})
+# Signing in, out and looking after your own account: every door with a
+# sign-in needs these, and each keeps its own sessions.
+SIGN_IN = surfaces.SIGN_IN
+EVERYWHERE = frozenset(surfaces.ALL)
+
+
 class Rule(NamedTuple):
     method: str          # "*" for any
     pattern: re.Pattern
     permission: str
     scoped: bool         # does the {server_id} in the path have to be in scope
+    doors: frozenset[str] = PANEL_ONLY
 
 
-def _r(method: str, path: str, permission: str, scoped: bool = False) -> Rule:
+def _r(method: str, path: str, permission: str, scoped: bool = False,
+       doors: frozenset[str] = PANEL_ONLY) -> Rule:
     """Build a rule from a FastAPI-style path.
 
     `{name}` becomes a segment wildcard, so the table reads like the route
@@ -57,29 +78,38 @@ def _r(method: str, path: str, permission: str, scoped: bool = False) -> Rule:
     """
     escaped = re.escape(path)
     escaped = re.sub(r"\\\{[a-z_]+\\\}", r"[^/]+", escaped)
-    return Rule(method.upper(), re.compile(f"^{escaped}$"), permission, scoped)
+    return Rule(method.upper(), re.compile(f"^{escaped}$"), permission, scoped,
+                frozenset(doors))
 
 
 # Order matters: the first match wins, so the specific rules come before
 # the catch-alls for the same prefix.
 RULES: list[Rule] = [
     # --- open, because they are what the login screen itself needs ------
-    _r("GET", "/api/healthz", PUBLIC),
+    _r("GET", "/api/healthz", PUBLIC, doors=EVERYWHERE),
     # The public status page: off (404) until an admin switches it on, and
     # then only the servers they chose (app/statuspage.py).
-    _r("GET", "/api/status", PUBLIC),
-    _r("POST", "/api/auth/login", PUBLIC),
-    _r("POST", "/api/auth/login/2fa", PUBLIC),  # the code step (challenge-bound)
-    _r("GET", "/api/auth/session", PUBLIC),     # answers "are you logged in"
-    _r("POST", "/api/auth/logout", ANY),
-    _r("POST", "/api/auth/password", ANY),      # changing your OWN password
+    _r("GET", "/api/status", PUBLIC,
+       doors=frozenset({surfaces.PANEL, surfaces.HOME})),
+    _r("POST", "/api/auth/login", PUBLIC, doors=SIGN_IN),
+    # The first account, made with the setup code from the server log.
+    # At the panel only: an install is not set up from a public address.
+    _r("POST", "/api/auth/setup", PUBLIC),
+    # the code step (challenge-bound)
+    _r("POST", "/api/auth/login/2fa", PUBLIC, doors=SIGN_IN),
+    # answers "are you logged in"
+    _r("GET", "/api/auth/session", PUBLIC, doors=SIGN_IN),
+    _r("POST", "/api/auth/logout", ANY, doors=SIGN_IN),
+    # changing your OWN password
+    _r("POST", "/api/auth/password", ANY, doors=SIGN_IN),
     # Your own two-factor sign-in and API tokens (app/access.py). The guard
-    # refuses everything under /api/auth to an API token.
-    _r("GET", "/api/auth/2fa", ANY),
-    _r("POST", "/api/auth/2fa/setup", ANY),
-    _r("POST", "/api/auth/2fa/enable", ANY),
-    _r("POST", "/api/auth/2fa/disable", ANY),
-    _r("POST", "/api/auth/2fa/recovery", ANY),
+    # refuses everything under /api/auth to an API token. Two-factor is the
+    # account's, wherever it signs in; API tokens are a panel feature.
+    _r("GET", "/api/auth/2fa", ANY, doors=SIGN_IN),
+    _r("POST", "/api/auth/2fa/setup", ANY, doors=SIGN_IN),
+    _r("POST", "/api/auth/2fa/enable", ANY, doors=SIGN_IN),
+    _r("POST", "/api/auth/2fa/disable", ANY, doors=SIGN_IN),
+    _r("POST", "/api/auth/2fa/recovery", ANY, doors=SIGN_IN),
     _r("GET", "/api/auth/tokens", ANY),
     _r("POST", "/api/auth/tokens", ANY),
     _r("DELETE", "/api/auth/tokens/{token_id}", ANY),
@@ -95,6 +125,9 @@ RULES: list[Rule] = [
     _r("*", "/api/admin/users", ADMIN),
     _r("*", "/api/admin/users/{username}", ADMIN),
     _r("*", "/api/admin/users/{username}/password", ADMIN),
+    # Who owns the install. The route itself asks for an owner and their
+    # password again; ADMIN here is the floor, not the whole check.
+    _r("POST", "/api/admin/users/{username}/owner", ADMIN),
     _r("*", "/api/admin/users/{username}/sessions", ADMIN),
     _r("*", "/api/admin/users/{username}/2fa", ADMIN),
     _r("*", "/api/admin/users/{username}/servers", ADMIN),
@@ -359,13 +392,34 @@ def server_id_of(path: str) -> str | None:
     return m.group(1) if m else None
 
 
-def required(method: str, path: str) -> tuple[str, bool]:
-    """(permission, scoped) for one request. DENY if nothing matches."""
+def rule_for(method: str, path: str) -> Rule | None:
+    """The rule a request falls under, whatever door it came in by."""
     method = (method or "GET").upper()
     path = (path or "").rstrip("/") or "/"
     for rule in RULES:
         if rule.method not in ("*", method):
             continue
         if rule.pattern.match(path):
-            return rule.permission, rule.scoped
-    return DENY, False
+            return rule
+    return None
+
+
+def required(method: str, path: str,
+             door: str | None = surfaces.PANEL) -> tuple[str, bool]:
+    """(permission, scoped) for one request at one door. DENY if nothing
+    matches, or if the rule that matches does not exist at that door.
+
+    The door is checked on the FIRST rule that matches, not by searching on
+    for one that allows it: a catch-all further down must not be able to
+    open at the console what a specific rule kept to the panel.
+    """
+    rule = rule_for(method, path)
+    if rule is None or door not in rule.doors:
+        return DENY, False
+    return rule.permission, rule.scoped
+
+
+def doors_of(method: str, path: str) -> frozenset[str]:
+    """The doors a route exists at; empty for a route with no rule."""
+    rule = rule_for(method, path)
+    return rule.doors if rule else frozenset()

@@ -1,0 +1,80 @@
+# BlessForge behind Caddy: six addresses, two processes.
+#
+#   home     {$BF_DOMAIN}, www.{$BF_DOMAIN}   the public site          -> public
+#   console  console.{$BF_DOMAIN}             customers                -> public
+#   panel    panel.{$BF_DOMAIN}               the house servers        -> private
+#   config   config.{$BF_DOMAIN}              the owner                -> private
+#   dash     dash.{$BF_DOMAIN}                staff                    -> private
+#   support  support.{$BF_DOMAIN}             staff                    -> private
+#
+# Caddy does three things here and BlessForge does the rest:
+#
+#   * TLS, with certificates it fetches and renews by itself.
+#   * Sending each name to the right process. The public process does not
+#     carry the private doors' routes at all (BLESSFORGE_SERVE), so a mistake
+#     in this file cannot put the config panel on the public one.
+#   * Keeping the private names off the internet: they answer only to the
+#     networks in BF_STAFF_NETWORKS and BF_PANEL_NETWORKS (your LAN and VPN by
+#     default). Everyone else gets the same empty answer an unknown name gets.
+#
+# The security headers, cookies and request checks are BlessForge's own
+# (app/surfaces.py) and are deliberately not repeated here: two copies of a
+# content policy is one copy that goes stale.
+#
+# Caddy drops X-Forwarded-* headers a client sends and writes its own, and
+# BlessForge believes them only from this proxy's address (TRUSTED_PROXIES in
+# docker-compose.yml). Do not add `trusted_proxies` here unless something you
+# run sits in front of Caddy.
+
+{
+	# No admin API: nothing here is reconfigured at runtime.
+	admin off
+	email {$BF_ACME_EMAIL}
+}
+
+# One line for a test box with no public name: BF_TLS="tls internal" makes
+# Caddy sign the certificates itself (the browser will ask once per name).
+# Left blank, certificates come from Let's Encrypt.
+(tls_mode) {
+	{$BF_TLS}
+}
+
+(common) {
+	import tls_mode
+	encode zstd gzip
+	header -Server
+	# An upload is a modpack archive; nothing else is large.
+	request_body {
+		max_size {$BF_MAX_UPLOAD:2GB}
+	}
+}
+
+# --- what strangers reach -----------------------------------------------------
+
+{$BF_DOMAIN}, www.{$BF_DOMAIN}, console.{$BF_DOMAIN} {
+	import common
+	reverse_proxy public:8710
+}
+
+# --- the house ---------------------------------------------------------------------
+# Friends of the house use the panel. Leave BF_PANEL_NETWORKS at its default
+# to keep it to your LAN and VPN, or set it to 0.0.0.0/0 ::/0 to let them in
+# from anywhere (two-factor sign-in is then the only thing between the
+# internet and your servers, so turn it on for every account first).
+
+panel.{$BF_DOMAIN} {
+	import common
+	@elsewhere not remote_ip {$BF_PANEL_NETWORKS:private_ranges}
+	respond @elsewhere 404
+	reverse_proxy private:8710
+}
+
+# --- the business ------------------------------------------------------------------
+# Never open to the internet. Staff connect to the VPN first.
+
+config.{$BF_DOMAIN}, dash.{$BF_DOMAIN}, support.{$BF_DOMAIN} {
+	import common
+	@elsewhere not remote_ip {$BF_STAFF_NETWORKS:private_ranges}
+	respond @elsewhere 404
+	reverse_proxy private:8710
+}

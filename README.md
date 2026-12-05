@@ -656,6 +656,62 @@ CurseForge key containing `$` survives. CasaOS never sees the override file — 
 
 Anything still missing is listed in a banner at the top of the app.
 
+### Several addresses (a public install)
+
+A box on a home network is one panel on one address, and nothing below is
+needed for it. An install that strangers can reach is split across six
+addresses, each a front door onto one part of the system:
+
+| Address | Door | Who |
+|---|---|---|
+| `example.com` | `home` | Anyone. The public site; nobody signs in |
+| `console.example.com` | `console` | Customers |
+| `panel.example.com` | `panel` | The owner, admins and friends: the house's own servers |
+| `config.example.com` | `config` | The owner only |
+| `dash.example.com` | `dash` | The owner and staff |
+| `support.example.com` | `support` | The owner and staff |
+
+`deploy/doors/` has a Caddyfile and a compose overlay that run it:
+
+```bash
+cp deploy/doors/.env.example deploy/doors/.env && $EDITOR deploy/doors/.env
+docker compose --env-file deploy/doors/.env \
+    -f docker-compose.yml -f deploy/doors/docker-compose.yml up -d
+```
+
+What that changes, and why (`app/surfaces.py` has the long version):
+
+- **One codebase, two processes.** `BLESSFORGE_SERVE=public` answers `home`
+  and `console`; `private` answers the other four. The public process does
+  not load the private doors' routes at all, so there is no admin API there
+  to find a hole in.
+- **A session belongs to one address.** Each door has its own host-only
+  cookie (`__Host-bf_<door>` over HTTPS). Signing in at the panel does not
+  sign you in at config, and a script on one address cannot use another's
+  session.
+- **Two kinds of account that never cross.** House accounts (the roles you
+  already have, plus `billing` and `support` staff) and customer accounts. A
+  customer cannot sign in at the panel, nor the owner at the console; the
+  right password at the wrong address is answered exactly like a wrong one.
+- **An owner.** One admin (more if you choose) is the owner: the only
+  account `config` opens for, and the only one that can change another
+  owner. The Gate → Keepers has the control; it asks for your password again.
+- **No shipped password.** With addresses set there is no `admin` /
+  `password`. The first start prints a one-time setup code in the log
+  (`docker logs blessforge`), and whoever enters it at the panel address
+  chooses the owner's name and password.
+- **The public addresses stay shut** ("not open yet") until an owner has
+  turned two-factor sign-in on.
+- **Requests are checked for where they came from.** Every change needs the
+  `X-BF-CSRF` token the page reads from `/api/auth/session`, and is refused
+  outright if another address's page started it. API tokens (`Authorization:
+  Bearer`) are not affected, and work at the panel address only.
+- **Forwarded headers are believed only from the proxy** named in
+  `TRUSTED_PROXIES`.
+
+The panel address behaves as it always has. The other five serve a small
+sign-in page each until their own interface is built.
+
 ### Updating from 2.1 (Crafty)
 
 2.2 no longer drives Crafty: it runs servers through its own node agent. An
@@ -715,6 +771,10 @@ report says every server booted here.
 | `JOB_TIMEOUT_SECONDS` | `21600` | The longest one job may run |
 | `BLESSFORGE_SECRET` | *(empty — generated, dev only)* | Encrypts node tokens and the browser-signing key. Required in production; keep it |
 | `PUBLIC_API_URL` | `http://127.0.0.1:<PORT>` | How node agents reach this panel; written into each agent's config |
+| `BLESSFORGE_HOSTS` | *(empty — one panel on any address)* | The six addresses, as `door=host` pairs: `home=example.com,console=console.example.com,panel=…`. Set, an address that is not listed is not answered |
+| `BLESSFORGE_SERVE` | `all` | Which doors this process answers: `all`, `public` (home, console), `private` (panel, config, dash, support) or a list |
+| `TRUSTED_PROXIES` | *(this machine; plus private ranges on a one-panel install)* | Addresses or networks whose `X-Forwarded-*` headers are believed. `none` believes nobody |
+| `BLESSFORGE_FIRST_RUN` | `code` with `BLESSFORGE_HOSTS`, else `default` | `default` ships `admin` / `password` with a forced change; `code` ships no account and prints a one-time setup code in the log |
 | `GAME_PORT_RANGE` | `25500-25600` | Game ports a node's edge forwards; the Port control warns outside it |
 | `CURSEFORGE_API_KEY` | — | Your CurseForge Core API key. Never commit it |
 | `CURSEFORGE_API_KEY_FILE` | — | Path to a file holding the key (a Docker secret); wins over the variable |
@@ -1053,19 +1113,19 @@ immediately rather than waiting out a DNS timeout on a font.
 ### Checks
 
 ```bash
-for t in test_loader_detection test_job_stream test_install_decisions \
-         test_roulette test_boot_verdict test_fleet_state test_auth test_policy \
-         test_blocked_downloads test_engine test_db test_jobs_redis \
-         test_templates test_import_crafty test_agent_security test_agent_api; do
-  python dev/tools/$t.py | tail -1
-done
-python dev/tools/run_http_tests.py
-python dev/tools/check_frontend.py
+python dev/tools/run_all_tests.py              # every suite, over HTTP too, and the front end
+python dev/tools/run_all_tests.py test_doors   # or one, by name
+python dev/tools/test_doors.py                 # each is also its own program
 ```
 
+That is what CI runs on every branch (`.github/workflows/tests.yml`), on
+SQLite and again on Postgres, and no image is published from a commit that
+fails it. `test_doors.py` asks for every route at every address as every kind
+of account; `test_doors_http.py` walks a new public install from the setup
+code to an owner with two-factor on.
+
 `TEST_DATABASE_URL=postgresql+asyncpg://...` runs the database-backed ones
-(`test_auth`, `test_fleet_state`, `test_policy`, `test_db`, `run_http_tests`)
-against a real Postgres — one that exists only for tests, because they empty
+(`run_all_tests.py --database` picks them out) against a real Postgres — one that exists only for tests, because they empty
 it. `test_agent_security.py --live` adds real containers trying to get out
 (Linux and Docker only), and `boot_templates.py` downloads and boots every
 loader for real; neither is part of the quick loop.

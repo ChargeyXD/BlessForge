@@ -56,7 +56,7 @@ from sqlalchemy import delete, func, select, update
 
 from app import auth, db
 from app.auth import AuthError
-from app.db.models import ApiToken, Server, ServerUser, User
+from app.db.models import ApiToken, Meta, Server, ServerUser, User
 
 TOTP_STEP = 30
 TOTP_DIGITS = 6
@@ -101,6 +101,70 @@ def _open(blob: str) -> str:
 
 def _key(purpose: str) -> bytes:
     return hashlib.sha256(b"blessforge:" + purpose.encode() + b":" + _app_secret()).digest()
+
+
+# --- the setup code -------------------------------------------------------------------
+
+async def _setup_nonce() -> str:
+    """A random value kept in the database for as long as the install is
+    waiting to be set up. Made on first asking; `auth.first_owner` deletes it."""
+    from sqlalchemy.exc import IntegrityError
+    for _ in range(2):
+        async with db.session() as s:
+            row = await s.get(Meta, "setup")
+            if row is not None:
+                return str(row.value.get("nonce") or "")
+        try:
+            async with db.session() as s:
+                s.add(Meta(key="setup", value={"nonce": secrets.token_hex(16)}))
+        except IntegrityError:
+            continue                # another process made it first; read theirs
+    raise AuthError("The setup code could not be prepared.", 500)
+
+
+async def setup_code() -> str:
+    """The one-time code that makes the first account (config.FIRST_RUN=code).
+
+    An HMAC, under the app secret, of a nonce kept in the database. So it is
+    the same in every process and across a restart, nothing readable is
+    stored, and it belongs to THIS database: wipe the database and start
+    again, and the code in an old log line opens nothing. It is shown in the
+    server's log while the install has no accounts, and is gone the moment
+    it has one.
+    """
+    nonce = await _setup_nonce()
+    raw = hmac.new(_key("first-run"), nonce.encode(), hashlib.sha256).digest()
+    text = base64.b32encode(raw).decode().lower()[:20]
+    return "-".join(text[i:i + 5] for i in range(0, 20, 5))
+
+
+async def setup_code_ok(sent: str | None) -> bool:
+    """Compared without the dashes and whatever case it was typed in."""
+    clean = re.sub(r"[^a-z2-7]", "", str(sent or "").lower())
+    return hmac.compare_digest(clean, (await setup_code()).replace("-", ""))
+
+
+# --- the request token ------------------------------------------------------------------
+
+def csrf_token(session_token: str | None) -> str:
+    """What a page must send back, in a header, with every request that
+    changes something (app/surfaces.py `cross_site` is the other half).
+
+    Derived from the session rather than stored beside it: an HMAC of the
+    session token under the app secret. The page learns it from
+    /api/auth/session, which another origin cannot read, and a header is
+    something another origin's form cannot set. It changes when the session
+    does, and there is nothing to keep in step.
+    """
+    if not session_token:
+        return ""
+    return hmac.new(_key("csrf"), hashlib.sha256(session_token.encode()).digest(),
+                    hashlib.sha256).hexdigest()[:40]
+
+
+def csrf_ok(session_token: str | None, sent: str | None) -> bool:
+    want = csrf_token(session_token)
+    return bool(want) and hmac.compare_digest(want, str(sent or ""))
 
 
 # --- TOTP ------------------------------------------------------------------------------

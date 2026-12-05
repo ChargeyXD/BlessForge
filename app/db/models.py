@@ -23,7 +23,7 @@ from __future__ import annotations
 import datetime as dt
 
 from sqlalchemy import (JSON, BigInteger, Boolean, DateTime, Float, ForeignKey,
-                        Index, Integer, String, Text, UniqueConstraint, func)
+                        Index, Integer, String, Text, UniqueConstraint, false, func)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -73,7 +73,18 @@ class User(Base):
     totp_enabled_at: Mapped[dt.datetime | None] = mapped_column(TS)
     totp_last_step: Mapped[int | None] = mapped_column(BigInteger)
     recovery_codes: Mapped[list] = mapped_column(JSONType, nullable=False, default=list)
+    # Which kind of account this is (app/surfaces.py): `house` accounts are
+    # made by an admin and sign in at the panel and the staff doors;
+    # `customer` accounts sign themselves up and exist only at the console.
+    # The two never cross.
+    realm: Mapped[str] = mapped_column(String(16), nullable=False, default="house",
+                                       server_default="house")
     role: Mapped[str] = mapped_column(String(24), nullable=False, default="member")
+    # The one who may open the config panel: memory pools, prices, keys,
+    # staff. A flag beside the role rather than a role above admin, so every
+    # place that asks "is this an admin" keeps meaning what it meant.
+    owner: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False,
+                                        server_default=false())
     permissions: Mapped[list] = mapped_column(JSONType, nullable=False, default=list)
     denied: Mapped[list] = mapped_column(JSONType, nullable=False, default=list)
     scope: Mapped[dict] = mapped_column(JSONType, nullable=False, default=dict)
@@ -116,6 +127,11 @@ class Session(Base):
     expires_at: Mapped[dt.datetime] = mapped_column(TS, nullable=False, index=True)
     ip: Mapped[str] = mapped_column(String(64), nullable=False, default="")
     user_agent: Mapped[str] = mapped_column(String(200), nullable=False, default="")
+    # The door it was opened at (app/surfaces.py), and the only one it is a
+    # session at: a cookie carried from the panel to the config address is
+    # not a way in.
+    door: Mapped[str] = mapped_column(String(16), nullable=False, default="panel",
+                                      server_default="panel")
 
 
 class Customer(Base):
