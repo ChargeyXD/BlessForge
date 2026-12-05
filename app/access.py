@@ -466,6 +466,45 @@ async def finish_login(challenge: str, code: str,
     return user, how, left
 
 
+async def fresh_code(username: str, code: str, now: float | None = None) -> str:
+    """The second factor, asked for again before something that matters (the
+    memory split, and later the money). Spends the code -- it cannot be the
+    one that signed them in, nor be used twice. Returns "totp" or "recovery";
+    raises AuthError.
+
+    An account without two-factor cannot do such a thing at all: the answer
+    is to turn it on, not to skip the question.
+    """
+    now = time.time() if now is None else now
+    failure: AuthError | None = None
+    async with db.session() as s:
+        row = await _locked_user(s, username=username)
+        if not row or row.disabled:
+            raise AuthError("No such user.", 404)
+        if not _enabled(row):
+            raise AuthError("This needs a code from your authenticator app, and "
+                            "two-factor sign-in is off for your account. Turn it on "
+                            "first.", 409)
+        if (db.epoch(row.locked_until) or 0) > now:
+            wait = int((db.epoch(row.locked_until) - now) / 60) + 1
+            raise AuthError(f"Too many failed attempts. Try again in {wait} minute"
+                            f"{'s' if wait != 1 else ''}.", 429)
+        how = await _check_second(row, code, now)
+        if not how:
+            row.failures = int(row.failures or 0) + 1
+            if row.failures >= auth.MAX_FAILURES:
+                row.locked_until = db.from_epoch(now + auth.LOCKOUT_SECONDS)
+                row.failures = 0
+            failure = AuthError("That code is not right. Type the newest one from "
+                                "your authenticator app.", 403)
+        else:
+            row.failures = 0
+        await s.flush()
+    if failure:
+        raise failure          # after the commit, so the failure counts
+    return how
+
+
 # --- API tokens --------------------------------------------------------------------------
 
 def _token_hash(token: str) -> str:

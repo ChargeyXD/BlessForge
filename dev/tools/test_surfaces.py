@@ -296,8 +296,16 @@ check("only the liveness probe is at every door",
       [r.pattern.pattern for r in everywhere] == [policy._r("GET", "/api/healthz", policy.PUBLIC).pattern.pattern],
       f"{len(everywhere)} rule(s)")
 not_panel = [r for r in policy.RULES if "panel" not in r.doors]
-check("nothing has been given to another door without the panel (yet)", not not_panel,
-      f"{len(not_panel)} rule(s)")
+check("the only rules away from the panel are the config address's RAM split, there alone",
+      len(not_panel) == 3
+      and all(r.pattern.pattern.startswith("^/api/config/pools") and r.doors == frozenset({"config"})
+              and r.permission == policy.ADMIN for r in not_panel),
+      f"{[(r.method, r.pattern.pattern, sorted(r.doors)) for r in not_panel]}")
+check("...so the split cannot be read or set from the panel, the console or home",
+      all(policy.required(m, p, d)[0] == policy.DENY
+          for m, p in (("GET", "/api/config/pools"), ("PUT", "/api/config/pools/local"),
+                       ("DELETE", "/api/config/pools/local"))
+          for d in ("panel", "console", "home", "dash", "support")))
 console_rules = [r for r in policy.RULES if "console" in r.doors]
 check("everything the console can call is about signing in or liveness",
       all(r.pattern.pattern.startswith(("^/api/auth/", "^/api/healthz")) for r in console_rules),

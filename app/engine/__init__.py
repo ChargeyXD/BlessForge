@@ -205,7 +205,11 @@ async def create_server(*, name: str, port: int, memory_mb: int,
                         mc_version: str = "", loader: str = "",
                         java_major: int | None = None, node: str | None = None,
                         server_id: str | None = None,
-                        limits: dict | None = None) -> str:
+                        limits: dict | None = None,
+                        kind: str = "personal") -> str:
+    """`kind` decides the pool the server's memory comes from (app/pools.py):
+    "customer" is sold memory, anything else the house's. The caller sets it
+    from what the server is for -- never from a request's body."""
     _ensure()
     node = node or default_node()
     drv = _drivers.get(node)
@@ -213,7 +217,8 @@ async def create_server(*, name: str, port: int, memory_mb: int,
         raise EngineError(f"unknown node {node!r}", 404)
     sid = await drv.create_server(
         name=name, port=port, memory_mb=memory_mb, mc_version=mc_version,
-        loader=loader, java_major=java_major, server_id=server_id, limits=limits)
+        loader=loader, java_major=java_major, server_id=server_id, limits=limits,
+        **({} if kind == "personal" else {"kind": kind}))
     remember(sid, node)
     return sid
 
@@ -227,8 +232,13 @@ async def update_server(server_id: str, fields: dict) -> None:
     await (await _driver(server_id)).update_server(server_id, fields)
 
 
-async def power(server_id: str, action: str) -> None:
-    await (await _driver(server_id)).power(server_id, power_action(action))
+async def power(server_id: str, action: str, confirm: bool = False) -> None:
+    drv = await _driver(server_id)
+    if confirm:
+        # Only a driver that knows about pools is told (the mock does not).
+        await drv.power(server_id, power_action(action), confirm=True)
+    else:
+        await drv.power(server_id, power_action(action))
 
 
 async def install(server_id: str, spec: dict, on_progress=None) -> dict:
@@ -426,11 +436,51 @@ async def nodes_memory() -> list[dict]:
             sysinfo = await drv._call("GET", "/v1/system", timeout=3)
         except EngineError:
             return None
+        report = sysinfo.get("pools") if isinstance(sysinfo.get("pools"), dict) else {}
         return {"node": node_id, "total_mb": int((sysinfo.get("ram_bytes") or 0) // 1048576),
                 "committed_mb": int((sysinfo.get("committed_bytes") or 0) // 1048576),
-                "running": sysinfo.get("running")}
+                "running": sysinfo.get("running"),
+                # Which servers hold that memory, for the pools (app/pools.meters).
+                "active": [str(u) for u in report.get("active") or []]}
     found = await asyncio.gather(*(one(n, d) for n, d in list(_drivers.items())))
     return [f for f in found if f]
+
+
+async def node_live(node_id: str, timeout: float = 5) -> dict | None:
+    """What one node's agent says now, for the RAM pools (app/pools.py):
+    its memory, whether it knows about pools, whether its kernel holds them,
+    and which servers are up or about to be. None if it cannot be asked."""
+    _ensure()
+    drv = _drivers.get(node_id)
+    if drv is None or not hasattr(drv, "_call"):
+        return None
+    try:
+        sysinfo = await drv._call("GET", "/v1/system", timeout=timeout)
+    except EngineError:
+        return None
+    report = sysinfo.get("pools") if isinstance(sysinfo.get("pools"), dict) else None
+    # The servers the agent counts as holding memory: up, booting or queued.
+    running = {str(u) for u in (report or {}).get("active") or []}
+    return {"total_mb": int((sysinfo.get("ram_bytes") or 0) // 1048576),
+            "memory_mode": sysinfo.get("memory_mode") or "hard",
+            "supported": bool(report and report.get("supported")),
+            "kernel": bool(report and report.get("kernel")),
+            "kernel_why": (report or {}).get("kernel_why"),
+            "agent": report, "running": running,
+            "agent_version": sysinfo.get("agent_version")}
+
+
+async def push_pools(node_id: str, split: dict) -> dict | None:
+    """Tell a node's agent its RAM split. Returns what it answered, or None
+    if it could not be told now -- it asks for it again whenever it starts."""
+    _ensure()
+    drv = _drivers.get(node_id)
+    if drv is None or not hasattr(drv, "_call"):
+        return None
+    try:
+        return await drv._call("PUT", "/v1/pools", json=split, timeout=15)
+    except EngineError:
+        return None
 
 
 async def folder_usage(server_id: str) -> dict | None:

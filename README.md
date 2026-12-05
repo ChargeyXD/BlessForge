@@ -598,7 +598,7 @@ defaults that are right for a Linux node running Docker (`agent/config.py`).
 | `max_concurrent_boots` | `2` | Servers booting at once; the rest wait their turn ("Waiting to start") |
 | `boot_timeout` | `900` | Seconds a boot holds its slot at most |
 | `max_concurrent_installs` | `2` | Installs at once, apart from boots |
-| `memory_mode` | `"hard"` | `"soft"`: a reservation and no hard memory limit, Crafty-like. Self-hosted only, never on a node that hosts others |
+| `memory_mode` | `"hard"` | `"soft"`: a reservation and no hard memory limit, Crafty-like. Self-hosted only, never on a node that hosts others: such a node cannot have a commercial pool, and no sold server starts on it |
 | `refuse_overcommit` | `false` | Refuse a start that commits more memory than the node has, instead of asking |
 | `ping_host` | *(blank)* | Where player pings go. Blank: the game address, or this machine (`host.docker.internal` for an agent in a container) |
 
@@ -727,8 +727,57 @@ What that changes, and why (`app/surfaces.py` has the long version):
 - **Forwarded headers are believed only from the proxy** named in
   `TRUSTED_PROXIES`.
 
-The panel address behaves as it always has. The other five serve a small
-sign-in page each until their own interface is built.
+The panel address behaves as it always has. The config address has its first
+screen (memory, below); the other four serve a small sign-in page each until
+their own interface is built.
+
+### Whose memory is whose
+
+A machine that runs both your own servers and servers you sell has its memory
+shared out once, by the owner, at the config address:
+
+```
+installed, as the machine's agent reports it
+- kept for the system        Linux, Docker, the agent (and the panel, on one box)
+- safety headroom            handed to nobody
+= shared out
+    the house pool           your own servers, and your friends'
+    the commercial pool      whatever is left: what may be sold
+```
+
+Which pool a server draws on is decided by what it is (a customer's server is
+commercial, everything else is the house's), never by anything a request
+says. The rules (`app/pools.py` has the long version):
+
+- **Sold memory is never promised twice.** Every sold server's whole
+  container (not just its Java heap) is counted when it is created or
+  enlarged, running or not, so all of them can run at the same time. Two
+  orders for the last gigabyte cannot both fit: the check runs with the
+  machine's row locked.
+- **Your own servers share the house pool.** You may have more of them than
+  fit at once; what is checked is each one against the pool, and at every
+  start the ones running. Past the pool a start is refused. It becomes a
+  "start anyway" question only on a machine whose kernel holds the two pools
+  apart, where the squeeze can only land on your own servers.
+- **The machine has the last word.** The agent checks its pool at every
+  start, including its own auto-starts and restarts after a crash, so a start
+  the panel never saw is held to the same sums. A "start anyway" covers that
+  one start and nothing after it.
+- **Repair stays inside the pool.** After an out-of-memory kill it grows one
+  of your containers only as far as the house pool goes, and never grows a
+  sold one: that server's size is what was bought, so its heap is fitted
+  inside it instead.
+- **A pool cannot be set smaller than what its servers hold**, and the answer
+  names the servers in the way. A machine whose containers have no hard
+  memory limit (`memory_mode = "soft"`) cannot have a commercial pool.
+- **Changing the split takes the owner, at the config address, with a new
+  two-factor code**, and is written to the audit log with the old figures and
+  the new. The machine's size is never typed in: its agent is asked.
+
+A machine nobody has shared out behaves exactly as it did before: all of it is
+for your own servers, with the old "start anyway" question against its RAM,
+and nothing on it can be sold. At the panel, the memory meter of a shared-out
+machine shows the house pool only.
 
 ### Updating from 2.1 (Crafty)
 
@@ -1140,7 +1189,8 @@ That is what CI runs on every branch (`.github/workflows/tests.yml`), on
 SQLite and again on Postgres, and no image is published from a commit that
 fails it. `test_doors.py` asks for every route at every address as every kind
 of account; `test_doors_http.py` walks a new public install from the setup
-code to an owner with two-factor on.
+code to an owner with two-factor on; `test_pools.py` holds the memory split
+to its rules, down to six orders racing for room for three.
 
 `TEST_DATABASE_URL=postgresql+asyncpg://...` runs the database-backed ones
 (`run_all_tests.py --database` picks them out) against a real Postgres — one that exists only for tests, because they empty

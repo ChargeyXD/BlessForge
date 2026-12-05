@@ -35,7 +35,7 @@ from pathlib import Path
 from fastapi import Body, FastAPI, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from agent import auth, clients, files
+from agent import auth, clients, files, pools
 from agent.config import AgentConfig, load
 from agent.containers import RuntimeError_, runtime_for
 from agent.events import Events
@@ -161,6 +161,13 @@ def create_app(cfg: AgentConfig | None = None) -> FastAPI:
     async def health():
         return {"ok": True, "version": VERSION}
 
+    def _pools_report() -> dict:
+        s = sup()
+        return {**s.pools.report({p: s.committed_mb(pool=p) for p in pools.POOLS}),
+                # The servers those sums are made of: up, booting or queued.
+                "active": sorted(x.uuid for x in s.servers.values()
+                                 if x.running is not None or x.uuid in s.queued)}
+
     @app.get("/v1/system")
     async def system(lag_since: float = 0.0):
         c: AgentConfig = state["cfg"]
@@ -186,6 +193,7 @@ def create_app(cfg: AgentConfig | None = None) -> FastAPI:
         except Exception as e:  # noqa: BLE001 -- a down Docker is worth saying
             rt = {"error": str(e)}
         return {"node": c.node_id, "agent_version": VERSION,
+                "memory_mode": c.memory_mode, "pools": _pools_report(),
                 "cpu_threads": os.cpu_count(), "cpu_cores": cores,
                 "cpu_model": _cpu_model(), "ram_bytes": mem,
                 "ram_available_bytes": available, "swap_bytes": swap,
@@ -261,7 +269,16 @@ def create_app(cfg: AgentConfig | None = None) -> FastAPI:
 
     @app.post("/v1/servers/{uuid}/power")
     async def power(uuid: str, body: dict = Body(...)):
-        return await sup().power(uuid, str(body.get("action") or ""))
+        # confirm: a person chose to start past the house pool (agent/pools.py).
+        return await sup().power(uuid, str(body.get("action") or ""),
+                                 confirm=body.get("confirm") is True)
+
+    @app.put("/v1/pools")
+    async def set_pools(body: dict = Body(...)):
+        """The machine's RAM split, from the panel. Anything not understood
+        is "no split" (agent/pools.clean)."""
+        changed = sup().pools.set(body)
+        return {"changed": changed, **_pools_report()}
 
     @app.post("/v1/servers/{uuid}/command")
     async def command(uuid: str, body: dict = Body(...)):
@@ -613,7 +630,13 @@ async def _reconcile(cfg: AgentConfig, sup: Supervisor, events: Events) -> None:
                                          headers=events.headers(), timeout=30)
             if r.status_code >= 400:
                 raise RuntimeError(f"the panel answered {r.status_code}")
-            desired = r.json().get("servers") or []
+            answer = r.json()
+            desired = answer.get("servers") or []
+            # The split rides along, so a push that was missed while this
+            # agent was down is made up here. A panel from before pools
+            # sends none, and what is held stays as it is.
+            if "pools" in answer:
+                sup.pools.set(answer.get("pools"))
             break
         except Exception as e:      # noqa: BLE001 -- the node runs without the panel
             log.warning("cannot fetch desired state yet: %s", e)

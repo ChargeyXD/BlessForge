@@ -181,6 +181,12 @@ class Node(Base):
     headroom_ram_mb: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     overhead_pct: Mapped[float] = mapped_column(Float, nullable=False, default=0.10)
     house_reserve_ram_mb: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # When the split above was set (app/pools.py). NULL: never -- the machine
+    # is all the house's, as before there were pools, and nothing is sold on it.
+    pools_set_at: Mapped[dt.datetime | None] = mapped_column(TS)
+    # The commercial pool's CPU weight against the house's 100.
+    commercial_cpu_weight: Mapped[int] = mapped_column(Integer, nullable=False, default=200,
+                                                       server_default="200")
     cpu_threads: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     disk_gb: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     state: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")

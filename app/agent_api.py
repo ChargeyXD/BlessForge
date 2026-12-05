@@ -19,7 +19,7 @@ import time
 from fastapi import APIRouter, Body, Header, HTTPException
 from sqlalchemy import select
 
-from app import auth, db, nodes
+from app import auth, db, nodes, pools
 from app.db.models import Node, Server
 from app.engine.agent import spec_of
 
@@ -58,7 +58,11 @@ async def agent_servers(authorization: str | None = Header(None)) -> dict:
     async with db.session() as s:
         rows = (await s.execute(select(Server).where(Server.node_id == node.id)))\
             .scalars().all()
-        return {"node": node.id, "servers": [spec_of(r) for r in rows]}
+        # With the machine's RAM split, so an agent that was down when it
+        # was set still learns it (agent/pools.py).
+        fresh = await s.get(Node, node.id)
+        return {"node": node.id, "servers": [spec_of(r) for r in rows],
+                "pools": pools.for_agent(fresh or node)}
 
 
 @router.post("/api/agent/events")

@@ -58,6 +58,7 @@ PANEL_ONLY = frozenset({surfaces.PANEL})
 # Signing in, out and looking after your own account: every door with a
 # sign-in needs these, and each keeps its own sessions.
 SIGN_IN = surfaces.SIGN_IN
+CONFIG_ONLY = frozenset({surfaces.CONFIG})
 EVERYWHERE = frozenset(surfaces.ALL)
 
 
@@ -140,6 +141,13 @@ RULES: list[Rule] = [
     _r("*", "/api/admin/join-host", ADMIN),
     _r("GET", "/api/admin/audit/actions", ADMIN),
     _r("GET", "/api/admin/permissions", ADMIN),
+
+    # --- the config address: the owner's, and nobody else's ---------------
+    # The machine's RAM split (app/pools.py). ADMIN here is the floor; the
+    # routes themselves ask for an owner and a fresh two-factor code.
+    _r("GET", "/api/config/pools", ADMIN, doors=CONFIG_ONLY),
+    _r("PUT", "/api/config/pools/{node_id}", ADMIN, doors=CONFIG_ONLY),
+    _r("DELETE", "/api/config/pools/{node_id}", ADMIN, doors=CONFIG_ONLY),
 
     # --- reading the fleet ---------------------------------------------
     _r("GET", "/api/health", ANY),

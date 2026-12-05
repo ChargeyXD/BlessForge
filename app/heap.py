@@ -125,9 +125,17 @@ def plan(heap_mb: int, mods: int, host: dict) -> dict:
             "warnings": warnings(memory, host)}
 
 
+def sold(server: dict) -> bool:
+    """A customer's server. Its total is what was bought: it comes out of the
+    commercial pool (app/pools.py), and nothing but a change to what was
+    bought moves it -- not a heap somebody typed, and not repair."""
+    return server.get("kind") == "customer"
+
+
 def capped(server: dict) -> bool:
-    """Whether a person fixed this server's total memory (the heap follows)."""
-    return bool((server.get("limits") or {}).get("memory_cap"))
+    """Whether this server's total memory is fixed (the heap follows): a
+    person fixed it, or it is a sold server's."""
+    return bool((server.get("limits") or {}).get("memory_cap")) or sold(server)
 
 
 def check_total(total_mb: int, host: dict) -> None:
@@ -165,7 +173,7 @@ async def resize(server_id: str, heap_mb: int, *, by_user: bool,
     host = host if host is not None else await specs.host_for(server_id)
     mods = mods if mods is not None else await mod_count(server_id)
     server = await engine.get_server(server_id)
-    if capped(server) and not by_user:
+    if capped(server) and (sold(server) or not by_user):
         cap_mb = int(server.get("memory_mb") or 0)
         limits = {**(server.get("limits") or {}), "heap_mb": int(heap_mb),
                   "heap_set_by_user": False}
@@ -258,7 +266,7 @@ def describe(server: dict) -> dict:
     limits = server.get("limits") or {}
     memory_mb = int(server.get("memory_mb") or limits.get("memory_mb") or 0)
     heap_mb = int(limits.get("heap_mb") or 0)
-    mode = ("total" if limits.get("memory_cap")
+    mode = ("total" if capped(server)
             else "heap" if limits.get("heap_set_by_user") else "auto")
     return {"mode": mode, "memory_mb": memory_mb, "heap_mb": heap_mb or None}
 
@@ -318,6 +326,18 @@ async def grow_for_oom(server_id: str, heap_mb: int, mods: int) -> tuple[int | N
     grown = max(grown, specs.container_memory_mb(heap_mb / 1024, mods))
     if total:
         grown = min(grown, total)
+    # ...and never past the pool its memory comes from (app/pools.py): repair
+    # works alone, and must not be how one side's server ends up holding the
+    # other side's memory.
+    from app import pools
+    pool_mb = await pools.ceiling(server_id)
+    if pool_mb is not None and grown > pool_mb:
+        if pool_mb < limit + GROW_MIN_MB // 2:
+            return None, (f"the server was killed for memory in a {limit} MB container, "
+                          f"and the memory this machine sets aside for servers like it "
+                          f"has {pool_mb} MB for this one -- no more to give. Lower the "
+                          "heap (Tune), run fewer mods, or give its pool more in config")
+        grown = pool_mb
     # Repair grows a container on its own, so it only grows into memory that
     # is free right now (the killed server's own is free again by then),
     # keeping some back for everything else. "Up to the machine's total"
@@ -341,5 +361,11 @@ async def grow_for_oom(server_id: str, heap_mb: int, mods: int) -> tuple[int | N
                           "Stop something else and boot it again, lower the heap (Tune), "
                           "or run fewer mods")
     limits = {**(server.get("limits") or {}), "memory_mb": grown}
-    await engine.update_server(server_id, {"memory_mb": grown, "limits": limits})
+    try:
+        await engine.update_server(server_id, {"memory_mb": grown, "limits": limits})
+    except engine.EngineError as e:
+        if e.status == 409 and isinstance(e.body, dict) and e.body.get("pool"):
+            # Its pool filled between the look above and the write.
+            return None, str(e)
+        raise
     return grown, ""

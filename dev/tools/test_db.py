@@ -307,8 +307,9 @@ async def main():
         that was: every required column gets a plain value of its type."""
         command.upgrade(db._alembic_config(connection), "0003")
         meta = _sa.MetaData()
-        meta.reflect(connection, only=["users", "sessions"])
+        meta.reflect(connection, only=["users", "sessions", "nodes"])
         users, sessions = meta.tables["users"], meta.tables["sessions"]
+        nodes = meta.tables["nodes"]
 
         def row(table, **given):
             out = {}
@@ -322,7 +323,7 @@ async def main():
                             and isinstance(t, _sa.Integer)):
                     continue
                 out[col.name] = (False if isinstance(t, _sa.Boolean)
-                                 else 0 if isinstance(t, _sa.Integer)
+                                 else 0 if isinstance(t, (_sa.Integer, _sa.Float))
                                  else _dt.datetime.now(_dt.timezone.utc) if isinstance(t, _sa.DateTime)
                                  else {} if isinstance(t, _sa.JSON) else "")
             return {**out, **given}
@@ -335,7 +336,12 @@ async def main():
                                   .where(users.c.username == "boss")).scalar()
         connection.execute(sessions.insert().values(**row(
             sessions, token_sha256="h" * 64, user_id=boss)))
-        return {c.name for c in users.columns}
+        # A machine from before RAM pools (0005). Its size columns have been
+        # there since 0001 and nothing read them, so they may hold anything.
+        connection.execute(nodes.insert().values(**row(
+            nodes, id="old-box", fqdn="old-box.test", token_id="tid-old",
+            house_reserve_ram_mb=4096, reserved_ram_mb=1)))
+        return {c.name for c in users.columns} | {f"nodes.{c.name}" for c in nodes.columns}
 
     async with eng.begin() as conn:
         cols = await conn.run_sync(_seed)
@@ -345,6 +351,9 @@ async def main():
         rows = {r[0]: r for r in (await conn.execute(_t(
             "SELECT username, owner, realm FROM users"))).all()}
         door = (await conn.execute(_t("SELECT door FROM sessions"))).scalar()
+        box = (await conn.execute(_t(
+            "SELECT pools_set_at, commercial_cpu_weight, house_reserve_ram_mb "
+            "FROM nodes WHERE id = 'old-box'"))).one()
     await eng.dispose()
     check("the upgrade makes the longest-standing working admin the owner",
           bool(rows["boss"][1]) and not rows["gone"][1] and not rows["later"][1]
@@ -352,6 +361,31 @@ async def main():
     check("...every existing account is a house account",
           {r[2] for r in rows.values()} == {"house"})
     check("...and an open session is still the panel's", door == "panel", door)
+
+    # --- 5. the upgrade that added the RAM pools (0005) ------------------------------
+    # A machine that was there before has no split: it goes on as it always
+    # did, whatever its never-read size columns held, and nothing on it can
+    # be sold until its owner sets one.
+    check("before the upgrade a machine has no split column",
+          "nodes.pools_set_at" not in cols and "nodes.house_reserve_ram_mb" in cols)
+    check("the upgrade gives an existing machine no split, and the CPU weight's default",
+          box[0] is None and box[1] == 200 and box[2] == 4096, tuple(box))
+    await db.init(old_url)
+    from app import pools
+    from app.db.models import Node
+    async with db.session() as s:
+        node = await s.get(Node, "old-box")
+        split = pools.split_of(node, live_total_mb=16384)
+        refused = None
+        try:
+            await pools.admit(s, node_id="old-box", kind="customer", new_mb=1024)
+        except pools.PoolError as e:
+            refused = e.body.get("error")
+        await pools.admit(s, node_id="old-box", kind="personal", new_mb=64 * 1024)
+    check("...so all of it is still the house's and none of it can be sold",
+          split["configured"] is False and split["house_mb"] == 16384
+          and split["commercial_mb"] == 0 and refused == "no_pool", (split, refused))
+    await db.dispose()
 
     passed = sum(out)
     print(f"\n{passed}/{len(out)} checks passed")

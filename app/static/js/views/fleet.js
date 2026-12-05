@@ -163,11 +163,15 @@ export async function render() {
         kpi('Needs you', String(counts.attention),
           counts.attention ? 'crashed, unfinished, lost or flagged' : 'all clear',
           counts.attention ? 'bad' : 'ok', 'bell', null, counts.attention > 0),
+        // m.pool: the machine's memory is split, and this is the part kept
+        // for these servers (app/pools.py) -- not the whole machine.
         ...memory.filter((m) => m.total_mb).map((m) => kpi(
           memory.length > 1 ? `Memory · ${m.node}` : 'Memory committed',
-          `${(m.committed_mb / 1024).toFixed(1)} / ${(m.total_mb / 1024).toFixed(0)} GB`,
-          m.committed_mb > m.total_mb ? 'more than the machine has'
-            : 'running servers’ limits',
+          `${(m.committed_mb / 1024).toFixed(1)} / ${(m.total_mb / 1024).toFixed(m.pool ? 1 : 0)} GB`,
+          m.committed_mb > m.total_mb
+            ? (m.pool ? 'more than is kept for these servers' : 'more than the machine has')
+            : (m.pool ? 'running servers’ limits, of the memory kept for them'
+              : 'running servers’ limits'),
           m.committed_mb > m.total_mb ? 'warn' : '', 'cpu')),
       ) : null,
 
@@ -559,8 +563,10 @@ export async function action(s, act) {
     setTimeout(() => refreshInstances({ quiet: true }), 1200);
     setTimeout(() => refreshInstances({ quiet: true }), 5000);
   } catch (e) {
-    // Past the machine's memory: a warning to confirm, not a refusal.
-    if (e?.status === 409 && e?.body?.overcommit && act === 'start_server') {
+    // Past the machine's memory, or past the house pool on a machine whose
+    // kernel holds the pools apart: a warning to confirm, not a refusal.
+    if (e?.status === 409 && e?.body?.overcommit
+        && ['start_server', 'restart_server', 'switch_server'].includes(act)) {
       const ok = await confirmDialog({
         title: `Start ${s.name} anyway?`,
         message: e.message,

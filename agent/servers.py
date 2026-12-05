@@ -34,7 +34,7 @@ from typing import Any
 
 import httpx
 
-from agent import addons, downloads, files
+from agent import addons, downloads, files, pools
 from agent.config import AgentConfig
 from agent.containers import RuntimeError_, argv_of, limits_of
 
@@ -233,6 +233,9 @@ class Server:
         # How it last ended: {"code", "oom", "at", "asked"} -- asked is True
         # when someone stopped it. Kept until the next start.
         self.last_exit: dict | None = None
+        # A person was told this start takes the house pool past its size and
+        # chose to start anyway. For that one start (agent/pools.py).
+        self.over_pool = False
 
     def set_players(self, names: set[str], source: str) -> None:
         now = time.time()
@@ -271,11 +274,14 @@ class Supervisor:
         self.queued: dict[str, asyncio.Task] = {}
         # Mods the node downloads itself, by SHA-1, shared by every server.
         self.cache = downloads.Cache(cfg.state_dir / "cache", cfg.download_cache_gb)
+        # The RAM split the panel set for this machine (agent/pools.py).
+        self.pools = pools.Pools(cfg.state_dir)
 
     # --- desired state -----------------------------------------------------------
 
     def load(self) -> None:
         self.specs_dir.mkdir(parents=True, exist_ok=True)
+        self.pools.load()
         for path in self.specs_dir.glob("*.json"):
             try:
                 spec = json.loads(path.read_text(encoding="utf-8"))
@@ -323,6 +329,9 @@ class Supervisor:
             "execution_command": str(spec.get("execution_command") or ""),
             "memory_mb": int(spec.get("memory_mb") or 2048),
             "limits": dict(spec.get("limits") or {}),
+            # Whose memory it draws on: one of two words, and the house's
+            # for anything else (agent/pools.py).
+            "pool": pools.pool_of(spec),
             "auto_start": bool(spec.get("auto_start")),
             # "Port: automatic": at each start, the last port if it is free,
             # otherwise the first free one in port_range (the panel's
@@ -487,7 +496,7 @@ class Supervisor:
         extra = await asyncio.to_thread(addons.detect, self.folder(srv.uuid), game_port)
         return extra, {game_port} | {int(a["port"]) for a in extra}
 
-    async def power(self, uuid: str, action: str) -> dict:
+    async def power(self, uuid: str, action: str, confirm: bool = False) -> dict:
         srv = self.get(uuid)
         if action == "switch":
             # Stop whichever server holds this one's port -- the normal stop,
@@ -499,20 +508,32 @@ class Supervisor:
         if action in ("start", "restart"):
             srv.refused_ports.clear()
             srv.port_tries = 0
-        async with srv.lock:
-            if action == "start":
-                await self._start(srv)
-            elif action == "stop":
-                await self._stop(srv)
-            elif action == "restart":
-                await self._stop(srv)
-                await self._start(srv)
-            elif action == "kill":
-                if srv.running is not None:
-                    srv.stopping = True
-                    await srv.running.kill()
-            else:
-                raise RuntimeError_(f"unknown power action {action!r}", 400)
+        try:
+            async with srv.lock:
+                if action in ("start", "restart"):
+                    # "Start anyway" is this request's and this start's: set
+                    # with the lock held, so it cannot leak into another
+                    # request's start, and taken away again below.
+                    srv.over_pool = bool(confirm)
+                if action == "start":
+                    await self._start(srv)
+                elif action == "stop":
+                    await self._stop(srv)
+                elif action == "restart":
+                    await self._stop(srv)
+                    await self._start(srv)
+                elif action == "kill":
+                    if srv.running is not None:
+                        srv.stopping = True
+                        await srv.running.kill()
+                else:
+                    raise RuntimeError_(f"unknown power action {action!r}", 400)
+        finally:
+            # A start that is waiting for a boot slot keeps the answer until
+            # it has started or failed (_start_queued). Anything later -- a
+            # restart after a crash, an auto-start -- never inherits it.
+            if action in ("start", "restart") and srv.uuid not in self.queued:
+                srv.over_pool = False
         return self.describe(srv)
 
     async def _start(self, srv: Server) -> None:
@@ -569,6 +590,7 @@ class Supervisor:
                     srv.console.feed(f"[BlessForge] Could not start: {e}")
                     self.events.emit("status", srv.uuid, state="offline", error=str(e))
         finally:
+            srv.over_pool = False       # one start's answer, now used
             if held:
                 self._hold_slot(srv)
             else:
@@ -588,15 +610,39 @@ class Supervisor:
                 self.boot_slots.release()
         self.booting[srv.uuid] = asyncio.create_task(hold())
 
-    def committed_mb(self, but: str | None = None) -> int:
+    def committed_mb(self, but: str | None = None, pool: str | None = None) -> int:
         """The memory this node has promised: the limits of every server
-        running, booting or waiting to boot."""
+        running, booting or waiting to boot -- of one pool, if named."""
         return sum(limits_of(s.spec)["memory_mb"] for s in self.servers.values()
-                   if s.uuid != but and (s.running is not None or s.uuid in self.queued))
+                   if s.uuid != but and (s.running is not None or s.uuid in self.queued)
+                   and (pool is None or pools.pool_of(s.spec) == pool))
+
+    def _pool_check(self, srv: Server) -> None:
+        """Refuse a start its pool does not hold (agent/pools.py)."""
+        pool = pools.pool_of(srv.spec)
+        if pool == pools.COMMERCIAL and self.cfg.memory_mode == "soft":
+            # The panel does not sell on such a node; if its mode was changed
+            # afterwards, this is where that is caught.
+            raise RuntimeError_(
+                "This machine gives its servers no hard memory limit (memory_mode = "
+                "\"soft\" in agent.toml), so nothing would hold a sold server to its "
+                "size. It was not started.", 409)
+        verdict = self.pools.verdict(pool, self.committed_mb(but=srv.uuid, pool=pool),
+                                     limits_of(srv.spec)["memory_mb"],
+                                     confirm=srv.over_pool)
+        if verdict is None:
+            return
+        if verdict["allowed"]:
+            srv.console.feed("[BlessForge] Started past the house pool, as asked: "
+                             f"{verdict['running_mb'] + verdict['server_mb']} MB of "
+                             f"{verdict['pool_mb']} MB")
+            return
+        raise RuntimeError_(pools.refusal(verdict), 409, pool=verdict)
 
     async def _checks(self, srv: Server) -> None:
         if srv.state == "installing":
             raise RuntimeError_("an install is running on this server", 409)
+        self._pool_check(srv)
         if self.cfg.refuse_overcommit:
             total = _ram_mb()
             need = self.committed_mb(but=srv.uuid) + limits_of(srv.spec)["memory_mb"]
@@ -830,7 +876,14 @@ class Supervisor:
                 await asyncio.sleep(delay)
                 async with srv.lock:
                     if srv.running is None and srv.state == "crashed":
-                        await self._start(srv)
+                        try:
+                            await self._start(srv)
+                        except Exception as e:      # noqa: BLE001 -- nobody is waiting
+                            # Its pool has no room any more, its port is
+                            # taken: say so where somebody will look.
+                            srv.console.feed(f"[BlessForge] Not restarted: {e}")
+                            self.events.emit("status", srv.uuid, state="crashed",
+                                             error=str(e))
             srv.restart_task = asyncio.create_task(later())
 
     async def command(self, uuid: str, line: str) -> None:

@@ -795,6 +795,33 @@ async def _overcommit(server_id: str) -> dict | None:
     return {"committed_mb": committed, "server_mb": mine, "total_mb": total}
 
 
+async def _pool_start(server_id: str) -> tuple[bool, dict | None]:
+    """(whether the server's machine has a RAM split, and what starting it
+    would break -- None if nothing). Asks the machine which servers are up."""
+    from app import pools
+    server = await engine.get_server(server_id)
+    node_id = server.get("node")
+    if not await pools.configured(node_id):
+        return False, None
+    live = await engine.node_live(node_id)
+    if live is None or server_id in live["running"]:
+        # A machine that is not answering refuses the start itself; a server
+        # already up takes nothing new by restarting.
+        return True, None
+    return True, await pools.start_check(node_id, server_id, live["running"],
+                                         kernel=live["kernel"])
+
+
+def _pool_answer(over: dict, detail: str | None = None) -> JSONResponse:
+    from app import pools
+    body: dict = {"detail": detail or pools.start_message(over), "pool": over}
+    if over.get("may_confirm"):
+        # The shape the page already knows how to ask "start anyway?" about.
+        body["overcommit"] = {"committed_mb": over["running_mb"],
+                              "server_mb": over["server_mb"], "total_mb": over["pool_mb"]}
+    return JSONResponse(body, status_code=409)
+
+
 @app.get("/api/nodes/ports")
 async def nodes_ports() -> dict:
     """Host ports other apps hold on the machine a new server would go to,
@@ -805,8 +832,11 @@ async def nodes_ports() -> dict:
 @app.get("/api/nodes/memory")
 async def nodes_memory() -> dict:
     """Committed memory per node -- the running servers' limits -- against
-    its RAM, for the fleet view."""
-    return {"nodes": await engine.nodes_memory()}
+    its RAM, for the fleet view. On a machine with a RAM split: the house's
+    own running servers against the house pool, and nothing about what is
+    sold (app/pools.py)."""
+    from app import pools
+    return {"nodes": await pools.meters(await engine.nodes_memory())}
 
 
 @app.post("/api/instances/{server_id}/action/{action}")
@@ -828,8 +858,23 @@ async def instance_action(server_id: str, action: str, confirm: bool = False) ->
         except Exception:
             pass          # if stats are unreadable, let the start try anyway
 
-    if action == "start_server" and not confirm:
-        # Over the node's RAM: say so and let a person decide.
+    starting = action in ("start_server", "restart_server", "switch_server")
+    pooled, past_pool = False, None
+    if starting:
+        # Its machine's RAM split, if it has one (app/pools.py): a start that
+        # takes the server's pool past its size is refused, or -- for the
+        # house's own, where the kernel holds the pools apart -- asked about.
+        # If the question cannot be asked the start goes on unconfirmed: the
+        # machine checks its pools at every start whatever the panel thinks.
+        try:
+            pooled, past_pool = await _pool_start(server_id)
+        except Exception:
+            pooled, past_pool = False, None
+        if past_pool and not (confirm and past_pool["may_confirm"]):
+            return _pool_answer(past_pool)
+
+    if action == "start_server" and not confirm and not pooled:
+        # No split: the old question, against the machine's whole RAM.
         try:
             over = await _overcommit(server_id)
         except Exception:
@@ -852,7 +897,10 @@ async def instance_action(server_id: str, action: str, confirm: bool = False) ->
         # server reads.
         prepared = await _prepare_for_start(server_id)
     try:
-        await engine.power(server_id, action)
+        # "Start anyway" reaches the machine only as the answer to the
+        # question above -- never because a request happened to carry it.
+        await engine.power(server_id, action, confirm=bool(
+            confirm and past_pool and past_pool["may_confirm"]))
         from app import fleetbus
         fleetbus.publish({"type": "power", "server": server_id, "action": action})
         return {"ok": True, "action": action, "prepared": prepared,
@@ -861,6 +909,11 @@ async def instance_action(server_id: str, action: str, confirm: bool = False) ->
                         "was restarted rather than started -- a plain start "
                         "would have been ignored.") if upgraded else None}
     except engine.EngineError as e:
+        # The machine's own word on its pools: the same answer the check
+        # above gives, for a start that got past it (a race, an older panel).
+        if isinstance(e.body, dict) and isinstance(e.body.get("pool"), dict) \
+                and "may_confirm" in e.body["pool"]:
+            return _pool_answer(e.body["pool"], str(e))
         # Another server holds the port: say which, so the page can offer
         # "Switch to this server" rather than only an error.
         if isinstance(e.body, dict) and (e.body.get("conflict") or e.body.get("next_free")):
@@ -4894,6 +4947,142 @@ async def admin_set_owner(username: str, request: Request,
                              else f"{username} is no longer an owner"),
                      ip=_client_ip(request))
     return {"user": auth.public_user(user)}
+
+
+# --- the config address: the machine's RAM split (app/pools.py) -------------------
+
+async def _owner_with_code(request: Request, body: dict, what: str) -> dict:
+    """The signed-in owner, after a fresh two-factor code from `body`.
+
+    The config address only opens for an owner, and this asks again anyway:
+    the rule is this route's, not the door's. The code must be a new one --
+    the split decides whose memory is whose, and a session left open on a
+    shared computer should not be enough to move it.
+    """
+    from app import access
+    actor = request.state.user
+    if not actor.get("owner"):
+        await auth.audit(actor=actor["username"], action="denied.owner",
+                         detail=f"tried to {what}", ip=_client_ip(request), ok=False)
+        raise HTTPException(status_code=403, detail="Only an owner can do that.")
+    token = _session_token(request) or ""
+    key = auth._token_key(token)
+    try:
+        await access.fresh_code(actor["username"], str(body.get("code") or ""))
+    except auth.AuthError as e:
+        await auth.audit(actor=actor["username"], action="config.pools",
+                         detail=f"{what}: {e}", ip=_client_ip(request), ok=False)
+        if e.status == 403:
+            # As with the owner's password above: whoever is guessing already
+            # holds the session, so a few wrong codes cost them the session.
+            _reauth_misses[key] = _reauth_misses.get(key, 0) + 1
+            if _reauth_misses[key] >= _REAUTH_TRIES:
+                _reauth_misses.pop(key, None)
+                await auth.revoke(token)
+                raise HTTPException(status_code=401,
+                                    detail="Too many wrong codes. Sign in again.")
+        raise HTTPException(status_code=e.status, detail=str(e))
+    _reauth_misses.pop(key, None)
+    return actor
+
+
+async def _pools_live() -> dict[str, dict]:
+    """What each machine's agent says now, asked at once; a machine that
+    does not answer is left out."""
+    from app import nodes as nodes_
+    ids = [n["id"] for n in await nodes_.list_nodes()]
+    found = await asyncio.gather(*(engine.node_live(i, timeout=4) for i in ids))
+    return {i: live for i, live in zip(ids, found) if live}
+
+
+@app.get("/api/config/pools")
+async def config_pools(request: Request) -> dict:
+    """Every machine's memory: installed, kept back, and how the rest is
+    shared between the house's servers and the sold ones."""
+    if not request.state.user.get("owner"):
+        raise HTTPException(status_code=403, detail="Only an owner can see that.")
+    from app import pools
+    return {"nodes": await pools.overview(await _pools_live()),
+            "min_system_mb": pools.MIN_SYSTEM_MB,
+            "cpu_weight_range": list(pools.CPU_WEIGHT_RANGE)}
+
+
+@app.put("/api/config/pools/{node_id}")
+async def config_set_pools(node_id: str, request: Request,
+                           body: dict = Body(...)) -> dict:
+    """Share one machine's memory out: `system_mb`, `headroom_mb`,
+    `house_mb` (the rest is what may be sold), optionally
+    `commercial_cpu_weight`, and `code` -- a fresh two-factor code.
+
+    The machine's size is never taken from the request: its agent is asked,
+    now. Refused if it leaves a pool smaller than what its servers hold.
+    """
+    from app import pools
+    actor = await _owner_with_code(request, body, f"set the RAM split of {node_id}")
+    live = await engine.node_live(node_id)
+    refusal = None
+    if live is None:
+        refusal = (503, "That machine is not answering, so its memory cannot be shared "
+                        "out right now. Try again when its agent is online.")
+    elif not live["supported"]:
+        refusal = (409, "That machine's agent is from before RAM pools and would not "
+                        "hold the split. Update the agent first.")
+    if refusal:
+        await auth.audit(actor=actor["username"], action="config.pools",
+                         detail=f"{node_id}: refused: {refusal[1]}",
+                         ip=_client_ip(request), ok=False)
+        raise HTTPException(status_code=refusal[0], detail=refusal[1])
+    try:
+        change = await pools.set_split(
+            node_id, total_mb=live["total_mb"], system_mb=body.get("system_mb"),
+            headroom_mb=body.get("headroom_mb"), house_mb=body.get("house_mb"),
+            commercial_cpu_weight=body.get("commercial_cpu_weight"),
+            hard_limits=live["memory_mode"] != "soft")
+    except pools.PoolError as e:
+        await auth.audit(actor=actor["username"], action="config.pools",
+                         detail=f"{node_id}: refused: {e}", ip=_client_ip(request),
+                         ok=False)
+        return JSONResponse({"detail": str(e), **e.body}, status_code=e.status)
+    await auth.audit(actor=actor["username"], action="config.pools",
+                     detail=f"{node_id}: {pools.describe(change)}",
+                     ip=_client_ip(request))
+    return {"node": node_id, **change, "agent": await _tell_agent(node_id)}
+
+
+@app.delete("/api/config/pools/{node_id}")
+async def config_clear_pools(node_id: str, request: Request,
+                             body: dict = Body(...)) -> dict:
+    """Take a machine's split away: all of it is the house's again, as
+    before there were pools. Refused while anything sold lives on it."""
+    from app import pools
+    actor = await _owner_with_code(request, body, f"remove the RAM split of {node_id}")
+    try:
+        change = await pools.clear_split(node_id)
+    except pools.PoolError as e:
+        await auth.audit(actor=actor["username"], action="config.pools",
+                         detail=f"{node_id}: refused: {e}", ip=_client_ip(request),
+                         ok=False)
+        return JSONResponse({"detail": str(e), **e.body}, status_code=e.status)
+    await auth.audit(actor=actor["username"], action="config.pools",
+                     detail=f"{node_id}: {pools.describe(change)}",
+                     ip=_client_ip(request))
+    return {"node": node_id, **change, "agent": await _tell_agent(node_id)}
+
+
+async def _tell_agent(node_id: str) -> dict:
+    """Push a machine's split to its agent. If it cannot be told now it
+    asks again by itself the next time it starts; say which happened."""
+    from app import pools
+    async with db.session() as s:
+        from app.db.models import Node
+        node = await s.get(Node, node_id)
+        split = pools.for_agent(node) if node is not None else {"configured": False}
+    answer = await engine.push_pools(node_id, split)
+    if answer is None:
+        return {"told": False, "detail": "The machine did not answer; it picks the "
+                                         "split up the next time its agent starts."}
+    return {"told": True, "kernel": bool(answer.get("kernel")),
+            "kernel_why": answer.get("kernel_why")}
 
 
 @app.delete("/api/admin/users/{username}/2fa")

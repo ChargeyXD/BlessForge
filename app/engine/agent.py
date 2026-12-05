@@ -22,7 +22,7 @@ from typing import Any, AsyncIterator
 import httpx
 from sqlalchemy import select
 
-from app import db
+from app import db, pools
 from app.db.models import Node, Server
 from app.engine.base import EngineError, power_action, required_java_major
 
@@ -38,7 +38,11 @@ def spec_of(row: Server) -> dict:
     from app import config
     return {"uuid": row.uuid, "name": row.name, "port": row.port,
             "java_major": row.java_major, "execution_command": row.execution_command,
-            "memory_mb": int(limits.get("memory_mb") or 2048), "limits": limits,
+            # The same sum the pools count it at (pools.size_of).
+            "memory_mb": pools.size_of(limits), "limits": limits,
+            # Whose memory it draws from (app/pools.py): decided by what the
+            # server is, here, and by nothing a request or a limit can say.
+            "pool": pools.pool_of(row.kind),
             "auto_start": bool(row.auto_start),
             # Port: automatic -- the node picks a free one at each start.
             "port_auto": bool(limits.get("port_auto")),
@@ -204,21 +208,29 @@ class AgentEngine:
                             mc_version: str = "", loader: str = "",
                             java_major: int | None = None,
                             server_id: str | None = None,
-                            limits: dict | None = None) -> str:
+                            limits: dict | None = None,
+                            kind: str = "personal") -> str:
         sid = server_id or str(uuidlib.uuid4())
-        async with db.session() as s:
-            # Servers may share a port (one runs at a time; the node checks
-            # at start), so a port in use is not refused here.
-            row = Server(uuid=sid, kind="personal", node_id=self.node_id,
-                         name=name[:120], port=int(port), template=loader or "",
-                         mc_version=mc_version or "",
-                         java_major=java_major or (required_java_major(mc_version)
-                                                   if mc_version else None),
-                         limits={"memory_mb": int(memory_mb), **(limits or {})},
-                         status="installing")
-            s.add(row)
-            await s.flush()
-            spec = spec_of(row)
+        held = {"memory_mb": int(memory_mb), **(limits or {})}
+        try:
+            async with db.session() as s:
+                # Its pool must have the room, checked with the node's row
+                # locked so two creations cannot share the last of it.
+                await pools.admit(s, node_id=self.node_id, kind=kind,
+                                  new_mb=pools.size_of(held))
+                # Servers may share a port (one runs at a time; the node checks
+                # at start), so a port in use is not refused here.
+                row = Server(uuid=sid, kind=kind, node_id=self.node_id,
+                             name=name[:120], port=int(port), template=loader or "",
+                             mc_version=mc_version or "",
+                             java_major=java_major or (required_java_major(mc_version)
+                                                       if mc_version else None),
+                             limits=held, status="installing")
+                s.add(row)
+                await s.flush()
+                spec = spec_of(row)
+        except pools.PoolError as e:
+            raise EngineError(str(e), e.status, dict(e.body)) from None
         try:
             await self._call("PUT", f"/v1/servers/{sid}", json=spec)
         except EngineError:
@@ -246,8 +258,18 @@ class AgentEngine:
                 await s.delete(row)
 
     async def update_server(self, server_id: str, fields: dict) -> None:
+        try:
+            spec = await self._write(server_id, fields)
+        except pools.PoolError as e:
+            raise EngineError(str(e), e.status, dict(e.body)) from None
+        await self._call("PUT", f"/v1/servers/{server_id}", json=spec)
+
+    async def _write(self, server_id: str, fields: dict) -> dict:
+        """Record the change; returns the spec to push. Nothing is written
+        if the server's pool has no room for a larger container."""
         async with db.session() as s:
             row = await self._row(s, server_id)
+            was = pools.size_of(row.limits)
             port = int(fields.get("server_port") or row.port)
             if fields.get("auto_start") or (row.auto_start and "server_port" in fields):
                 other = (await s.execute(select(Server).where(
@@ -272,13 +294,21 @@ class AgentEngine:
                     raise EngineError(f"cannot change {key}", 400)
             if fields.get("execution_command"):
                 row.status = "ready"
+            # However the size was changed (memory_mb, or inside limits), the
+            # pool is asked about what the row now says.
+            await pools.admit(s, node_id=row.node_id or self.node_id, kind=row.kind,
+                              new_mb=pools.size_of(row.limits), server_uuid=row.uuid,
+                              old_mb=was)
             await s.flush()
-            spec = spec_of(row)
-        await self._call("PUT", f"/v1/servers/{server_id}", json=spec)
+            return spec_of(row)
 
-    async def power(self, server_id: str, action: str) -> None:
+    async def power(self, server_id: str, action: str, confirm: bool = False) -> None:
+        """`confirm`: a person has been told this start takes the house pool
+        past its size and chose to start anyway. The node decides whether
+        that is allowed there (agent/pools.py)."""
         await self._call("POST", f"/v1/servers/{server_id}/power",
-                         json={"action": power_action(action)}, timeout=180)
+                         json={"action": power_action(action),
+                               **({"confirm": True} if confirm else {})}, timeout=180)
         # Whatever the node said a moment ago is about to be wrong.
         held = _stats.get(self.node_id)
         if held is not None:

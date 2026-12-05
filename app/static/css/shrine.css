@@ -852,7 +852,17 @@ html.js-motion .rl-item{animation:inkIn .3s var(--ease-out) both}
    THE PUBLIC STATUS PAGE (/status)
    ============================================================ */
 body.statuspage{min-height:100dvh}
-body.statuspage #status{position:relative;z-index:2}
+body.statuspage #status,body.statuspage #door{position:relative;z-index:2}
+/* the config address's screens (views/config.js) */
+.cfg-head{display:flex;gap:14px 24px;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;margin-bottom:18px}
+.cfg-head h2{margin:0}
+.cfg-head p{margin:4px 0 0;max-width:62ch}
+.cfg-list{display:grid;gap:16px}
+.cfg-note{font-size:12.5px;color:var(--faint);margin:8px 0 0}
+.cfg-sum{font-weight:700;margin:4px 0 12px}
+.cfg-sum.over{color:var(--danger)}
+.cfg-refusal{margin-top:10px;font-size:13px;color:var(--danger);font-weight:700}
+.cfg-refusal ul{margin:6px 0 0 18px;font-weight:400}
 .sp-wrap{max-width:1100px;margin:0 auto;padding:36px 20px 60px}
 .stp-head{display:flex;align-items:flex-end;gap:20px;margin-bottom:26px}
 .stp-head > div{flex:1;min-width:0}

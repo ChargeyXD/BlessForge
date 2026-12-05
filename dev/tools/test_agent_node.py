@@ -1193,6 +1193,135 @@ async def test_committed_memory():
             await until(lambda: all(a.sup.servers[x].running is None for x in (big, small)))
 
 
+# --- 7.55 the RAM pools, at the start ---------------------------------------------------
+
+
+async def test_ram_pools():
+    section("7.55 RAM pools: the machine refuses a start its pool does not hold")
+    from agent import pools as agent_pools
+    h1, h2, h3 = (f"abababab-0000-0000-0000-00000000000{i}" for i in (1, 2, 3))
+    c1, c2 = (f"abababab-0000-0000-0000-0000000000c{i}" for i in (1, 2))
+    split = {"configured": True, "house_mb": 3072, "commercial_mb": 4096,
+             "house_cpu_weight": 100, "commercial_cpu_weight": 200}
+    async with Agent(process_cfg("pools")) as a:
+        c = a.client
+
+        async def start(sid, **body):
+            return await c.post(f"/v1/servers/{sid}/power", json={"action": "start", **body})
+
+        await fake_server(a, h1, 30311, name="House one", memory_mb=2048)
+        await fake_server(a, h2, 30312, name="House two", memory_mb=2048, pool="house")
+        await fake_server(a, h3, 30313, name="House small", memory_mb=1024,
+                          # A limit cannot move a server to the other pool.
+                          limits={"pool": "commercial"})
+        await fake_server(a, c1, 30314, name="Sold one", memory_mb=3072, pool="commercial")
+        await fake_server(a, c2, 30315, name="Sold two", memory_mb=2048, pool="commercial")
+
+        system = (await c.get("/v1/system")).json()
+        check("a node says it knows about pools, and that it has no split yet",
+              system["pools"]["supported"] is True and system["pools"]["configured"] is False
+              and system.get("memory_mode") == "hard", system.get("pools"))
+        r = await start(h1)
+        r2 = await start(h2)
+        check("with no split nothing is refused (the old behaviour)",
+              r.status_code == 200 and r2.status_code == 200, f"{r.text} {r2.text}")
+        await c.post(f"/v1/servers/{h2}/power", json={"action": "stop"})
+        await until(lambda: a.sup.servers[h2].running is None)
+
+        r = await c.put("/v1/pools", json=split)
+        check("the panel's split is taken, and kept on disk",
+              r.status_code == 200 and r.json()["changed"] is True
+              and r.json()["house_mb"] == 3072
+              and json.loads((a.cfg.state_dir / "pools.json").read_text())["commercial_mb"] == 4096,
+              r.text)
+        r = await c.put("/v1/pools", json=split)
+        check("the same split again changes nothing", r.json()["changed"] is False)
+        check("this node counts memory at each start; its kernel does not hold the pools",
+              r.json()["kernel"] is False and r.json()["kernel_why"])
+
+        r = await start(h2)
+        body = r.json()
+        check("a house start past the house pool is refused, with the sums",
+              r.status_code == 409 and body["pool"]["pool"] == "house"
+              and body["pool"]["running_mb"] == 2048 and body["pool"]["server_mb"] == 2048
+              and body["pool"]["pool_mb"] == 3072, r.text)
+        check("...and cannot be confirmed here: nothing would keep it out of sold memory",
+              body["pool"]["may_confirm"] is False and "Stop one first" in body["detail"])
+        r = await start(h2, confirm=True)
+        check("...so `confirm` does not start it either", r.status_code == 409, r.text)
+        r = await start(h3)
+        check("a house server that fits its pool starts (and a limit naming another "
+              "pool is ignored: it is counted with the house)",
+              r.status_code == 200
+              and (await c.get("/v1/system")).json()["pools"]["running_mb"]
+              == {"house": 3072, "commercial": 0}, r.text)
+
+        r = await start(c1)
+        check("sold servers draw on their own pool, untouched by a full house pool",
+              r.status_code == 200, r.text)
+        r = await start(c2)
+        check("a sold server past the commercial pool is refused, confirm or not",
+              r.status_code == 409 and r.json()["pool"]["pool"] == "commercial"
+              and r.json()["pool"]["may_confirm"] is False
+              and (await start(c2, confirm=True)).status_code == 409, r.text)
+        report = (await c.get("/v1/system")).json()["pools"]
+        check("/v1/system reports each pool's running sum and which servers make it",
+              report["running_mb"] == {"house": 3072, "commercial": 3072}
+              and set(report["active"]) == {h1, h3, c1}, report)
+
+        # Where the kernel holds the pools apart, a person may go past the
+        # house pool -- for the start they confirmed, and no other.
+        a.sup.pools.kernel_ok = True
+        r = await start(h2)
+        check("with the kernel holding the pools, the refusal offers `start anyway`",
+              r.status_code == 409 and r.json()["pool"]["may_confirm"] is True
+              and "can start anyway" in r.json()["detail"], r.text)
+        r = await start(h2, confirm=True)
+        check("...and a confirmed start goes ahead", r.status_code == 200, r.text)
+        await until(lambda: a.sup.servers[h2].running is not None)
+        check("...saying so in the server's console",
+              any("past the house pool" in line for line in a.sup.servers[h2].console.lines))
+        check("...and the answer is used up: a restart after a crash, or an auto-start, "
+              "does not inherit it", a.sup.servers[h2].over_pool is False)
+        check("a sold server is never startable past its pool, kernel or not",
+              (await start(c2, confirm=True)).status_code == 409)
+        await c.post(f"/v1/servers/{h2}/power", json={"action": "stop"})
+        await until(lambda: a.sup.servers[h2].running is None)
+        r = await start(h2)
+        check("the `start anyway` was for that start only: the next one asks again",
+              r.status_code == 409, r.text)
+
+        r = await c.put("/v1/pools", json={"configured": True, "house_mb": "lots"})
+        check("a split that cannot be read is not taken: the one in force stays",
+              r.json()["changed"] is False and r.json()["configured"] is True
+              and r.json()["house_mb"] == 3072, r.text)
+        check("pure: no split refuses nothing, and a negative size is not a split",
+              agent_pools.Pools(TMP).verdict("house", 0, 1024) is None
+              and agent_pools.clean({"configured": True, "house_mb": -1,
+                                     "commercial_mb": 5}) is None
+              and agent_pools.clean({}) == {"configured": False})
+        for sid in (h1, h3, c1):
+            await c.post(f"/v1/servers/{sid}/power", json={"action": "stop"})
+        await until(lambda: all(a.sup.servers[x].running is None for x in (h1, h3, c1)))
+
+        # A node switched to soft limits after it was shared out: nothing
+        # would hold a sold server to its size, so none starts.
+        a.sup.cfg.memory_mode = "soft"
+        r, r2 = await start(c1), await start(h3)
+        check("on a node with soft memory limits a sold server does not start; the "
+              "house's still do", r.status_code == 409 and "no hard memory limit" in r.text
+              and r2.status_code == 200, f"{r.text} {r2.text}")
+        a.sup.cfg.memory_mode = "hard"
+        await c.post(f"/v1/servers/{h3}/power", json={"action": "stop"})
+        await until(lambda: a.sup.servers[h3].running is None)
+
+    # The split outlives the agent: a restart with the panel away still holds it.
+    async with Agent(process_cfg("pools")) as b:
+        check("after a restart the agent still holds the split it was given",
+              b.sup.pools.configured and b.sup.pools.size_mb("commercial") == 4096,
+              b.sup.pools.split)
+
+
 # --- 7.6 the panel stays fast with many servers and nodes -------------------------------
 
 
@@ -2016,6 +2145,7 @@ async def main():
     await test_install_slots()
     await test_committed_memory()
     await test_panel_fleet()
+    await test_ram_pools()
     await test_event_drops()
     await test_ping_target()
     await test_disk_watchdog()
