@@ -832,8 +832,8 @@ different kind of account from yours and your friends': a customer cannot sign
 in at the panel, and none of you can sign in at the console.
 
 **How an account is made.** The owner invites an address from the config
-address (Customers), or, with `CUSTOMER_SIGNUP=true`, anybody may ask for one
-at the console. Either way the address is emailed a link that works once, for
+address (Customers, with the page unlocked: see below), or, with new accounts
+switched on, anybody may ask for one at the console. Either way the address is emailed a link that works once, for
 two days, and the password is chosen on the page it opens. No account and no
 password exist for an address until somebody who can read its mail has been
 there, and nobody else ever sets or sees the password. A forgotten password
@@ -958,6 +958,70 @@ What it does not do, so that nobody assumes it:
 - An agent on the development-only process runtime isolates nothing, and the
   config address says that instead.
 
+### Running the business: the config address
+
+Everything that decides what is sold, to whom and for how much is set at the
+**config** address, by the owner and nobody else. None of it needs a restart
+or a deploy. (Taking money is not built yet: plans can be made and priced, and
+the Stripe keys can be put in place ahead of time, but nothing can be bought.)
+
+**Two locks.** The config, dashboard and support addresses do nothing for an
+account without two-factor sign-in except offer to set it up, the owner's
+included; the panel offers it under Settings. Signed in, the owner *reads*
+everything, and *changes* nothing until the page is unlocked with a new code
+from the authenticator app, which lasts ten minutes and can be locked again by
+hand. A few changes ask for a code of their own every time, unlocked or not:
+a key, the switch between Stripe's test and live modes, anything about staff,
+a machine's memory split, giving a customer room and ending their server.
+Five wrong codes in a row end the session.
+
+**Plans, prices and coupons.** A plan is a size (memory, CPU, disk, backups,
+databases). It has a price per currency and billing term, and a price is never
+edited: saying what a plan costs from now on retires the old price and makes a
+new one, so whoever pays the old one is not moved and the past stays readable.
+A plan or coupon that was ever used is taken off offer, never deleted. A
+coupon takes a percentage or an amount off, and no discount can bring a price
+under the **floor**, one setting, which is held when a coupon is made and again
+when one is used. Room can be given to a customer by plan, and they keep the
+size the plan had on that day.
+
+**Settings.** Whether checkout is open, Stripe's mode and publishable keys,
+tax, how long a server is kept after a payment fails, and whether anybody may
+ask for a customer account. Live mode is refused until the live keys are in
+place.
+
+**Mail.** A mail server set here stands in for the `SMTP_*` variables, and the
+two are never mixed: a server typed at config never gets the environment's
+password. Each mail a customer receives has a built-in text, and the owner can
+write their own (a text that loses its link is refused) or go back to the
+built-in one. A test mail says whether the server took it.
+
+**Announcements and maintenance.** One line of plain text at the top of the
+console (and later the storefront), from when to when, shown exactly as typed.
+Maintenance mode is a banner and a closed checkout; servers keep running.
+
+**Legal documents.** Terms, privacy, acceptable use and refunds are published
+as numbered versions. A version is never edited or removed, so what somebody
+agreed to on a given day can always be shown.
+
+**Keys.** The secrets (Stripe's, the mail password, Turnstile, CurseForge, and
+slots for DNS and backup storage) are sealed with a key derived from
+`BLESSFORGE_SECRET` when they are saved, and no page or route gives one back:
+the screen shows that a key is in place, since when, and its last four
+characters. One set here stands in for its environment variable.
+
+**Staff.** Billing and support staff are made at config and nowhere else. A
+new one gets a password the program makes up, shown to the owner once: it has
+to be replaced at the first sign-in, stops working after 72 hours if it was
+not, and two-factor comes before anything else. They can open the dashboard
+and support addresses, not the panel and not config, and the panel neither
+lists them nor can change them. An account has one role.
+
+**The log.** Everything done at config, the dashboard, support, the console
+and the storefront: who changed a price, who was given room, who signed in,
+with the before and after of each change. The panel's own log stays at the
+panel.
+
 ### Updating from 2.1 (Crafty)
 
 2.2 no longer drives Crafty: it runs servers through its own node agent. An
@@ -1046,6 +1110,11 @@ report says every server booted here.
 | `MAX_UPLOAD_MB` | `4096` | Size ceiling for a single imported pack archive |
 | `MAX_UPLOADS` | `12` | Imported archives kept on disk; the oldest are pruned |
 | `UPLOAD_DIR` | `/data/uploads` | Where imported archives are stored |
+
+> **Set at the config address, some of these need no variable.** The mail
+> server and sender, whether anybody may ask for a customer account, the
+> Turnstile pair and the CurseForge key can each be set there instead, and what
+> is set there wins. Each group comes from one place: the variables, or config.
 
 > **`PUBLIC_API_URL` must be reachable from the nodes** — the control plane's
 > WireGuard address, not `127.0.0.1`, which on a node is the node itself.
@@ -1299,6 +1368,7 @@ framework, no bundler:
 index.html          the shell — a <link> for each stylesheet, one module script
 css/theme.css       tokens, ornament, motion — shared with the Project Fox page
 css/app.css         the shell and the screens
+css/shrine.css      the shrine's objects (seals, plaques, the gate), and the business screens
 js/core.js          h(), icons, the API client, toasts, modals, formatting
 js/app.js           the router, the rail, boot
 js/jobs.js          long operations and the activity drawer
@@ -1308,6 +1378,13 @@ js/views/*.js       one module per screen, loaded on demand
 
 Every screen is a dynamic `import()`, so opening the app downloads the shell
 and one view rather than the whole application.
+
+**Looks live in the stylesheets, not in the screens.** The config screens are
+the pattern for everything new: `js/views/config/kit.js` is a small set of
+parts (a page, a card, a table, a row of facts, a form in a dialog), a view
+says only what a thing *is* by class name, and every colour, type size and gap
+comes from a token in `theme.css`. No view sets a style. A new look for those
+screens is then a change to one block of `shrine.css` and the tokens.
 
 **Caching is a header, not a filename.** A `?v=` fingerprint cannot work
 here: a module's own `import './core.js'` carries no query string and nothing
@@ -1378,7 +1455,11 @@ of account; `test_doors_http.py` walks a new public install from the setup
 code to an owner with two-factor on; `test_pools.py` holds the memory split
 to its rules, down to six orders racing for room for three;
 `test_pool_units.py` feeds the root-run pools script every wrong file it could
-be handed. CI also runs the pools on a real kernel (`dev/tools/live_pools.py`:
+be handed. `test_config.py`, `test_catalogue.py`, `test_site.py` and
+`test_staff.py` hold the config address to its rules: the unlock and the codes,
+prices that are never edited, the floor under every discount, sealed keys,
+mail texts, legal versions published eight at once, and that an admin, billing
+staff, support staff and a customer cannot change a price from any address. CI also runs the pools on a real kernel (`dev/tools/live_pools.py`:
 the installer as root, the agent's own code, containers that really take
 memory, and Linux made to choose who gives way). And it runs two customers
 side by side for real (`dev/tools/live_soldnet.py`: the firewall installer as

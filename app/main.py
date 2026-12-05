@@ -5799,8 +5799,10 @@ async def config_customers(request: Request) -> dict:
 @app.post("/api/config/customers/invite")
 async def config_invite(request: Request, body: dict = Body(...)) -> Response:
     """Send an address the link that makes an account. Works with public
-    sign-up closed; needs mail."""
-    actor = _owner_only(request)
+    sign-up closed; needs mail, and the session unlocked: it sends mail in
+    the business's name to an address of the caller's choosing, which a
+    session somebody walked away from should not be able to do."""
+    actor = await _owner_unlocked(request, "invite a customer")
     try:
         address = await accounts.request_signup(body.get("email"), ip=_client_ip(request),
                                                 invited_by=actor)

@@ -362,7 +362,11 @@ async def main(base: pathlib.Path, minecraft: str) -> int:
         status, body = stranger.call("POST", "/api/account/finish",
                                      {"token": token, "password": PW, "display": "Eve"})
         check("the link works once", status in (400, 404, 410), (status, body))
+        locked, _ = config.call("POST", "/api/config/customers/invite", {"email": ben})
+        opened, _ = config.call("POST", "/api/config/unlock", {"code": await phone.code()})
         status, body = config.call("POST", "/api/config/customers/invite", {"email": ben})
+        check("an invitation needs the session unlocked with a new code first",
+              locked == 403 and opened == 200, (locked, opened))
         link_b, token_b = await mailbox.link(ben)
         status2, body2 = console_b.call("POST", "/api/account/finish",
                                         {"token": token_b, "password": PW, "display": "Ben"})

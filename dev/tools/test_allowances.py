@@ -519,14 +519,25 @@ async def main_():
         check("...which the panel's own log does not show",
               status == 200 and [e["action"] for e in body["items"]] == ["panel.marker"],
               (status, [(e["action"], e.get("door")) for e in body.get("items", [])][:12]))
-        status, body = await call("POST", "/api/config/customers/invite", "config", cfg,
-                                  {"email": "New.Person@Example.org"})
+        invite = {"email": "New.Person@Example.org"}
+        locked = await call("POST", "/api/config/customers/invite", "config", cfg, invite)
+        async with db.session() as s:
+            before = (await s.execute(select(OutboundMail).where(
+                OutboundMail.to_addr == "new.person@example.org"))).scalars().all()
+        check("an invitation is mail in the business's name: it is not sent from a session "
+              "that has not been unlocked with a fresh code",
+              locked[0] == 403 and locked[1].get("error") == "locked" and not before, locked)
+        opened = await call("POST", "/api/config/unlock", "config", cfg,
+                            {"code": await new_code()})
+        status, body = await call("POST", "/api/config/customers/invite", "config", cfg, invite)
         async with db.session() as s:
             queued = (await s.execute(select(OutboundMail).where(
                 OutboundMail.to_addr == "new.person@example.org"))).scalars().all()
-        check("the owner invites an address: the link that makes an account is on its way",
-              status == 200 and body.get("email") == "new.person@example.org"
-              and len(queued) == 1, (status, body))
+        check("unlocked, the owner invites an address: the link that makes an account is on "
+              "its way",
+              opened[0] == 200 and status == 200
+              and body.get("email") == "new.person@example.org" and len(queued) == 1,
+              (opened, status, body))
 
         # --- 6. the customer's routes, at the console ---------------------------------
         a, b = await sign_in(ann, "console"), await sign_in(ben, "console")

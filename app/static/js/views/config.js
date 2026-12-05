@@ -21,7 +21,7 @@
 import {
   h, hl, mount, icon, api, toast, toastError, modal, field, pill, bar, ago,
 } from '../core.js';
-import { lockBadge, noteUnlock } from './config/kit.js';
+import { lockBadge, noteUnlock, change } from './config/kit.js';
 
 const gb = (mb) => `${(Number(mb || 0) / 1024).toFixed(1).replace(/\.0$/, '')} GB`;
 const toMb = (value) => Math.round(Number(value) * 1024);
@@ -433,8 +433,8 @@ function inviteRow(data, repaint) {
       if (!address.value.trim()) { address.focus(); return; }
       send.classList.add('busy');
       try {
-        const sent = await api.post('/api/config/customers/invite',
-          { email: address.value.trim() });
+        const sent = await change(() => api.post('/api/config/customers/invite',
+          { email: address.value.trim() }));
         toast(`A link to make an account is on its way to ${sent.email}. It works for `
           + 'two days.', 'ok');
         address.value = '';
