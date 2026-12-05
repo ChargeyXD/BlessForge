@@ -97,6 +97,11 @@ def expected(method, path, door, user):
         return "reached"
     if not user or not surfaces.account_allowed(user, door):
         return 401
+    if door in surfaces.TWO_FACTOR_DOORS and not user.get("two_factor") \
+            and path not in main._ENROLLING:
+        # The business addresses do nothing for an account without
+        # two-factor sign-in except let it be set up.
+        return 403
     if door == "console" and policy.server_id_of(path):
         # The wall (app/wall.py), before any permission: at the console a
         # server is there only if it is sold and the caller's own, and the
@@ -165,6 +170,19 @@ async def run():
         check("once open it stays open, even while the owner's two-factor is off",
               not await auth.owner_ready() and await auth.public_open()
               and await ask("GET", "/api/auth/session", "console") == "reached")
+
+        async def two_factor(name, on):
+            async with db.session() as s:
+                row = (await s.execute(select(User).where(User.username == name))).scalar_one()
+                row.totp_secret = "sealed-secret-for-the-test" if on else None
+                row.totp_enabled_at = db.from_epoch(1_700_000_000) if on else None
+            users[name] = await auth.find_user(name)
+
+        # Whoever works at the business addresses has two-factor on: the
+        # matrix is about the policy. What those addresses do for an account
+        # without it has its own section below.
+        for name in ("owner", "billing", "support"):
+            await two_factor(name, True)
 
         # --- 2. sessions: one per account per door it is allowed at -------------
         sessions = {}       # (name, door) -> cookie header
@@ -237,6 +255,37 @@ async def run():
                           if d != "panel" for _, p in hits))
         check("a member reaches servers at the panel (the matrix is not all refusals)",
               ("GET", f"/api/instances/{SERVER}") in reached_by("member", "panel"))
+
+        # --- the business addresses do nothing without two-factor ------------------
+        gate_wrong, let, asked_gate = [], set(), 0
+        for name in ("owner", "billing", "support"):
+            await two_factor(name, False)
+            for door in sorted(surfaces.TWO_FACTOR_DOORS):
+                cookie = sessions.get((name, door))
+                if not cookie:
+                    continue
+                for method, path in ROUTES:
+                    got = await ask(method, path, door, cookie)
+                    asked_gate += 1
+                    want = expected(method, path, door, users[name])
+                    if got != want:
+                        gate_wrong.append(f"{name}@{door} {method} {path}: {got}, "
+                                          f"expected {want}")
+                    if got == "reached" \
+                            and policy.rule_for(method, path).permission != policy.PUBLIC:
+                        let.add(path)
+            await two_factor(name, True)
+        check("with two-factor off, a session at config, dash or support reaches what "
+              f"sets it up, changes the password or signs out, and nothing else "
+              f"({asked_gate} requests)",
+              not gate_wrong and asked_gate > 1000
+              and let == set(main._ENROLLING) - {"/api/auth/session"},
+              f"{len(gate_wrong)} wrong: " + "; ".join(gate_wrong[:5]) + f"; let: {sorted(let)}")
+        check("...the panel and the console ask no such thing of anybody",
+              surfaces.TWO_FACTOR_DOORS == {"config", "dash", "support"}
+              and ("GET", f"/api/instances/{SERVER}") in reached_by("member", "panel")
+              and not users["member"]["two_factor"] and not users["customer"]["two_factor"]
+              and ("GET", "/api/auth/devices") in reached_by("customer", "console"))
 
         # --- 5. a session is the door's, not the account's ------------------------
         owner_panel = sessions["owner", "panel"].split("=", 1)[1]

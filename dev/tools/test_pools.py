@@ -443,6 +443,17 @@ async def main_():
 
         cfg = await sign_in(owner, "config")
         status, body = await call("GET", "/api/config/pools", "config", cfg)
+        status2, body2 = await put(cfg, code="123456")
+        check("without two-factor on, the config address gives the owner nothing to read "
+              "or set: only the way to turn it on",
+              (status, status2) == (403, 403)
+              and body.get("error") == body2.get("error") == "two_factor_required",
+              (body, body2))
+        setup = await access.begin_setup("chief", PW)
+        secret = setup["secret"]
+        first = access.code_at(secret, time.time())
+        await access.enable("chief", first)
+        status, body = await call("GET", "/api/config/pools", "config", cfg)
         n3 = next((n for n in body.get("nodes", []) if n["node"] == "n3"), {})
         check("the owner reads every machine's split at the config address",
               status == 200 and n3.get("configured") is False
@@ -460,13 +471,6 @@ async def main_():
               and (await put(dep, code="000000"))[0] == 401)
 
         # --- the fresh two-factor code ---------------------------------------------------
-        status, body = await put(cfg, code="123456")
-        check("without two-factor on, the owner is told to turn it on -- not let through",
-              status == 409 and "Turn it on" in body.get("detail", ""), body)
-        setup = await access.begin_setup("chief", PW)
-        secret = setup["secret"]
-        first = access.code_at(secret, time.time())
-        await access.enable("chief", first)
         status, body = await put(cfg)
         check("with no code the split is not set", status == 403, body)
         status, body = await put(cfg, code=first)
@@ -528,7 +532,7 @@ async def main_():
         check("the change is logged with the old figures and the new",
               any("n3: no split -> system 3072 MB, headroom 5120 MB, house 8192 MB, "
                   "commercial 49152 MB of 65536 MB" in d for d in good), good)
-        check("...and so is every refusal, by name", sum(1 for ok, _ in lines if not ok) == 7
+        check("...and so is every refusal, by name", sum(1 for ok, _ in lines if not ok) == 6
               and all(a == "chief" for a in await audit_actors()), lines)
 
         await add_server("n3", "sold-a", 40 * GB, kind="customer")

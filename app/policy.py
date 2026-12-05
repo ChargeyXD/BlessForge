@@ -221,6 +221,16 @@ RULES: list[Rule] = [
     _r("GET", "/api/config/legal/{document}", ADMIN, doors=CONFIG_ONLY),
     _r("POST", "/api/config/legal/{document}", ADMIN, doors=CONFIG_ONLY),
     _r("POST", "/api/config/mail/test", ADMIN, doors=CONFIG_ONLY),
+    # Who works at the business addresses (app/staff.py): every change needs
+    # a fresh code of its own. And the log of what was done at them.
+    _r("GET", "/api/config/staff", ADMIN, doors=CONFIG_ONLY),
+    _r("POST", "/api/config/staff", ADMIN, doors=CONFIG_ONLY),
+    _r("PUT", "/api/config/staff/{username}", ADMIN, doors=CONFIG_ONLY),
+    _r("DELETE", "/api/config/staff/{username}", ADMIN, doors=CONFIG_ONLY),
+    _r("POST", "/api/config/staff/{username}/password", ADMIN, doors=CONFIG_ONLY),
+    _r("DELETE", "/api/config/staff/{username}/2fa", ADMIN, doors=CONFIG_ONLY),
+    _r("DELETE", "/api/config/staff/{username}/sessions", ADMIN, doors=CONFIG_ONLY),
+    _r("GET", "/api/config/log", ADMIN, doors=CONFIG_ONLY),
 
     # --- reading the fleet ---------------------------------------------
     _r("GET", "/api/health", ANY),

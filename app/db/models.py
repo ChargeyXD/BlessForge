@@ -90,6 +90,9 @@ class User(Base):
     scope: Mapped[dict] = mapped_column(JSONType, nullable=False, default=dict)
     locale: Mapped[str] = mapped_column(String(16), nullable=False, default="en")
     must_change: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # When a password somebody else chose stops working (app/staff.py). Only
+    # ever set together with `must_change`; cleared when the holder sets one.
+    password_expires_at: Mapped[dt.datetime | None] = mapped_column(TS)
     failures: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     locked_until: Mapped[dt.datetime | None] = mapped_column(TS)
     last_login: Mapped[dt.datetime | None] = mapped_column(TS)

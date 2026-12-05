@@ -648,9 +648,24 @@ async def main_():
             row.totp_secret, row.totp_enabled_at = None, None
         status, body = await call("POST", "/api/config/unlock", "config", me, {"code": "123456"})
         status2, body2 = await call("GET", "/api/config/unlock", "config", me)
-        check("an owner without two-factor cannot unlock at all, and is told to turn it on",
-              status == 409 and "two-factor" in body["detail"].lower()
-              and body2.get("two_factor") is False and body2["unlocked"] is False, (body, body2))
+        status3, body3 = await call("GET", "/api/auth/2fa", "config", me)
+        status4, body4 = await call("GET", "/api/auth/session", "config", me)
+        check("an owner whose two-factor is off gets nothing at the config address but "
+              "the way to turn it on",
+              (status, status2) == (403, 403)
+              and body.get("error") == body2.get("error") == "two_factor_required"
+              and status3 == 200 and body4["authenticated"] is True
+              and body4["two_factor_required"] is True, (body, body2, body3, body4))
+        token = me.split("=", 1)[1]
+        try:
+            await unlock.open_(token, "chief", "123456")
+            refusal = None
+        except auth.AuthError as e:
+            refusal = (e.status, str(e).lower())
+        check("...and behind the door, an account without two-factor cannot unlock at "
+              "all: the answer is to turn it on, not to skip the question",
+              refusal and refusal[0] == 409 and "two-factor" in refusal[1]
+              and await unlock.until(token) is None, refusal)
 
     passed = sum(out)
     print(f"\n{passed}/{len(out)} checks passed")

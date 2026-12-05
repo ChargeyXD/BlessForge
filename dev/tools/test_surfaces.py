@@ -325,10 +325,15 @@ CONFIG = [pat(m, p) for m, p in (
     ("PUT", "/api/config/notices/{notice_id}"),
     ("DELETE", "/api/config/notices/{notice_id}"),
     ("GET", "/api/config/legal"), ("GET", "/api/config/legal/{document}"),
-    ("POST", "/api/config/legal/{document}"), ("POST", "/api/config/mail/test"))]
+    ("POST", "/api/config/legal/{document}"), ("POST", "/api/config/mail/test"),
+    ("GET", "/api/config/staff"), ("POST", "/api/config/staff"),
+    ("PUT", "/api/config/staff/{username}"), ("DELETE", "/api/config/staff/{username}"),
+    ("POST", "/api/config/staff/{username}/password"),
+    ("DELETE", "/api/config/staff/{username}/2fa"),
+    ("DELETE", "/api/config/staff/{username}/sessions"), ("GET", "/api/config/log"))]
 check("the config address has the RAM split, the customers and their allowances, the "
-      "unlock, the settings, the keys, the catalogue, announcements, legal documents and "
-      "the mail test, for an admin, and nothing else",
+      "unlock, the settings, the keys, the catalogue, announcements, legal documents, "
+      "the mail test, the staff and the log, for an admin, and nothing else",
       sorted((r.method, r.pattern.pattern) for r in at_config) == sorted(CONFIG)
       and all(r.permission == policy.ADMIN and not r.scoped for r in at_config),
       f"{[(r.method, r.pattern.pattern) for r in at_config]}")

@@ -395,6 +395,11 @@ def _walk(site, panel, made):
           and body.get("door") == "config", f"HTTP {status} {config.raw}")
     check("...which is never sent from another site at all (SameSite=Strict)",
           ca.get("samesite", "").lower() == "strict", config.raw)
+    status, body, _ = config.call("GET", "/api/config/pools")
+    status2, _, _ = config.call("GET", "/api/auth/2fa")
+    check("...and config does nothing for an owner without two-factor but let it be set up",
+          status == 403 and body.get("error") == "two_factor_required" and status2 == 200,
+          f"HTTP {status}, {status2}")
 
     console = Jar(site, "console")
     status, body, _ = console.call("GET", "/api/auth/session")

@@ -402,6 +402,7 @@ async def main():
             "SELECT memory_mb, note, plan_id, plan_limits, revoked_at FROM allowances"))).all()
         new_tables = {t for t in ("settings", "secrets", "legal_versions")
                       if (await conn.execute(_t(f"SELECT count(*) FROM {t}"))).scalar() == 0}
+        ends = (await conn.execute(_t("SELECT password_expires_at FROM users"))).scalars().all()
         door = (await conn.execute(_t("SELECT door FROM sessions"))).scalar()
         box = (await conn.execute(_t(
             "SELECT pools_set_at, commercial_cpu_weight, house_reserve_ram_mb "
@@ -475,6 +476,12 @@ async def main():
           old_room)
     check("...and adds the three tables the config panel needs, empty",
           new_tables == {"settings", "secrets", "legal_versions"}, new_tables)
+
+    # --- 8. the upgrade that added staff (0008) ----------------------------------------
+    check("before the upgrade no password has an end date to have",
+          "password_expires_at" not in cols)
+    check("the upgrade gives nobody's password one: every account signs in as it did",
+          len(ends) >= 5 and set(ends) == {None}, ends)
 
     passed = sum(out)
     print(f"\n{passed}/{len(out)} checks passed")

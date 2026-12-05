@@ -404,6 +404,7 @@ def _as_dict(row: User) -> dict[str, Any]:
         "denied": list(row.denied or []),
         "scope": dict(row.scope or {}),
         "must_change": bool(row.must_change),
+        "password_expires": db.epoch(row.password_expires_at),
         "created_at": db.epoch(row.created_at),
         "last_login": db.epoch(row.last_login),
         "failures": int(row.failures or 0),
@@ -440,8 +441,12 @@ async def create_user(*, username: str, password: str, role: str = "member",
                       must_change: bool = True,
                       enforce_policy: bool = True,
                       realm: str = "house", owner: bool = False,
-                      staff: bool = False) -> dict[str, Any]:
+                      staff: bool = False,
+                      good_for: float | None = None) -> dict[str, Any]:
     """Make an account.
+
+    `good_for` (seconds): with `must_change`, how long the password given
+    here signs in before it has to have been replaced (see `set_password`).
 
     `realm` is the kind of account: `house` (the default, and all there was)
     or `customer`. A customer's role is always `customer`, and nothing else
@@ -485,6 +490,8 @@ async def create_user(*, username: str, password: str, role: str = "member",
             denied=[],
             scope=_clean_scope(None if realm == "customer" else scope),
             must_change=bool(must_change),
+            password_expires_at=(db.from_epoch(time.time() + good_for)
+                                 if must_change and good_for else None),
         )
         s.add(row)
         await s.flush()
@@ -640,7 +647,12 @@ async def update_user(username: str, **changes: Any) -> dict[str, Any]:
 
 
 async def set_password(username: str, password: str, *,
-                       must_change: bool = False) -> dict[str, Any]:
+                       must_change: bool = False,
+                       good_for: float | None = None) -> dict[str, Any]:
+    """Set an account's password. `good_for` (seconds) is for a password
+    handed to somebody who must replace it: after that long it no longer
+    signs in. It means nothing without `must_change`, and a password the
+    holder chose never expires."""
     problem = password_problem(password)
     if problem:
         raise AuthError(problem)
@@ -650,6 +662,8 @@ async def set_password(username: str, password: str, *,
             raise AuthError("No such user.", 404)
         row.password_hash = hash_password(password)
         row.must_change = bool(must_change)
+        row.password_expires_at = (db.from_epoch(time.time() + good_for)
+                                   if must_change and good_for else None)
         row.failures = 0
         row.locked_until = None
         await s.flush()
@@ -860,6 +874,21 @@ async def session_counts() -> dict[str, int]:
 
 # --- logging in ---------------------------------------------------------
 
+def _password_lapsed(row: User, now: float) -> bool:
+    """Whether this account's password was handed out, never replaced, and
+    has passed the date it was good until."""
+    return bool(row.must_change) and row.password_expires_at is not None \
+        and (db.epoch(row.password_expires_at) or 0) <= now
+
+
+def password_lapsed(user: dict[str, Any], now: float | None = None) -> bool:
+    """The same, of an account as `find_user` gives it. A session that was
+    opened with such a password while it was still good ends with it."""
+    until = user.get("password_expires")
+    return bool(user.get("must_change")) and until is not None \
+        and until <= (time.time() if now is None else now)
+
+
 async def authenticate(username: str, password: str) -> dict[str, Any]:
     """Check a house account's username and password, with throttling.
 
@@ -883,8 +912,12 @@ async def authenticate(username: str, password: str) -> dict[str, Any]:
                 f"Too many failed attempts. Try again in {wait} minute"
                 f"{'s' if wait != 1 else ''}, or ask an admin to unlock it.", 429)
 
+        # A password somebody else chose, never replaced and past its date,
+        # is a wrong password: same answer, same count, nothing to tell them
+        # apart by. (Checked after the hash, so it takes the same time too.)
         ok = bool(row) and not row.disabled \
-            and verify_password(row.password_hash, password)
+            and verify_password(row.password_hash, password) \
+            and not _password_lapsed(row, now)
         if not ok:
             if row:
                 row.failures = int(row.failures or 0) + 1
@@ -1063,6 +1096,9 @@ audit_actor: contextvars.ContextVar[str] = contextvars.ContextVar("audit_actor",
 # What the panel's own log shows: the panel's, and everything from before
 # there were doors.
 PANEL_LOG = ("", "panel")
+# ...and what the owner reads at the config address: everything that
+# happened at the addresses the business is run from, and at the customers'.
+BUSINESS_LOG = ("config", "dash", "support", "console", "home")
 
 
 async def audit(*, actor: str, action: str, server_id: str = "", detail: str = "",
@@ -1087,10 +1123,12 @@ async def audit(*, actor: str, action: str, server_id: str = "", detail: str = "
         return
 
 
-def _entry(r: AuditEntry) -> dict[str, Any]:
+def _entry(r: AuditEntry, with_door: bool = False) -> dict[str, Any]:
     out = {"at": round(db.epoch(r.at) or 0, 3), "actor": r.actor,
            "action": r.action, "server_id": r.target, "detail": r.detail,
            "ip": r.ip, "ok": bool(r.ok)}
+    if with_door:
+        out["door"] = r.door or ""
     if r.ticket_id:
         out["ticket_id"] = r.ticket_id
     if r.before is not None or r.after is not None:
@@ -1101,9 +1139,11 @@ def _entry(r: AuditEntry) -> dict[str, Any]:
 async def audit_entries(*, limit: int = 200, actor: str = "", action: str = "",
                         server_id: str = "", since: float = 0.0,
                         query: str = "",
-                        doors: tuple[str, ...] | None = None) -> list[dict[str, Any]]:
+                        doors: tuple[str, ...] | None = None,
+                        with_door: bool = False) -> list[dict[str, Any]]:
     """Newest first, filtered in the database. `doors` keeps it to what
-    happened at those addresses (PANEL_LOG for the panel's own log)."""
+    happened at those addresses (PANEL_LOG for the panel's own log);
+    `with_door` says on each entry which address that was."""
     q = select(AuditEntry)
     if doors is not None:
         q = q.where(AuditEntry.door.in_(doors))
@@ -1123,7 +1163,7 @@ async def audit_entries(*, limit: int = 200, actor: str = "", action: str = "",
     q = q.order_by(AuditEntry.at.desc(), AuditEntry.id.desc()).limit(
         max(1, min(int(limit or 200), 2000)))
     async with db.session() as s:
-        return [_entry(r) for r in (await s.execute(q)).scalars().all()]
+        return [_entry(r, with_door) for r in (await s.execute(q)).scalars().all()]
 
 
 async def audit_actions(doors: tuple[str, ...] | None = None) -> list[str]:

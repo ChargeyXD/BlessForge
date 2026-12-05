@@ -4354,6 +4354,8 @@ _NOT_FOUND = "Not found."
 _UNSAFE = ("POST", "PUT", "PATCH", "DELETE")
 # What a session whose password must change may still call.
 _HALF_OPEN = ("/api/auth/password", "/api/auth/session", "/api/auth/logout")
+# What a session at a business address may call before two-factor is on.
+_ENROLLING = _HALF_OPEN + ("/api/auth/2fa", "/api/auth/2fa/setup", "/api/auth/2fa/enable")
 
 
 def _rack_of(server_id: str) -> str | None:
@@ -4520,10 +4522,25 @@ async def _guarded(request: Request, call_next, door: str, method: str,
 
     # A password that must change is a half-open door: allow exactly the
     # calls needed to close it, and nothing else.
-    if user.get("must_change") and path not in _HALF_OPEN:
+    if user.get("must_change"):
+        if via_cookie and auth.password_lapsed(user):
+            # It was handed out, never replaced, and its time is up: the
+            # session it opened ends with it (app/staff.py).
+            await auth.revoke(token)
+            return JSONResponse({"detail": "Sign in to continue.",
+                                 "error": "unauthenticated"}, status_code=401)
+        if path not in _HALF_OPEN:
+            return JSONResponse(
+                {"detail": "Set a new password before continuing.",
+                 "error": "password_change_required"}, status_code=403)
+
+    # The business addresses need two-factor sign-in, of everybody: until
+    # it is on, a session there can set it up and nothing else.
+    if (door in surfaces.TWO_FACTOR_DOORS and not user.get("two_factor")
+            and path not in _ENROLLING):
         return JSONResponse(
-            {"detail": "Set a new password before continuing.",
-             "error": "password_change_required"}, status_code=403)
+            {"detail": "Set up two-factor sign-in before continuing.",
+             "error": "two_factor_required"}, status_code=403)
 
     if permission == policy.DENY:
         return JSONResponse({"detail": "Not found."}, status_code=404)
@@ -4811,13 +4828,17 @@ async def auth_session(request: Request) -> Response:
         await auth.bootstrap()
     token = _session_token(request, door)
     user = await auth.session_user(token, door) if token else None
-    if user and not surfaces.account_allowed(user, door):
+    if user and (not surfaces.account_allowed(user, door) or auth.password_lapsed(user)):
         user = None
     body = {
         "authenticated": bool(user),
         "user": auth.public_user(user) if user else None,
         "csrf": access.csrf_token(token) if user else None,
         "door": door,
+        # This address does nothing for an account without two-factor
+        # sign-in except let it be set up (the guard, above).
+        "two_factor_required": bool(user and door in surfaces.TWO_FACTOR_DOORS
+                                    and not user.get("two_factor")),
         "default_password_in_use": (await auth.using_default_password()
                                     if door == surfaces.PANEL else False),
         # No account exists yet: the panel shows the setup screen instead of
@@ -5434,6 +5455,12 @@ async def _house_account(request: Request, username: str, *,
     target = await auth.find_user(username)
     if not target or (target.get("realm") or surfaces.HOUSE) != surfaces.HOUSE:
         raise HTTPException(status_code=404, detail="No such user.")
+    if target.get("role") in auth.STAFF_ROLES:
+        # Billing and support staff work at the business addresses and are
+        # the owner's to keep, at config (app/staff.py). An admin here who
+        # could set the billing clerk's password, or turn their two-factor
+        # off, would be the billing clerk; so they are not here at all.
+        raise HTTPException(status_code=404, detail="No such user.")
     if change and target.get("owner") and not request.state.user.get("owner"):
         await auth.audit(actor=request.state.user["username"], action="denied.owner",
                          detail=f"tried to change the owner account {target['username']}",
@@ -5448,7 +5475,8 @@ async def admin_users() -> dict:
     # The house's own accounts. Customers are a different kind of account
     # with a different register (the support and config doors); the panel
     # neither lists nor changes them.
-    users = await auth.list_users(realm=surfaces.HOUSE)
+    users = [u for u in await auth.list_users(realm=surfaces.HOUSE)
+             if u["role"] not in auth.STAFF_ROLES]     # the owner's, at config
     counts = await auth.session_counts()      # one query, not one per user
     # What each account owns, against what it may: the register shows it, and
     # an admin deciding on a quota needs the first number to choose the second.
@@ -6423,6 +6451,192 @@ async def config_mail_test(request: Request, body: dict = Body(...)) -> Response
     return JSONResponse({"ok": not why, "problem": why, "mail": await mail.status()})
 
 
+# --- the config address: staff (app/staff.py), and the business's own log -----------
+
+def _staff_refusal(e: Exception) -> HTTPException:
+    return HTTPException(status_code=getattr(e, "status", 400), detail=str(e))
+
+
+async def _staff_change(request: Request, body: dict, what: str) -> dict:
+    """The owner, after a fresh code: every change to who works here needs
+    one of its own, whatever the session's unlock says."""
+    return await _owner_with_code(request, body, what, action="config.staff")
+
+
+@app.get("/api/config/staff")
+async def config_staff(request: Request) -> dict:
+    """Everybody who can open a business address: the owners, and the
+    billing and support staff, with whether each has two-factor on."""
+    if not request.state.user.get("owner"):
+        raise HTTPException(status_code=403, detail="Only an owner can see that.")
+    from app import staff
+    return {"staff": await staff.everyone(),
+            "roles": auth.STAFF_ROLES,
+            "password_hours": staff.PASSWORD_HOURS,
+            # Where each of them signs in, to pass on with the password.
+            "addresses": {door: surfaces.origin(door)
+                          for door in (surfaces.DASH, surfaces.SUPPORT)}}
+
+
+@app.post("/api/config/staff")
+async def config_staff_create(request: Request, body: dict = Body(...)) -> Response:
+    """A new member of staff. The answer holds their first password, made
+    up here and shown this once: they replace it when they first sign in,
+    and then set up two-factor before anything else."""
+    from app import staff
+    try:
+        name = auth.normalise_username(str(body.get("username") or ""))
+        staff._role(body.get("role"))
+    except (auth.AuthError, staff.StaffError) as e:
+        raise _staff_refusal(e)
+    actor = await _staff_change(request, body, f"add {name} to the staff")
+    try:
+        made, password = await staff.create(username=name, role=body.get("role"),
+                                            display=body.get("display") or "")
+    except staff.StaffError as e:
+        await auth.audit(actor=actor["username"], action="config.staff",
+                         detail=f"add {name}: {e}", ip=_client_ip(request), ok=False)
+        raise _staff_refusal(e)
+    await auth.audit(actor=actor["username"], action="config.staff",
+                     detail=f"added {made['username']} to the staff as {made['role']}",
+                     after={"username": made["username"], "role": made["role"]},
+                     ip=_client_ip(request))
+    return JSONResponse({"member": made, "password": password,
+                         "password_hours": staff.PASSWORD_HOURS},
+                        headers={"Cache-Control": "no-store"})
+
+
+@app.put("/api/config/staff/{username}")
+async def config_staff_change(username: str, request: Request,
+                              body: dict = Body(...)) -> dict:
+    """Change a member of staff: which role, the name shown, switched off
+    or on, or a lock from wrong passwords cleared."""
+    from app import staff
+    try:
+        target = await staff._staff(username)
+    except staff.StaffError as e:
+        raise _staff_refusal(e)
+    actor = await _staff_change(request, body, f"change {target['username']}")
+    try:
+        before, after, changed = await staff.change(
+            target["username"], role=body.get("role"), display=body.get("display"),
+            disabled=body.get("disabled"), unlock=body.get("unlock"))
+    except staff.StaffError as e:
+        await auth.audit(actor=actor["username"], action="config.staff",
+                         detail=f"change {target['username']}: {e}",
+                         ip=_client_ip(request), ok=False)
+        raise _staff_refusal(e)
+    kept = ("role", "display", "disabled")
+    await auth.audit(actor=actor["username"], action="config.staff",
+                     detail=f"changed {after['username']}: " + ", ".join(changed),
+                     before={k: before[k] for k in kept}, after={k: after[k] for k in kept},
+                     ip=_client_ip(request))
+    return {"member": after, "changed": changed}
+
+
+@app.post("/api/config/staff/{username}/password")
+async def config_staff_password(username: str, request: Request,
+                                body: dict = Body(...)) -> Response:
+    """A new made-up password for somebody who has lost theirs, shown this
+    once. Every session they had ends."""
+    from app import staff
+    try:
+        target = await staff._staff(username)
+    except staff.StaffError as e:
+        raise _staff_refusal(e)
+    actor = await _staff_change(request, body,
+                                f"replace the password of {target['username']}")
+    try:
+        password, ended = await staff.replace_password(target["username"])
+    except staff.StaffError as e:
+        raise _staff_refusal(e)
+    await auth.audit(actor=actor["username"], action="config.staff",
+                     detail=f"replaced the password of {target['username']}; "
+                            f"{ended} session(s) ended", ip=_client_ip(request))
+    return JSONResponse({"password": password, "password_hours": staff.PASSWORD_HOURS,
+                         "sessions_ended": ended, "member": await staff.one(target["username"])},
+                        headers={"Cache-Control": "no-store"})
+
+
+@app.delete("/api/config/staff/{username}/2fa")
+async def config_staff_two_factor(username: str, request: Request,
+                                  body: dict = Body(...)) -> dict:
+    """Turn a member of staff's two-factor off (a lost phone, no recovery
+    codes). Their sessions end, and the address they next sign in at shows
+    them the setup before anything else."""
+    from app import staff
+    try:
+        target = await staff._staff(username)
+    except staff.StaffError as e:
+        raise _staff_refusal(e)
+    actor = await _staff_change(request, body,
+                                f"reset two-factor for {target['username']}")
+    try:
+        was, ended = await staff.reset_two_factor(target["username"])
+    except staff.StaffError as e:
+        raise _staff_refusal(e)
+    await auth.audit(actor=actor["username"], action="config.staff",
+                     detail=f"reset two-factor for {target['username']} (it was "
+                            f"{'on' if was else 'off'}); {ended} session(s) ended",
+                     ip=_client_ip(request))
+    return {"was_enabled": was, "sessions_ended": ended,
+            "member": await staff.one(target["username"])}
+
+
+@app.delete("/api/config/staff/{username}/sessions")
+async def config_staff_sessions(username: str, request: Request,
+                                body: dict = Body(...)) -> dict:
+    """Sign a member of staff out everywhere."""
+    from app import staff
+    try:
+        target = await staff._staff(username)
+    except staff.StaffError as e:
+        raise _staff_refusal(e)
+    actor = await _staff_change(request, body, f"sign {target['username']} out")
+    ended = await staff.end_sessions(target["username"])
+    await auth.audit(actor=actor["username"], action="config.staff",
+                     detail=f"ended {ended} session(s) of {target['username']}",
+                     ip=_client_ip(request))
+    return {"sessions_ended": ended}
+
+
+@app.delete("/api/config/staff/{username}")
+async def config_staff_remove(username: str, request: Request,
+                              body: dict = Body(...)) -> dict:
+    """Take a member of staff's account away."""
+    from app import staff
+    try:
+        target = await staff._staff(username)
+    except staff.StaffError as e:
+        raise _staff_refusal(e)
+    actor = await _staff_change(request, body, f"remove {target['username']} from the staff")
+    try:
+        was = await staff.remove(target["username"])
+    except staff.StaffError as e:
+        raise _staff_refusal(e)
+    await auth.audit(actor=actor["username"], action="config.staff",
+                     detail=f"removed {was['username']} ({was['role']}) from the staff",
+                     before={"username": was["username"], "role": was["role"]},
+                     ip=_client_ip(request))
+    return {"removed": was["username"]}
+
+
+@app.get("/api/config/log")
+async def config_log(request: Request, limit: int = 200, actor: str = "", action: str = "",
+                     door: str = "", since: float = 0.0, q: str = "") -> dict:
+    """What was done at the addresses the business is run from, and at the
+    customers': who changed a price, who was given room, who signed in.
+    The panel's own log stays at the panel."""
+    if not request.state.user.get("owner"):
+        raise HTTPException(status_code=403, detail="Only an owner can see that.")
+    doors = (door,) if door in auth.BUSINESS_LOG else auth.BUSINESS_LOG
+    return {"items": await auth.audit_entries(limit=min(max(1, limit), 500), actor=actor,
+                                              action=action, since=since, query=q,
+                                              doors=doors, with_door=True),
+            "actions": await auth.audit_actions(doors=auth.BUSINESS_LOG),
+            "doors": list(auth.BUSINESS_LOG)}
+
+
 async def _tell_agent(node_id: str) -> dict:
     """Push a machine's split to its agent. If it cannot be told now it
     asks again by itself the next time it starts; say which happened."""
@@ -6557,7 +6771,8 @@ async def admin_audit(limit: int = 200, actor: str = "", action: str = "",
 async def admin_audit_actions() -> dict:
     return {"actions": await auth.audit_actions(doors=auth.PANEL_LOG),
             "actors": sorted({u["username"]
-                              for u in await auth.list_users(realm=surfaces.HOUSE)})}
+                              for u in await auth.list_users(realm=surfaces.HOUSE)
+                              if u["role"] not in auth.STAFF_ROLES})}
 
 
 # The backdrop, resolved server-side rather than probed from the browser.

@@ -82,6 +82,11 @@ STAFF_ROLES = frozenset({"admin", "billing", "support"})
 # Roles that have any business at the panel: the people who run or look at
 # house servers. Billing and support staff hold no server there.
 PANEL_ROLES = frozenset({"admin", "operator", "member", "guest"})
+# Where the business is run: the money, the customers, their servers under
+# their say-so. A session at one of these does nothing until its account
+# has two-factor sign-in on (the guard in app/main.py); the panel, which is
+# friends and their own servers, leaves that to each account.
+TWO_FACTOR_DOORS = frozenset({"config", "dash", "support"})
 
 LEGACY_COOKIE = "bf_session"
 CSRF_HEADER = "x-bf-csrf"
