@@ -517,21 +517,22 @@ async def main_():
     check("word for word what is already published is not published again",
           r and r[0] == 409 and len(await legal.versions("terms")) == 2, r)
     got = await asyncio.gather(*(legal.publish(
-        "privacy", title="Privacy", body=f"Draft {n}.\n", by=by) for n in range(4)),
+        "privacy", title="Privacy", body=f"Draft {n}.\n", by=by) for n in range(8)),
         return_exceptions=True)
     numbers = sorted(g["version"] for g in got if isinstance(g, dict))
     listed = await legal.versions("privacy")
-    check("four published at once get four different numbers, with no gap",
-          numbers == [1, 2, 3, 4] and [v["version"] for v in listed] == [4, 3, 2, 1]
+    check("eight published at once get eight different numbers, with no gap, and none "
+          "is turned away",
+          numbers == list(range(1, 9)) and [v["version"] for v in listed] == list(range(8, 0, -1))
           and all("body" not in v for v in listed), got)
     seen = await legal.overview()
     check("the overview says each document's current version, who published it and how "
           "many there were, without the text",
           {d["document"]: (d["versions"], (d["current"] or {}).get("version")) for d in seen}
-          == {"terms": (2, 2), "privacy": (4, 4), "acceptable-use": (0, None),
+          == {"terms": (2, 2), "privacy": (8, 8), "acceptable-use": (0, None),
               "refunds": (0, None)}
           and seen[0]["current"]["by"] == "chief" and "body" not in seen[0]["current"]
-          and await legal.current_versions() == {"terms": 2, "privacy": 4}, seen)
+          and await legal.current_versions() == {"terms": 2, "privacy": 8}, seen)
     check("a version that does not exist is not found, whatever is asked for",
           await legal.read("terms", 3) is None and await legal.read("terms", "2") is None
           and await legal.read("terms", True) is None)

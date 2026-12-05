@@ -19,6 +19,7 @@ import re
 from typing import Any
 
 from sqlalchemy import func, select
+from sqlalchemy import text as sql
 from sqlalchemy.exc import IntegrityError
 
 from app import db
@@ -137,6 +138,19 @@ async def publish(document: str, *, title: Any, body: Any, note: Any = "",
     for _ in range(3):
         try:
             async with db.session() as s:
+                # One publisher of a document at a time, so "the next number"
+                # is read and taken in one piece. There may be no row yet to
+                # lock, so it is the database's write lock on SQLite (a write
+                # that changes nothing takes it) and a lock by name on
+                # Postgres. The unique (document, version) below stays as the
+                # last line of defence, not the way two publishers are told
+                # apart.
+                if db.dialect() == "sqlite":
+                    await s.execute(sql("UPDATE legal_versions SET id = id WHERE id = 0"))
+                else:
+                    await s.execute(
+                        sql("SELECT pg_advisory_xact_lock(hashtext(:name))"),
+                        {"name": f"blessforge.legal.{document}"})
                 last = (await s.execute(
                     select(LegalVersion).where(LegalVersion.document == document)
                     .order_by(LegalVersion.version.desc()).limit(1))).scalar_one_or_none()
