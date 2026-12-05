@@ -49,6 +49,20 @@ def spec_of(row: Server) -> dict:
             "port_range": list(config.GAME_PORT_RANGE)}
 
 
+_SET_ASIDE = ("Port {port} is set aside for another server on this machine. Pick "
+              "another one, or use Port: automatic.")
+
+
+async def _set_aside(s, node_id: str, port: int) -> bool:
+    """Whether a sold server on this machine is set to this port. Such a
+    port is that server's alone, running or not: two servers on one port is
+    how the house switches between its own, and across the wall it would be
+    how one server keeps another from starting."""
+    return (await s.execute(select(Server.uuid).where(
+        Server.node_id == node_id, Server.port == int(port),
+        Server.kind == "customer").limit(1))).first() is not None
+
+
 def record_of(row: Server) -> dict:
     limits = dict(row.limits or {})
     return {"server_id": row.uuid, "server_name": row.name, "server_port": row.port,
@@ -209,17 +223,43 @@ class AgentEngine:
                             java_major: int | None = None,
                             server_id: str | None = None,
                             limits: dict | None = None,
-                            kind: str = "personal") -> str:
+                            kind: str = "personal",
+                            allowance: dict | None = None) -> str:
+        """`allowance` ({"id", "user_id"}): the customer's allowance this
+        server is made in (app/allowances.py). It is spent in the same
+        transaction that writes the server, the server is that customer's
+        from the first instant, and its port is one nobody else holds."""
+        from app import allowances
         sid = server_id or str(uuidlib.uuid4())
         held = {"memory_mb": int(memory_mb), **(limits or {})}
+        in_use: set[int] = set()
+        if allowance is not None:
+            # What the machine says is in use right now (other apps too), so
+            # the port chosen below is not one of those. Asked before the
+            # transaction: a node that is slow to answer holds no lock.
+            try:
+                in_use = {int(p["port"]) for p in await self.host_ports("")
+                          if p.get("port")}
+            except Exception:       # noqa: BLE001 -- the start itself is the last word
+                in_use = set()
         try:
             async with db.session() as s:
                 # Its pool must have the room, checked with the node's row
                 # locked so two creations cannot share the last of it.
                 await pools.admit(s, node_id=self.node_id, kind=kind,
-                                  new_mb=pools.size_of(held))
-                # Servers may share a port (one runs at a time; the node checks
-                # at start), so a port in use is not refused here.
+                                  new_mb=pools.size_of(held),
+                                  allowance_id=(allowance or {}).get("id"))
+                room = None
+                if allowance is not None:
+                    room = await allowances.take(
+                        s, allowance_id=allowance["id"], user_id=allowance["user_id"],
+                        node_id=self.node_id, memory_mb=pools.size_of(held))
+                    port = await allowances.free_port(s, self.node_id, in_use)
+                elif await _set_aside(s, self.node_id, int(port)):
+                    raise EngineError(_SET_ASIDE.format(port=int(port)), 409)
+                # The house's servers may share a port among themselves (one
+                # runs at a time; the node checks at start), so a port in use
+                # is not refused here. A sold server's port is never shared.
                 row = Server(uuid=sid, kind=kind, node_id=self.node_id,
                              name=name[:120], port=int(port), template=loader or "",
                              mc_version=mc_version or "",
@@ -228,14 +268,21 @@ class AgentEngine:
                              limits=held, status="installing")
                 s.add(row)
                 await s.flush()
+                if room is not None:
+                    allowances.bind(s, room, row)
+                    await s.flush()
                 spec = spec_of(row)
         except pools.PoolError as e:
+            raise EngineError(str(e), e.status, dict(e.body)) from None
+        except allowances.AllowanceError as e:
             raise EngineError(str(e), e.status, dict(e.body)) from None
         try:
             await self._call("PUT", f"/v1/servers/{sid}", json=spec)
         except EngineError:
-            # Nothing exists on the node, so nothing is left in the panel either.
+            # Nothing exists on the node, so nothing is left in the panel either
+            # (and an allowance it was made in is free again).
             async with db.session() as s:
+                await allowances.unbind(s, sid)
                 row = await s.get(Server, sid)
                 if row is not None:
                     await s.delete(row)
@@ -243,6 +290,7 @@ class AgentEngine:
         return sid
 
     async def delete_server(self, server_id: str, delete_files: bool = True) -> None:
+        from app import allowances
         async with db.session() as s:
             await self._row(s, server_id)
         try:
@@ -253,6 +301,7 @@ class AgentEngine:
             if e.status != 404:
                 raise
         async with db.session() as s:
+            await allowances.unbind(s, server_id)
             row = await s.get(Server, server_id)
             if row is not None:
                 await s.delete(row)
@@ -271,6 +320,15 @@ class AgentEngine:
             row = await self._row(s, server_id)
             was = pools.size_of(row.limits)
             port = int(fields.get("server_port") or row.port)
+            if port != row.port:
+                # A sold server keeps the port it was made with, and nobody
+                # else's server moves onto one (app/wall.py): sharing a port
+                # is how one server stops another.
+                if row.kind == "customer":
+                    raise EngineError("This server's port is the one it was given, "
+                                      "and cannot be changed.", 409)
+                if await _set_aside(s, self.node_id, port):
+                    raise EngineError(_SET_ASIDE.format(port=port), 409)
             if fields.get("auto_start") or (row.auto_start and "server_port" in fields):
                 other = (await s.execute(select(Server).where(
                     Server.node_id == self.node_id, Server.port == port,

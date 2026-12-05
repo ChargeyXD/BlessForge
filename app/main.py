@@ -21,6 +21,7 @@ from app import (
     access,
     accounts,
     addresses,
+    allowances,
     agent_api,
     ai,
     auth,
@@ -51,8 +52,10 @@ from app import (
     roulette,
     specs,
     surfaces,
+    throttle,
     turnstile,
     uploads,
+    wall,
     watcher,
     whitelist,
 )
@@ -732,7 +735,10 @@ async def public_status() -> dict:
 @app.get("/api/admin/status-page")
 async def status_page_settings() -> dict:
     from app import statuspage
-    return await statuspage.settings()
+    out = await statuspage.settings()
+    # The house's servers only, whatever was once stored (app/wall.py).
+    sold = await wall.sold_ids() if out.get("servers") else set()
+    return {**out, "servers": [i for i in out.get("servers") or [] if i not in sold]}
 
 
 @app.post("/api/admin/status-page")
@@ -756,10 +762,12 @@ async def fleet_history(request: Request, hours: int = 24) -> dict:
     from app import history
     from app.db.models import Server
     async with db.session() as s:
-        ids = list((await s.execute(select(Server.uuid))).scalars().all())
+        # The house's servers: a sold one is not in the panel's sums
+        # (app/wall.py).
+        ids = list((await s.execute(select(Server.uuid).where(
+            Server.kind != wall.SOLD))).scalars().all())
     user = getattr(request.state, "user", None)
-    if user:
-        ids = [sid for sid in ids if auth.in_scope(user, sid, _rack_of)]
+    ids = [sid for sid in ids if user and auth.in_scope(user, sid, _rack_of)]
     return await history.fleet(ids, hours)
 
 
@@ -845,9 +853,18 @@ async def nodes_memory() -> dict:
 
 
 @app.post("/api/instances/{server_id}/action/{action}")
-async def instance_action(server_id: str, action: str, confirm: bool = False) -> dict:
+async def instance_action(server_id: str, action: str, request: Request,
+                          confirm: bool = False) -> dict:
     allowed = {"start_server", "stop_server", "restart_server", "kill_server",
                "switch_server"}
+    at_console = _door(request) == surfaces.CONSOLE
+    if at_console:
+        # "Switch" stops whichever server holds this one's port so that this
+        # one can start: the house's way of sharing an address among its own
+        # servers, and never a thing one customer does to another server.
+        # Nor is "start anyway" a customer's to say.
+        allowed.discard("switch_server")
+        confirm = False
     if action not in allowed:
         raise HTTPException(400, f"action must be one of {sorted(allowed)}")
 
@@ -907,7 +924,11 @@ async def instance_action(server_id: str, action: str, confirm: bool = False) ->
         await engine.power(server_id, action, confirm=bool(
             confirm and past_pool and past_pool["may_confirm"]))
         from app import fleetbus
-        fleetbus.publish({"type": "power", "server": server_id, "action": action})
+        fleetbus.publish({"type": "power", "server": server_id, "action": action},
+                         sold=await wall.is_sold(server_id))
+        if at_console:
+            # What was prepared names the machine's Java and its folders.
+            return {"ok": True, "action": action}
         return {"ok": True, "action": action, "prepared": prepared,
                 "upgraded": upgraded,
                 "why": ("This server was already marked as running, so it "
@@ -951,7 +972,10 @@ async def _prepare_for_start(server_id: str) -> dict:
     # out here rather than discovered as a voice chat nobody can reach.
     try:
         from app import voicechat
-        voice = await voicechat.ensure(server_id)
+        # Not for a sold server: it opens the one port it was given, so
+        # there is no second port to find for its voice chat (agent/servers.py).
+        voice = None if await wall.is_sold(server_id) \
+            else await voicechat.ensure(server_id)
         if voice and voice.get("moved_from"):
             out["voice"] = f"voice chat moved to UDP {voice['port']}"
     except Exception:       # noqa: BLE001 -- never a reason not to start
@@ -1621,7 +1645,8 @@ async def fix_java(server_id: str, body: dict = Body(default={})) -> dict:
 @app.get("/api/instances/{server_id}/logs")
 async def instance_logs(server_id: str, lines: int = 300) -> dict:
     try:
-        result = await diagnostics.analyse_logs(server_id, tail_lines=lines)
+        result = await diagnostics.analyse_logs(
+            server_id, tail_lines=max(1, min(int(lines), 5000)))
         return {
             "log_path": result["log_path"],
             "tail": result["log_tail"],
@@ -1643,6 +1668,10 @@ async def instance_logs(server_id: str, lines: int = 300) -> dict:
 # A driver may answer a missing log file with a line of prose rather than an
 # empty list, which would otherwise be rendered as the server's own output.
 _NO_LOG_FILE = "Unable to find file to tail"
+
+
+_CONSOLE_UNREAD = "The console could not be read just now. Trying again."
+_COMMAND_UNSENT = "That command could not be sent. Is the server running?"
 
 
 async def _console_snapshot(server_id: str, source: str = "auto",
@@ -1720,6 +1749,12 @@ async def _socket_user(socket: WebSocket, server_id: str) -> dict | None:
     if not user or not surfaces.account_allowed(user, door):
         await socket.close(code=4401, reason="sign in to continue")
         return None
+    if not await wall.allows(door, user, server_id):
+        # The wall, as in the http guard: not this door's server at all.
+        await auth.audit(actor=user["username"], action="denied.wall",
+                         detail=f"WS {_unnamed_path(door, path, server_id)}", ok=False)
+        await socket.close(code=4404, reason="not found")
+        return None
     permission, scoped = policy.required("GET", path, door)
     if user.get("must_change") or permission == policy.DENY or (
             permission not in (policy.ANY,)
@@ -1773,7 +1808,11 @@ async def console_ws(socket: WebSocket, server_id: str) -> None:
                 await auth.audit(actor=user["username"], action="console.command",
                                  server_id=server_id, detail="console websocket")
             except Exception as e:      # noqa: BLE001 -- told to the one who typed it
-                await socket.send_json({"type": "error", "message": str(e)[:300]})
+                # At the console without the machine's own words, which name
+                # the node and its address.
+                await socket.send_json({"type": "error", "message":
+                                        _COMMAND_UNSENT if _door(socket) == surfaces.CONSOLE
+                                        else str(e)[:300]})
     except (WebSocketDisconnect, RuntimeError, json.JSONDecodeError):
         pass
     finally:
@@ -1822,7 +1861,8 @@ async def console(server_id: str, source: str = "auto") -> dict:
 
 
 @app.get("/api/instances/{server_id}/console/stream")
-async def console_stream(server_id: str, source: str = "auto") -> StreamingResponse:
+async def console_stream(server_id: str, request: Request,
+                         source: str = "auto") -> StreamingResponse:
     """Follow the console live, polled: the fallback for a browser whose
     websocket did not open, and for a driver with no socket of its own.
 
@@ -1837,6 +1877,10 @@ async def console_stream(server_id: str, source: str = "auto") -> StreamingRespo
     Whether the server is running is watched on its own clock beside the
     lines, so output never waits behind it.
     """
+    if source not in ("auto", "buffer", "file"):
+        raise HTTPException(400, "source must be auto, buffer or file")
+    at_console = _door(request) == surfaces.CONSOLE
+
     async def stream():
         status = {"running": None, "changed": False}
 
@@ -1881,7 +1925,8 @@ async def console_stream(server_id: str, source: str = "auto") -> StreamingRespo
                             fresh, reset = lines, True
                         seen = lines
                 except Exception as e:
-                    yield f"data: {json.dumps({'event': 'error', 'message': str(e)})}\n\n"
+                    message = _CONSOLE_UNREAD if at_console else str(e)
+                    yield f"data: {json.dumps({'event': 'error', 'message': message})}\n\n"
                     await asyncio.sleep(5)
                     continue
 
@@ -2911,7 +2956,7 @@ async def fleet_assign(body: dict = Body(...)) -> dict:
 
 
 @app.post("/api/fleet/seen")
-async def fleet_seen(body: dict = Body(...)) -> dict:
+async def fleet_seen(request: Request, body: dict = Body(...)) -> dict:
     """Record what the fleet poll just observed.
 
     The browser reports what it SAW; the timestamp is taken here, from the
@@ -2921,7 +2966,18 @@ async def fleet_seen(body: dict = Body(...)) -> dict:
     items = body.get("items")
     if not isinstance(items, list):
         raise HTTPException(status_code=400, detail="items must be a list")
-    return await fleetgroups.observe(items, bool(body.get("full")))
+    # About the servers this account can see, and back with only those: the
+    # record holds names, and it used to go out whole to anybody signed in.
+    user = request.state.user
+    known = await _known_ids()
+
+    def mine(sid: str) -> bool:
+        return (known is None or sid in known) and auth.in_scope(user, sid, _rack_of)
+
+    items = [i for i in items if isinstance(i, dict)
+             and mine(str(i.get("server_id") or "").strip())]
+    seen = await fleetgroups.observe(items, bool(body.get("full")))
+    return {**seen, "servers": {k: v for k, v in seen["servers"].items() if mine(k)}}
 
 
 # --- the AI, as a quiet assistant to the tuner --------------------------
@@ -3453,6 +3509,23 @@ async def fix_versions(server_id: str, body: dict = Body(...)) -> dict:
         raise _err(e)
 
 
+async def _reachable(request: Request, server_id: str, permission: str) -> None:
+    """A server named in a request's body gets what the guard gives one
+    named in a path: the wall (app/wall.py), the account's scope, and the
+    permission on that server. Refused the way the guard refuses."""
+    user = request.state.user
+    if not await wall.allows(_door(request), user, server_id) \
+            or not auth.in_scope(user, server_id, _rack_of):
+        await auth.audit(actor=user["username"], action="denied.scope",
+                         detail=f"{request.method} {request.url.path} named a "
+                                "server out of reach",
+                         ip=_client_ip(request), ok=False)
+        raise HTTPException(404, "Not found.")
+    if not auth.may(user, permission, server_id):
+        raise HTTPException(
+            403, f"You do not have permission to do that ({permission}).")
+
+
 async def _creation(request: Request, body: dict) -> dict:
     """What every route that makes a server passes down with it: who asked
     (so the server is theirs from the moment it exists, app/ownership.py),
@@ -3504,6 +3577,12 @@ async def install_modpack(request: Request, body: dict = Body(...)) -> dict:
     )
     name = body.get("server_name") or default_name
     target = body.get("server_id")
+    if target is not None:
+        # Over a server that already exists: the same questions the guard
+        # asks of a server named in a path, since this one is named in the
+        # body and the guard never saw it.
+        target = str(target)
+        await _reachable(request, target, "mods.manage")
     made_by = await _creation(request, body)
     job = registry.create(
         "install", f"Install {name}",
@@ -3520,7 +3599,7 @@ async def install_modpack(request: Request, body: dict = Body(...)) -> dict:
             prefer_server_pack=bool(body.get("prefer_server_pack", True)),
             skip_client_only=bool(body.get("skip_client_only", True)),
             motd=body.get("motd"),
-            existing_server_id=body.get("server_id"),
+            existing_server_id=target,
             exclude_files=body.get("exclude_files"),
             disable_files=body.get("disable_files"),
             client_reasons=body.get("client_reasons"),
@@ -4011,37 +4090,59 @@ async def client_scan_apply(server_id: str, body: dict = Body(...)) -> dict:
 # --- jobs --------------------------------------------------------------
 
 
-@app.get("/api/jobs")
-async def list_jobs() -> dict:
-    return {"items": await registry.list()}
+def _job_visible(user: dict, snap: dict, sold: set[str]) -> bool:
+    """May this house account see this job at the panel.
+
+    Never one that was started at another address: what a customer runs at
+    the console, or the owner at config, is not the panel's. Of the panel's
+    own, an admin sees all; anybody else sees what they started and what
+    acts on a server they can reach -- a job's log names files and servers,
+    and "Activity" used to show every one of them to every account.
+    """
+    if (snap.get("door") or "") not in auth.PANEL_LOG:
+        return False
+    if snap.get("server_id") and snap.get("server_id") in sold:
+        # Something the house's own machinery ran on a sold server (a
+        # schedule, a sweep): its title and log name the server, and the
+        # wall (app/wall.py) does not have a way round it through "Activity".
+        return False
+    if user.get("role") == "admin":
+        return True
+    if snap.get("account") and snap.get("account") == user.get("username"):
+        return True
+    sid = snap.get("server_id")
+    return bool(sid) and auth.in_scope(user, sid, _rack_of) \
+        and auth.may(user, "server.view", sid)
 
 
-@app.get("/api/jobs/{job_id}")
-async def get_job(job_id: str) -> dict:
+async def _panel_job(request: Request, job_id: str) -> dict:
     snap = await registry.snapshot(job_id)
-    if not snap:
+    sid = (snap or {}).get("server_id")
+    sold = {sid} if sid and await wall.is_sold(sid) else set()
+    if not snap or not _job_visible(request.state.user, snap, sold):
         raise HTTPException(404, "job not found")
     return snap
 
 
+@app.get("/api/jobs")
+async def list_jobs(request: Request) -> dict:
+    user = request.state.user
+    sold = await wall.sold_ids()
+    return {"items": [j for j in await registry.list() if _job_visible(user, j, sold)]}
+
+
+@app.get("/api/jobs/{job_id}")
+async def get_job(job_id: str, request: Request) -> dict:
+    return await _panel_job(request, job_id)
+
+
 @app.post("/api/jobs/{job_id}/cancel")
-async def cancel_job(job_id: str) -> dict:
-    if not await registry.snapshot(job_id):
-        raise HTTPException(404, "job not found")
+async def cancel_job(job_id: str, request: Request) -> dict:
+    await _panel_job(request, job_id)
     return {"cancelled": await registry.cancel(job_id)}
 
 
-@app.get("/api/jobs/{job_id}/events")
-async def job_events(job_id: str) -> StreamingResponse:
-    """Every frame of a job: a snapshot, then what happens next.
-
-    Works for a job in this process and for one on the worker alike, and
-    for one that was running before this process started -- which is what
-    lets the browser re-attach after the API restarts mid-install.
-    """
-    if not await registry.snapshot(job_id):
-        raise HTTPException(404, "job not found")
-
+def _job_stream(job_id: str) -> StreamingResponse:
     async def stream():
         async for payload in registry.follow(job_id):
             if payload is None:
@@ -4054,6 +4155,18 @@ async def job_events(job_id: str) -> StreamingResponse:
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+@app.get("/api/jobs/{job_id}/events")
+async def job_events(job_id: str, request: Request) -> StreamingResponse:
+    """Every frame of a job: a snapshot, then what happens next.
+
+    Works for a job in this process and for one on the worker alike, and
+    for one that was running before this process started -- which is what
+    lets the browser re-attach after the API restarts mid-install.
+    """
+    await _panel_job(request, job_id)
+    return _job_stream(job_id)
 
 
 # --- static ------------------------------------------------------------
@@ -4372,6 +4485,17 @@ async def _guarded(request: Request, call_next, door: str, method: str,
     if permission == policy.DENY:
         return JSONResponse({"detail": "Not found."}, status_code=404)
 
+    # The wall (app/wall.py), before any permission is weighed: a sold server
+    # is its customer's at the console and is not there at all anywhere else,
+    # whatever the account's role or grants say. The same answer as a server
+    # that does not exist, so asking tells nobody that one does.
+    walled = policy.server_id_of(path)
+    if walled and not await wall.allows(door, user, walled):
+        await auth.audit(actor=user["username"], action="denied.wall",
+                         detail=f"{method} {_unnamed_path(door, path, walled)}",
+                         ip=_client_ip(request), ok=False)
+        return JSONResponse({"detail": "Not found."}, status_code=404)
+
     if permission == policy.ADMIN:
         if user.get("role") != "admin":
             await auth.audit(actor=user["username"], action="denied.admin",
@@ -4400,7 +4524,10 @@ async def _guarded(request: Request, call_next, door: str, method: str,
             return JSONResponse({"detail": "Not found."}, status_code=404)
 
     request.state.user = user
+    auth.audit_actor.set(user["username"])
     response = await call_next(request)
+    if walled and door == surfaces.CONSOLE and response.status_code >= 400:
+        response = await _plain_error(response)
 
     # Record what was done, not what was merely looked at. A log where
     # every poll appears is a log nobody reads.
@@ -4413,6 +4540,62 @@ async def _guarded(request: Request, call_next, door: str, method: str,
                           + (f" (token {token['prefix']}, {token['name']})" if token else ""),
                    ip=_client_ip(request))
     return response
+
+
+def _unnamed_path(door: str | None, path: str, server_id: str) -> str:
+    """A path refused at the wall, as the log keeps it. Away from the
+    console the server it named is left out: the panel's log is read by
+    every admin, and which sold server somebody asked after is not theirs
+    to read there. That somebody asked is."""
+    if door == surfaces.CONSOLE:
+        return path
+    return path.replace(f"/{server_id}", "/(a server that is not the panel's)", 1)
+
+
+_OUR_SIDE = "Something went wrong on our side. Try again in a moment."
+_NO_START = ("This server could not be started just now. That is on our side, not "
+             "yours: please get in touch.")
+
+
+async def _plain_error(response: Response) -> Response:
+    """An error from a route the console shares with the panel, as a
+    customer may hear it.
+
+    Those routes were written for the people who run the house, and their
+    errors say so: which machine did not answer and at what address, which
+    folder, which other server holds a port, how full a pool is. None of
+    that is a customer's. A failure on our side is told as exactly that; a
+    refusal keeps its own words with anything that looks like an address or
+    a folder taken out, and none of the extra fields the panel's pages use
+    (the pool's sums, the server in the way).
+    """
+    status = response.status_code
+    raw = b""
+    chunks = getattr(response, "body_iterator", None)
+    if chunks is not None:
+        async for chunk in chunks:
+            if len(raw) < 65536:
+                raw += chunk if isinstance(chunk, bytes) else str(chunk).encode()
+    else:
+        raw = bytes(getattr(response, "body", b"") or b"")
+    try:
+        body = json.loads(raw.decode("utf-8", "replace") or "{}")
+    except ValueError:
+        body = {}
+    if not isinstance(body, dict):
+        body = {}
+    if status >= 500:
+        out = {"detail": _OUR_SIDE, "error": "unavailable"}
+    elif any(k in body for k in ("pool", "overcommit", "conflict", "taken", "next_free")):
+        out = {"detail": _NO_START, "error": "unavailable"}
+    else:
+        detail = body.get("detail")
+        out = {"detail": _ADDRESSY.sub("[...]", detail)[:300]
+               if isinstance(detail, str) and detail else "That could not be done."}
+        for key in ("error", "needs"):
+            if isinstance(body.get(key), str):
+                out[key] = body[key][:64]
+    return JSONResponse(out, status_code=status)
 
 
 _ACTION_NAMES = [
@@ -4802,6 +4985,215 @@ async def auth_devices_end_others(request: Request) -> dict:
     return {"ok": True, "ended": ended}
 
 
+# --- the console: what a customer has, and making a server in it --------------
+#
+# Everything here is about the caller's own account: the allowance or the
+# server named in the path is looked up as THEIRS, and anybody else's is
+# "no such thing". Where and how large a server is comes from the
+# allowance's row, never from the request.
+
+_SERVER_NAME = re.compile(r"[^\x00-\x1f\x7f]{1,60}")
+
+
+def _customer(request: Request) -> dict:
+    user = request.state.user
+    if (user.get("realm") or "house") != "customer":
+        raise HTTPException(status_code=404, detail=_NOT_FOUND)
+    return user
+
+
+def _build_request(body: dict) -> dict:
+    """The three things a customer chooses about a new server, checked."""
+    from app import templates
+    name = " ".join(str(body.get("name") or "").split())
+    if not _SERVER_NAME.fullmatch(name):
+        raise HTTPException(400, "Give the server a name, up to 60 characters.")
+    family = loaders.family_of(str(body.get("loader") or ""))
+    try:
+        templates.get(family)
+    except ValueError:
+        raise HTTPException(400, "That is not a kind of server that can be made here.")
+    version = str(body.get("minecraft") or "").strip()
+    if not re.fullmatch(r"\d+\.\d+(\.\d+)?", version):
+        raise HTTPException(400, "That is not a Minecraft version.")
+    return {"name": name, "loader": family, "mc_version": version}
+
+
+async def _build_limit(user: dict) -> None:
+    wait = await throttle.attempt(throttle.BUILD_ACCOUNT, user["username"])
+    if wait:
+        raise HTTPException(429, "That is a lot of new servers in an hour. Try again "
+                                 f"{throttle.words(wait)}.")
+
+
+async def _own_servers(user: dict, live: bool = False) -> list[dict]:
+    """A customer's servers, as the console shows them: what they chose, the
+    address players join by, and (with `live`) what each is doing. Nothing
+    about the machine: not its name, not a folder, not the house's limits."""
+    from app.db.models import Server
+    from sqlalchemy import select
+    async with db.session() as s:
+        rows = (await s.execute(select(Server).where(
+            Server.kind == wall.SOLD, Server.owner_id == user["id"])
+            .order_by(Server.created_at, Server.uuid))).scalars().all()
+    host = await addresses.panel_default()
+    out = [{"server_id": r.uuid, "name": r.name, "loader": r.template,
+            "minecraft": r.mc_version, "port": r.port,
+            "address": f"{host}:{r.port}" if host else "",
+            "memory_mb": int((r.limits or {}).get("memory_mb") or 0),
+            "created": db.epoch(r.created_at),
+            "installing": r.status == "installing"} for r in rows]
+    if live and out:
+        states = await asyncio.gather(*(_own_state(x["server_id"]) for x in out))
+        for x, state in zip(out, states):
+            x.update(state)
+    return out
+
+
+async def _own_state(server_id: str) -> dict:
+    """One word for what a customer's server is doing, and who is on."""
+    try:
+        stats = await asyncio.wait_for(engine.get_stats(server_id), _FLEET_TIMEOUT)
+    except Exception:       # noqa: BLE001 -- "unknown" is an answer, an error is not
+        return {"state": "unknown", "online": 0, "max": None, "started": None}
+    if stats.get("node_down"):
+        return {"state": "unknown", "online": 0, "max": None, "started": None}
+    if stats.get("running"):
+        state = "starting" if stats.get("state") in ("starting", "queued") else "running"
+    else:
+        state = "crashed" if stats.get("crashed") else "stopped"
+    return {"state": state, "online": int(stats.get("online") or 0) if state == "running" else 0,
+            "max": stats.get("max") if state == "running" else None,
+            "started": stats.get("started") if stats.get("running") else None}
+
+
+@app.get("/api/console/overview")
+async def console_overview(request: Request) -> Response:
+    """What this customer has: their allowances and their servers."""
+    user = _customer(request)
+    return JSONResponse({"allowances": await allowances.of_customer(user["id"]),
+                         "servers": await _own_servers(user, live=True)},
+                        headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/console/servers/{server_id}")
+async def console_server(server_id: str, request: Request) -> Response:
+    """One of this customer's servers."""
+    user = _customer(request)
+    mine = next((x for x in await _own_servers(user) if x["server_id"] == server_id),
+                None)
+    if mine is None:
+        raise HTTPException(404, "Not found.")
+    mine.update(await _own_state(server_id))
+    mine["may"] = sorted(auth.effective_permissions(user, server_id))
+    return JSONResponse({"server": mine}, headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/console/loaders")
+async def console_loaders(request: Request) -> dict:
+    """What kinds of server can be made, and for which Minecraft versions."""
+    _customer(request)
+    try:
+        return {"items": await loaders.catalogue()}
+    except Exception as e:
+        raise _err(e)
+
+
+@app.post("/api/console/allowances/{allowance_id}/server")
+async def console_make_server(allowance_id: int, request: Request,
+                              body: dict = Body(...)) -> dict:
+    """Make the server an allowance is for: a name, a loader and a
+    Minecraft version. Its size, machine and port are the allowance's."""
+    user = _customer(request)
+    want = _build_request(body)
+    try:
+        room = await allowances.get(allowance_id, user["id"])
+    except allowances.AllowanceError as e:
+        raise HTTPException(e.status, str(e))
+    if room["server_id"]:
+        raise HTTPException(409, "A server has already been made in this allowance.")
+    await _build_limit(user)
+    job = registry.create("provision", f"Create {want['name']}", server_name=want["name"])
+    await registry.submit(job, "create_server", **dict(
+        **want, created_by=user["username"],
+        allowance={k: room[k] for k in ("id", "user_id", "node", "memory_mb")}))
+    return {"job_id": job.id}
+
+
+@app.post("/api/console/servers/{server_id}/start-over")
+async def console_start_over(server_id: str, request: Request,
+                             body: dict = Body(...)) -> dict:
+    """Start a server again from nothing: the old one and all its files go,
+    and a new one is made in the same allowance. The server's name must be
+    typed out, and it must be stopped."""
+    user = _customer(request)
+    room = await allowances.of_server(server_id)
+    mine = next((x for x in await _own_servers(user) if x["server_id"] == server_id), None)
+    if room is None or mine is None or room["user_id"] != user["id"]:
+        raise HTTPException(404, "Not found.")
+    if str(body.get("confirm") or "").strip() != mine["name"]:
+        raise HTTPException(400, "Type the server's name to confirm.")
+    want = _build_request({"name": body.get("name") or mine["name"], **{
+        k: body.get(k) for k in ("loader", "minecraft")}})
+    try:
+        if (await engine.get_stats(server_id)).get("running"):
+            raise HTTPException(409, "Stop the server first.")
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise _err(e)
+    await _build_limit(user)
+    job = registry.create("provision", f"Start {want['name']} over",
+                          server_id=server_id, server_name=want["name"])
+    await registry.submit(job, "start_over", server_id=server_id, **dict(
+        **want, created_by=user["username"],
+        allowance={k: room[k] for k in ("id", "user_id", "node", "memory_mb")}))
+    return {"job_id": job.id}
+
+
+_ADDRESSY = re.compile(r"(?:[a-z][a-z0-9+.-]*://\S+)|(?:(?<![\w.])/(?:[\w.@+-]+/)+[\w.@+-]*)"
+                       r"|(?:\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b)", re.I)
+
+
+def _customer_job(snap: dict) -> dict:
+    """A job as its customer may see it: what it is doing and how it ended.
+    Not its log, and not a failure's raw text -- those name machines,
+    addresses and folders that are the house's."""
+    error = snap.get("error")
+    if error:
+        error = _ADDRESSY.sub("[...]", str(error))[:300]
+    result = snap.get("result") if isinstance(snap.get("result"), dict) else {}
+    return {"id": snap.get("id"), "kind": snap.get("kind"), "title": snap.get("title"),
+            "server_id": snap.get("server_id"), "server_name": snap.get("server_name"),
+            "status": snap.get("status"), "step": snap.get("step"),
+            "percent": snap.get("percent"), "error": error,
+            "created": snap.get("created"), "finished": snap.get("finished"),
+            "result": {k: result[k] for k in ("server_id", "name", "loader", "minecraft")
+                       if k in result}}
+
+
+async def _own_job(request: Request, job_id: str) -> dict:
+    user = _customer(request)
+    snap = await registry.snapshot(job_id)
+    if not snap or snap.get("door") != surfaces.CONSOLE \
+            or snap.get("account") != user["username"]:
+        raise HTTPException(404, "job not found")
+    return snap
+
+
+@app.get("/api/console/jobs")
+async def console_jobs(request: Request) -> dict:
+    user = _customer(request)
+    return {"items": [_customer_job(j) for j in await registry.list()
+                      if j.get("door") == surfaces.CONSOLE
+                      and j.get("account") == user["username"]][:50]}
+
+
+@app.get("/api/console/jobs/{job_id}")
+async def console_job(job_id: str, request: Request) -> dict:
+    return _customer_job(await _own_job(request, job_id))
+
+
 # --- two-factor sign-in and API tokens (your own) ----------------------------
 
 
@@ -4951,9 +5343,13 @@ async def admin_node_system(node_id: str) -> dict:
     if drv is None or not hasattr(drv, "_call"):
         raise HTTPException(404, "no such node")
     try:
-        return await drv._call("GET", "/v1/system", timeout=15)
+        system = dict(await drv._call("GET", "/v1/system", timeout=15))
     except Exception as e:
         raise _err(e)
+    # The machine, not the business: how much memory is sold and how much of
+    # it is running is the owner's to read, at config (app/pools.py).
+    system.pop("pools", None)
+    return system
 
 
 async def _house_account(request: Request, username: str, *,
@@ -5130,7 +5526,8 @@ async def admin_set_owner(username: str, request: Request,
 
 # --- the config address: the machine's RAM split (app/pools.py) -------------------
 
-async def _owner_with_code(request: Request, body: dict, what: str) -> dict:
+async def _owner_with_code(request: Request, body: dict, what: str,
+                           action: str = "config.pools") -> dict:
     """The signed-in owner, after a fresh two-factor code from `body`.
 
     The config address only opens for an owner, and this asks again anyway:
@@ -5149,7 +5546,7 @@ async def _owner_with_code(request: Request, body: dict, what: str) -> dict:
     try:
         await access.fresh_code(actor["username"], str(body.get("code") or ""))
     except auth.AuthError as e:
-        await auth.audit(actor=actor["username"], action="config.pools",
+        await auth.audit(actor=actor["username"], action=action,
                          detail=f"{what}: {e}", ip=_client_ip(request), ok=False)
         if e.status == 403:
             # As with the owner's password above: whoever is guessing already
@@ -5247,6 +5644,127 @@ async def config_clear_pools(node_id: str, request: Request,
                      detail=f"{node_id}: {pools.describe(change)}",
                      ip=_client_ip(request))
     return {"node": node_id, **change, "agent": await _tell_agent(node_id)}
+
+
+# --- customers and their allowances (the owner, at config) --------------------
+#
+# Until billing exists this is how a customer comes to have a server: the
+# owner invites an address (or the person signs up), and gives the account
+# an allowance -- room for one server of a fixed size on one machine.
+
+
+def _owner_only(request: Request) -> dict:
+    actor = request.state.user
+    if not actor.get("owner"):
+        raise HTTPException(status_code=403, detail="Only an owner can see that.")
+    return actor
+
+
+@app.get("/api/config/customers")
+async def config_customers(request: Request) -> dict:
+    """Every customer account and every allowance, with whether new
+    accounts are open and whether mail can go out."""
+    _owner_only(request)
+    return {"customers": await allowances.customers(),
+            "allowances": await allowances.everything(),
+            "signup": {"open": accounts.signup_open(),
+                       "switch": bool(config.CUSTOMER_SIGNUP),
+                       "problem": accounts.links_problem()},
+            "mail": await mail.status(),
+            "sizes": {"min_mb": allowances.MIN_MB, "max_mb": allowances.MAX_MB}}
+
+
+@app.post("/api/config/customers/invite")
+async def config_invite(request: Request, body: dict = Body(...)) -> Response:
+    """Send an address the link that makes an account. Works with public
+    sign-up closed; needs mail."""
+    actor = _owner_only(request)
+    try:
+        address = await accounts.request_signup(body.get("email"), ip=_client_ip(request),
+                                                invited_by=actor)
+    except (auth.AuthError, mail.MailError) as e:
+        return _account_refusal(e)
+    return JSONResponse({"ok": True, "email": address})
+
+
+@app.post("/api/config/allowances")
+async def config_grant(request: Request, body: dict = Body(...)) -> Response:
+    """Give a customer room for one server: `customer_id`, `node`,
+    `memory_mb`, an optional `note`, and `code` -- a fresh two-factor code.
+    Refused when the machine's commercial pool cannot hold it."""
+    from app import pools
+    actor = await _owner_with_code(request, body, "grant an allowance",
+                                   action="config.allowance")
+    try:
+        made = await allowances.grant(
+            customer_id=body.get("customer_id") or 0, node_id=str(body.get("node") or ""),
+            memory_mb=body.get("memory_mb"), note=str(body.get("note") or ""),
+            granted_by=actor)
+    except (allowances.AllowanceError, pools.PoolError, TypeError, ValueError) as e:
+        await auth.audit(actor=actor["username"], action="config.allowance",
+                         detail=f"refused: {e}", ip=_client_ip(request), ok=False)
+        return JSONResponse({"detail": str(e), **getattr(e, "body", {})},
+                            status_code=getattr(e, "status", 400))
+    await auth.audit(actor=actor["username"], action="config.allowance",
+                     detail=f"gave customer #{body.get('customer_id')} room for one "
+                            f"{made['memory_mb']} MB server on {made['node']} "
+                            f"(allowance {made['id']})", ip=_client_ip(request))
+    return JSONResponse({"allowance": made})
+
+
+@app.delete("/api/config/allowances/{allowance_id}")
+async def config_revoke(allowance_id: int, request: Request,
+                        body: dict = Body(...)) -> Response:
+    """Take an unused allowance back. One with a server in it is refused
+    here; ending the server is the route below."""
+    actor = await _owner_with_code(request, body, f"take back allowance {allowance_id}",
+                                   action="config.allowance")
+    try:
+        gone = await allowances.revoke(allowance_id)
+    except allowances.AllowanceError as e:
+        await auth.audit(actor=actor["username"], action="config.allowance",
+                         detail=f"{allowance_id}: refused: {e}", ip=_client_ip(request),
+                         ok=False)
+        return JSONResponse({"detail": str(e), **e.body}, status_code=e.status)
+    await auth.audit(actor=actor["username"], action="config.allowance",
+                     detail=f"took back allowance {allowance_id} ({gone['memory_mb']} MB "
+                            f"on {gone['node']})", ip=_client_ip(request))
+    return JSONResponse({"ok": True})
+
+
+@app.delete("/api/config/allowances/{allowance_id}/server")
+async def config_end_server(allowance_id: int, request: Request,
+                            body: dict = Body(...)) -> Response:
+    """End the server in an allowance: stop it and delete it, files and
+    all. The allowance stays (take it back afterwards if that is the
+    point). Needs the server's name typed out, and a fresh code."""
+    actor = await _owner_with_code(request, body, f"end the server in allowance "
+                                   f"{allowance_id}", action="config.allowance")
+    room = next((a for a in await allowances.everything() if a["id"] == allowance_id), None)
+    if room is None or not room["server_id"]:
+        raise HTTPException(status_code=404, detail="No server in that allowance.")
+    if str(body.get("confirm") or "").strip() != (room["server_name"] or ""):
+        raise HTTPException(status_code=400, detail="Type the server's name to confirm.")
+    sid = room["server_id"]
+    try:
+        try:
+            if (await engine.get_stats(sid)).get("running"):
+                await engine.power(sid, "kill")
+        except Exception:           # noqa: BLE001 -- the delete below stops it too
+            pass
+        await engine.delete_server(sid, delete_files=True)
+        from app import ownership
+        await ownership.release(sid)
+    except Exception as e:
+        await auth.audit(actor=actor["username"], action="config.allowance",
+                         server_id=sid, detail=f"ending the server failed: {e}",
+                         ip=_client_ip(request), ok=False)
+        raise _err(e)
+    await auth.audit(actor=actor["username"], action="config.allowance", server_id=sid,
+                     detail=f"ended the server in allowance {allowance_id} "
+                            f"({room['server_name']}); its files were deleted",
+                     ip=_client_ip(request))
+    return JSONResponse({"ok": True})
 
 
 async def _tell_agent(node_id: str) -> dict:

@@ -272,7 +272,8 @@ async def main_():
     check("the overview: per pool its size, what is allotted, running and free",
           view["pools"]["commercial"] == {"servers": 3, "allotted_mb": 12 * GB,
                                           "largest_mb": 6 * GB, "size_mb": 12 * GB,
-                                          "running_mb": 6 * GB, "free_mb": 0}
+                                          "running_mb": 6 * GB, "promised_mb": 0,
+                                          "free_mb": 0}
           and view["pools"]["house"]["allotted_mb"] == 32 * GB
           and view["pools"]["house"]["running_mb"] == 10 * GB
           and view["pools"]["house"]["free_mb"] == 0 and view["kernel"] is False, view["pools"])

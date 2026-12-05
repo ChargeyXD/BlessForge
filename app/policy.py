@@ -60,6 +60,13 @@ PANEL_ONLY = frozenset({surfaces.PANEL})
 SIGN_IN = surfaces.SIGN_IN
 CONFIG_ONLY = frozenset({surfaces.CONFIG})
 CONSOLE_ONLY = frozenset({surfaces.CONSOLE})
+# A server's own routes that its customer has at the console as well as the
+# house has at the panel. Which SERVERS each door has is not decided here
+# but by the wall (app/wall.py): the panel's are the house's, the console's
+# are the signed-in customer's own, and the two sets never meet. A route is
+# added to this set only after it has been read for what it says about the
+# machine and about other servers.
+PANEL_AND_CONSOLE = frozenset({surfaces.PANEL, surfaces.CONSOLE})
 EVERYWHERE = frozenset(surfaces.ALL)
 
 
@@ -131,6 +138,16 @@ RULES: list[Rule] = [
     _r("POST", "/api/account/reset", PUBLIC, doors=CONSOLE_ONLY),
     _r("POST", "/api/account/reset/finish", PUBLIC, doors=CONSOLE_ONLY),
 
+    # --- the console: a customer's allowances, and making a server in one
+    # (the routes look everything up as the caller's own) ----------------
+    _r("GET", "/api/console/overview", ANY, doors=CONSOLE_ONLY),
+    _r("GET", "/api/console/loaders", ANY, doors=CONSOLE_ONLY),
+    _r("POST", "/api/console/allowances/{allowance_id}/server", ANY, doors=CONSOLE_ONLY),
+    _r("GET", "/api/console/servers/{server_id}", ANY, doors=CONSOLE_ONLY),
+    _r("POST", "/api/console/servers/{server_id}/start-over", ANY, doors=CONSOLE_ONLY),
+    _r("GET", "/api/console/jobs", ANY, doors=CONSOLE_ONLY),
+    _r("GET", "/api/console/jobs/{job_id}", ANY, doors=CONSOLE_ONLY),
+
     # --- the node agents (node token, checked in the route) -------------
     _r("GET", "/api/agent/servers", NODE),
     _r("POST", "/api/agent/events", NODE),
@@ -164,6 +181,13 @@ RULES: list[Rule] = [
     _r("GET", "/api/config/pools", ADMIN, doors=CONFIG_ONLY),
     _r("PUT", "/api/config/pools/{node_id}", ADMIN, doors=CONFIG_ONLY),
     _r("DELETE", "/api/config/pools/{node_id}", ADMIN, doors=CONFIG_ONLY),
+    # Customers and their allowances. ADMIN is the floor: each route asks for
+    # the owner, and the ones that change something for a fresh code.
+    _r("GET", "/api/config/customers", ADMIN, doors=CONFIG_ONLY),
+    _r("POST", "/api/config/customers/invite", ADMIN, doors=CONFIG_ONLY),
+    _r("POST", "/api/config/allowances", ADMIN, doors=CONFIG_ONLY),
+    _r("DELETE", "/api/config/allowances/{allowance_id}", ADMIN, doors=CONFIG_ONLY),
+    _r("DELETE", "/api/config/allowances/{allowance_id}/server", ADMIN, doors=CONFIG_ONLY),
 
     # --- reading the fleet ---------------------------------------------
     _r("GET", "/api/health", ANY),
@@ -182,8 +206,10 @@ RULES: list[Rule] = [
     # --- one server: power ---------------------------------------------
     _r("GET", "/api/instances/{server_id}", "server.view", True),
     _r("DELETE", "/api/instances/{server_id}", "server.delete", True),
-    _r("POST", "/api/instances/{server_id}/action/{action}", "server.power", True),
-    _r("GET", "/api/instances/{server_id}/stats", "server.view", True),
+    _r("POST", "/api/instances/{server_id}/action/{action}", "server.power", True,
+       doors=PANEL_AND_CONSOLE),
+    _r("GET", "/api/instances/{server_id}/stats", "server.view", True,
+       doors=PANEL_AND_CONSOLE),
     _r("GET", "/api/instances/{server_id}/history", "server.view", True),
     _r("GET", "/api/instances/{server_id}/jar", "server.view", True),
     _r("GET", "/api/instances/{server_id}/voicechat", "server.view", True),
@@ -205,14 +231,20 @@ RULES: list[Rule] = [
     _r("POST", "/api/instances/{server_id}/worlds/reset", "server.delete", True),
 
     # --- console --------------------------------------------------------
-    _r("GET", "/api/instances/{server_id}/console", "console.read", True),
-    _r("GET", "/api/instances/{server_id}/console/socket", "console.read", True),
-    _r("GET", "/api/instances/{server_id}/console/stream", "console.read", True),
+    _r("GET", "/api/instances/{server_id}/console", "console.read", True,
+       doors=PANEL_AND_CONSOLE),
+    _r("GET", "/api/instances/{server_id}/console/socket", "console.read", True,
+       doors=PANEL_AND_CONSOLE),
+    _r("GET", "/api/instances/{server_id}/console/stream", "console.read", True,
+       doors=PANEL_AND_CONSOLE),
     # The websocket the browser follows the console on (checked in the
     # handler itself: a websocket never passes through the http guard).
-    _r("GET", "/api/instances/{server_id}/console/ws", "console.read", True),
-    _r("GET", "/api/instances/{server_id}/logs", "console.read", True),
-    _r("POST", "/api/instances/{server_id}/command", "console.command", True),
+    _r("GET", "/api/instances/{server_id}/console/ws", "console.read", True,
+       doors=PANEL_AND_CONSOLE),
+    _r("GET", "/api/instances/{server_id}/logs", "console.read", True,
+       doors=PANEL_AND_CONSOLE),
+    _r("POST", "/api/instances/{server_id}/command", "console.command", True,
+       doors=PANEL_AND_CONSOLE),
 
     # --- files ----------------------------------------------------------
     _r("GET", "/api/instances/{server_id}/files", "files.read", True),

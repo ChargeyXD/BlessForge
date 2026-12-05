@@ -1369,6 +1369,116 @@ async def test_pool_groups():
           [p for p in bad if safe(p)])
 
 
+async def test_sold_apart():
+    section("7.57 a sold server is kept apart from every other server on the machine")
+    from agent.servers import SOMEBODY
+    house, house2, auto = (f"cdcdcdcd-0000-0000-0000-00000000000{i}" for i in (1, 2, 3))
+    s1, s2 = (f"cdcdcdcd-0000-0000-0000-0000000000c{i}" for i in (1, 2))
+    async with Agent(process_cfg("apart")) as a:
+        c = a.client
+
+        async def power(sid, action):
+            return await c.post(f"/v1/servers/{sid}/power", json={"action": action})
+
+        await fake_server(a, house, 30401, name="House-Base")
+        await fake_server(a, s1, 30402, name="Sold-Alpha", pool="commercial")
+        await fake_server(a, s2, 30403, name="Sold-Beta", pool="commercial")
+        sup = a.sup
+
+        # Its customer writes the files in its folder, and an add-on's port
+        # is whatever one of those files says.
+        for sid in (s1, house):
+            folder = sup.folder(sid)
+            (folder / "dynmap").mkdir(exist_ok=True)
+            (folder / "dynmap" / "configuration.txt").write_text(
+                "webserver-port: 30403\n", encoding="utf-8")
+        extra, ports = await sup._ports_of(sup.servers[s1])
+        extra_h, ports_h = await sup._ports_of(sup.servers[house])
+        check("a sold server opens the one port it was given, whatever its files ask for",
+              extra == [] and ports == {30402}, (extra, ports))
+        check("...while one of the house's still gets its web map's port",
+              ports_h == {30401, 30403} and extra_h and extra_h[0]["what"] == "Dynmap",
+              (extra_h, ports_h))
+
+        # The house's server now wants 30403, which is Sold-Beta's -- and
+        # Sold-Beta is not even running.
+        r = await power(house, "start")
+        text = r.text + " ".join(sup.servers[house].console.lines)
+        check("a port a sold server is set to is its own, running or not: nobody else "
+              "starts on it", r.status_code == 409 and "set aside" in r.json()["detail"]
+              and sup.servers[house].running is None, r.text)
+        check("...and the refusal does not say whose it is",
+              "Sold-Beta" not in text and s2 not in text and "conflict" not in r.json(), text)
+        (sup.folder(house) / "dynmap" / "configuration.txt").write_text(
+            "webserver-port: 30410\n", encoding="utf-8")
+        r = await power(house, "start")
+        await until(lambda: sup.servers[house].state == "running")
+        check("with a port of its own it starts", r.status_code == 200, r.text)
+
+        # A second house server set to Sold-Alpha's port, while it runs.
+        await power(s1, "start")
+        await until(lambda: sup.servers[s1].state == "running")
+        await fake_server(a, house2, 30402, name="House-Squat")
+        r = await power(house2, "start")
+        r2 = await power(house2, "switch")
+        text = r.text + r2.text + " ".join(sup.servers[house2].console.lines)
+        check("'switch' is how the house swaps its own servers on one port: it never "
+              "stops a sold one",
+              r.status_code == 409 and r2.status_code == 409
+              and sup.servers[s1].running is not None and sup.servers[house2].running is None,
+              (r.text, r2.text))
+        check("...and neither refusal names it", "Sold-Alpha" not in text and s1 not in text
+              and "conflict" not in r.json() and "conflict" not in r2.json(), text)
+        r = await power(s2, "switch")
+        check("nor is 'switch' something a sold server does to anybody",
+              r.status_code == 409 and sup.servers[house].running is not None
+              and sup.servers[s1].running is not None, r.text)
+        r = await power(s2, "start")
+        await until(lambda: sup.servers[s2].state == "running")
+        check("each sold server starts on its own port beside the others",
+              r.status_code == 200 and sup.servers[s2].running is not None, r.text)
+
+        seen_house = await sup.taken_ports(sup.servers[house])
+        seen_sold = await sup.taken_ports(sup.servers[s1])
+        check("looking from a house server, sold servers hold their ports as 'another server'",
+              seen_house.get(30402) == SOMEBODY and seen_house.get(30403) == SOMEBODY,
+              seen_house)
+        check("...and looking from a sold one, so does everybody: the house and the other "
+              "customer alike",
+              seen_sold.get(30401) == SOMEBODY and seen_sold.get(30403) == SOMEBODY
+              and "House-Base" not in str(seen_sold) and "Sold-Beta" not in str(seen_sold),
+              seen_sold)
+        await power(s2, "stop")
+        await until(lambda: sup.servers[s2].running is None)
+        check("a stopped sold server's port still counts as taken, so 'Port: automatic' "
+              "never moves a house server onto it",
+              (await sup.taken_ports(sup.servers[house])).get(30403) == SOMEBODY
+              and 30403 not in await sup.taken_ports(sup.servers[s2]))
+        await fake_server(a, auto, 30403, name="House-Auto", port_auto=True,
+                          port_range=[30403, 30420])
+        r = await power(auto, "start")
+        await until(lambda: sup.servers[auto].state == "running")
+        said = " ".join(sup.servers[auto].console.lines)
+        check("...it runs on the next free port instead, and its console does not say "
+              "whose port that was",
+              r.status_code == 200 and sup.servers[auto].spec["port"] not in (30402, 30403)
+              and SOMEBODY in said and "Sold-Beta" not in said,
+              (sup.servers[auto].spec["port"], said[-200:]))
+
+        # Starting by itself on a port: the refusal names nobody across the wall.
+        script = TMP / "fake_server.py"
+        await c.put(f"/v1/servers/{s1}", json={**sup.servers[s1].spec, "auto_start": True})
+        r = await c.put(f"/v1/servers/{house2}", json={
+            "name": "House-Squat", "port": 30402, "auto_start": True,
+            "execution_command": f"{sys.executable} -u {script}"})
+        check("a house server set to start by itself on a sold server's port is refused "
+              "without its name", r.status_code == 409 and "Sold-Alpha" not in r.text
+              and "conflict" not in r.json(), r.text)
+        for sid in (house, s1, auto):
+            await power(sid, "stop")
+        await until(lambda: all(sup.servers[x].running is None for x in (house, s1, auto)))
+
+
 async def test_ram_pools():
     section("7.55 RAM pools: the machine refuses a start its pool does not hold")
     from agent import pools as agent_pools
@@ -2355,6 +2465,7 @@ async def main():
     await test_committed_memory()
     await test_panel_fleet()
     await test_ram_pools()
+    await test_sold_apart()
     await test_pool_groups()
     await test_event_drops()
     await test_ping_target()

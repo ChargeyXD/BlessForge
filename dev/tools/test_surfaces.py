@@ -301,27 +301,64 @@ at_console = [r for r in not_panel if r.doors == frozenset({"console"})]
 check("the rules away from the panel are each at one address: config's or the console's",
       len(at_config) + len(at_console) == len(not_panel),
       f"{[(r.method, r.pattern.pattern, sorted(r.doors)) for r in not_panel]}")
-check("the config address has the RAM split, for an admin, and nothing else",
-      len(at_config) == 3
-      and all(r.pattern.pattern.startswith("^/api/config/pools")
-              and r.permission == policy.ADMIN for r in at_config),
+pat = lambda method, path: (method, policy._r(method, path, policy.ANY).pattern.pattern)  # noqa: E731
+CONFIG = [pat(m, p) for m, p in (
+    ("GET", "/api/config/pools"), ("PUT", "/api/config/pools/{node_id}"),
+    ("DELETE", "/api/config/pools/{node_id}"),
+    ("GET", "/api/config/customers"), ("POST", "/api/config/customers/invite"),
+    ("POST", "/api/config/allowances"), ("DELETE", "/api/config/allowances/{allowance_id}"),
+    ("DELETE", "/api/config/allowances/{allowance_id}/server"))]
+check("the config address has the RAM split, the customers and their allowances, for an "
+      "admin, and nothing else",
+      sorted((r.method, r.pattern.pattern) for r in at_config) == sorted(CONFIG)
+      and all(r.permission == policy.ADMIN and not r.scoped for r in at_config),
       f"{[(r.method, r.pattern.pattern) for r in at_config]}")
+open_there = [r for r in at_console if r.permission == policy.PUBLIC]
 check("the console alone has a customer's account before there is one: six open routes",
-      sorted(r.pattern.pattern for r in at_console) == sorted(
+      sorted(r.pattern.pattern for r in open_there) == sorted(
           f"^/api/account/{tail}$" for tail in ("options", "signup", "link", "finish",
                                                  "reset", "reset/finish"))
-      and all(r.permission == policy.PUBLIC for r in at_console)
-      and [r.method for r in at_console].count("GET") == 1,
-      f"{[(r.method, r.pattern.pattern) for r in at_console]}")
+      and [r.method for r in open_there].count("GET") == 1,
+      f"{[(r.method, r.pattern.pattern) for r in open_there]}")
+OWN = [pat(m, p) for m, p in (
+    ("GET", "/api/console/overview"), ("GET", "/api/console/loaders"),
+    ("POST", "/api/console/allowances/{allowance_id}/server"),
+    ("GET", "/api/console/servers/{server_id}"),
+    ("POST", "/api/console/servers/{server_id}/start-over"),
+    ("GET", "/api/console/jobs"), ("GET", "/api/console/jobs/{job_id}"))]
+signed_in = [r for r in at_console if r.permission != policy.PUBLIC]
+check("...and, signed in, a customer's own things: seven routes that ask only for a session",
+      sorted((r.method, r.pattern.pattern) for r in signed_in) == sorted(OWN)
+      and all(r.permission == policy.ANY for r in signed_in),
+      f"{[(r.method, r.pattern.pattern, r.permission) for r in signed_in]}")
+SHARED = [pat(m, f"/api/instances/{{server_id}}/{tail}") for m, tail in (
+    ("POST", "action/{action}"), ("GET", "stats"), ("GET", "console"),
+    ("GET", "console/socket"), ("GET", "console/stream"), ("GET", "console/ws"),
+    ("GET", "logs"), ("POST", "command"))]
+shared = [r for r in policy.RULES if r.doors == frozenset({"panel", "console"})]
+check("eight of a server's own routes are at the console as well as the panel: power, "
+      "numbers, console, logs, a command",
+      sorted((r.method, r.pattern.pattern) for r in shared) == sorted(SHARED),
+      f"{[(r.method, r.pattern.pattern) for r in shared]}")
+from app import auth as _auth  # noqa: E402
+check("...each about one server, and behind a permission a customer can hold",
+      all(r.scoped and r.permission in _auth.CUSTOMER_PERMISSIONS for r in shared),
+      f"{[(r.pattern.pattern, r.permission, r.scoped) for r in shared]}")
+check("...and nothing a customer could resize, move, delete or tune a server with",
+      not [r for r in policy.RULES if "console" in r.doors
+           and r.permission in ("tune.apply", "server.delete", "server.create",
+                                "racks.manage", "roulette.use", policy.ADMIN)])
 check("...so the split cannot be read or set from the panel, the console or home",
       all(policy.required(m, p, d)[0] == policy.DENY
           for m, p in (("GET", "/api/config/pools"), ("PUT", "/api/config/pools/local"),
                        ("DELETE", "/api/config/pools/local"))
           for d in ("panel", "console", "home", "dash", "support")))
 console_rules = [r for r in policy.RULES if "console" in r.doors]
-check("everything the console can call is signing in, a customer's account, or liveness",
-      all(r.pattern.pattern.startswith(("^/api/auth/", "^/api/account/", "^/api/healthz"))
-          for r in console_rules),
+check("everything the console can call is signing in, a customer's account and own "
+      "things, those eight, or liveness",
+      all(r.pattern.pattern.startswith(("^/api/auth/", "^/api/account/", "^/api/console/",
+                                        "^/api/healthz"))
+          or (r.method, r.pattern.pattern) in SHARED for r in console_rules),
       f"{len(console_rules)} rules at the console")
 check("...and none of the account routes exists at home or at a house address",
       all(policy.required(m, f"/api/account/{tail}", d)[0] == policy.DENY
@@ -358,16 +395,24 @@ check("the public process dropped the private doors' routes",
       public["pruned"] > 150, f"{public['pruned']} routes taken out")
 check("no admin route is loaded in the public process",
       not [p for p in api(public) if p.startswith("/api/admin")])
-check("no server, file, node or agent route is loaded there either",
+check("no node, agent, fleet, install, upload, job or export route is loaded there either",
       not [p for p in api(public) if p.startswith((
-          "/api/instances", "/api/nodes", "/api/agent", "/api/fleet", "/api/install",
+          "/api/nodes", "/api/agent", "/api/fleet", "/api/install",
           "/api/provision", "/api/uploads", "/api/jobs", "/api/exports"))],
       ", ".join(api(public))[:300])
+OPENED = sorted({f"/api/instances/{{server_id}}/{tail}" for tail in (
+    "action/{action}", "stats", "console", "console/socket", "console/stream",
+    "console/ws", "logs", "command")})
+check("of a server's routes, only the eight the console shares are loaded there: no "
+      "list of servers, no files, no delete",
+      sorted({p for p in api(public) if p.startswith("/api/instances")}) == OPENED,
+      ", ".join(p for p in api(public) if p.startswith("/api/instances")))
 check("first-run setup is not reachable from the public process",
       "/api/auth/setup" not in api(public))
-check("what is left there is signing in, a customer's account, liveness and the status page",
-      all(p.startswith(("/api/auth/", "/api/account/", "/api/healthz", "/api/status"))
-          for p in api(public)),
+check("what is left there is signing in, a customer's account and own things, those "
+      "eight, liveness and the status page",
+      all(p.startswith(("/api/auth/", "/api/account/", "/api/console/", "/api/healthz",
+                        "/api/status")) or p in OPENED for p in api(public)),
       ", ".join(api(public)))
 check("the private process keeps the panel whole",
       "/api/admin/users" in api(private) and "/api/agent/servers" in api(private))

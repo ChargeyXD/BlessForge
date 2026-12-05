@@ -111,6 +111,18 @@ SAMPLE_TIMEOUT = 10
 LIST_EVERY = 120       # the most often `list` is sent to settle a disagreement
 
 
+# What a server on the other side of the wall is called (the panel's
+# app/wall.py): that it is there, and nothing about it.
+SOMEBODY = "another server on this machine"
+
+
+def _sold(spec: dict) -> bool:
+    """A sold server: it draws on the commercial pool, and is kept apart
+    from every other server here -- its port is its own, nobody is told its
+    name, and nobody's "switch" stops it."""
+    return pools.pool_of(spec) == pools.COMMERCIAL
+
+
 def _port_range(value) -> list[int]:
     try:
         lo, hi = (int(v) for v in value)
@@ -353,6 +365,10 @@ class Supervisor:
             for other in self.servers.values():
                 if (other.uuid != uuid and other.spec.get("port") == clean["port"]
                         and other.spec.get("auto_start")):
+                    if _sold(other.spec) or _sold(clean):
+                        raise RuntimeError_(
+                            f"{SOMEBODY.capitalize()} already starts by itself on "
+                            f"port {clean['port']}.", 409)
                     raise RuntimeError_(
                         f"{other.spec.get('name')} already starts by itself on port "
                         f"{clean['port']}; only one server on a port can.", 409,
@@ -436,9 +452,18 @@ class Supervisor:
         except Exception as e:      # noqa: BLE001 -- the start's bind is the last word
             log.warning("could not list host ports: %s", e)
         for other in self.servers.values():
-            if other.uuid != srv.uuid and other.running is not None:
+            if other.uuid == srv.uuid:
+                continue
+            # Named between two of the house's own servers; across the wall
+            # only "another server" (the name is not this one's to read).
+            who = SOMEBODY if _sold(other.spec) or _sold(srv.spec) \
+                else other.spec.get("name") or other.uuid
+            if other.running is not None:
                 for port in other.published or {int(other.spec["port"])}:
-                    taken[port] = other.spec.get("name") or other.uuid
+                    taken[port] = who
+            elif _sold(other.spec):
+                # A sold server's port is its own, running or not.
+                taken.setdefault(int(other.spec["port"]), who)
         for port in srv.refused_ports:
             taken.setdefault(port, "a program on this machine")
         return taken
@@ -497,6 +522,12 @@ class Supervisor:
 
     async def _ports_of(self, srv: Server) -> tuple[list[dict], set[int]]:
         game_port = int(srv.spec["port"])
+        if _sold(srv.spec):
+            # A sold server opens the one port it was given. An add-on's port
+            # is whatever a file in its folder says, and its customer writes
+            # that file: publishing it would let them take any free port on
+            # the machine, another customer's among them.
+            return [], {game_port}
         # Reads config files out of the folder: on a thread, like all file work.
         extra = await asyncio.to_thread(addons.detect, self.folder(srv.uuid), game_port)
         return extra, {game_port} | {int(a["port"]) for a in extra}
@@ -507,7 +538,14 @@ class Supervisor:
             # Stop whichever server holds this one's port -- the normal stop,
             # with its save timeout -- wait for it to exit, then start this.
             _extra, ports = await self._ports_of(srv)
-            for other, _port in self.holders(srv, ports):
+            holders = self.holders(srv, ports)
+            if _sold(srv.spec) or any(_sold(o.spec) for o, _p in holders):
+                # Switching stops somebody else's server. Between the house's
+                # own that is the point; across the wall it is never right.
+                raise RuntimeError_(
+                    f"{SOMEBODY.capitalize()} holds that port, and it is not "
+                    "this server's to stop.", 409)
+            for other, _port in holders:
                 await self.power(other.uuid, "stop")
             action = "start"
         if action in ("start", "restart"):
@@ -701,7 +739,23 @@ class Supervisor:
         # refuses the start, naming it -- servers may share a port, one at
         # a time.
         _extra, ports = await self._ports_of(srv)
+        for other in self.servers.values():
+            # A port a sold server is set to is that server's, running or
+            # not: nobody else starts on it (and no two sold servers are
+            # ever given the same one).
+            if other.uuid != srv.uuid and _sold(other.spec) \
+                    and int(other.spec["port"]) in ports:
+                port = int(other.spec["port"])
+                srv.console.feed(f"[BlessForge] Port {port} is set aside for "
+                                 f"{SOMEBODY}.")
+                raise RuntimeError_(
+                    f"Port {port} is set aside for {SOMEBODY}. Give this server "
+                    "another port.", 409)
         held = self.holders(srv, ports)
+        if held and (_sold(srv.spec) or _sold(held[0][0].spec)):
+            port = held[0][1]
+            srv.console.feed(f"[BlessForge] Port {port} is in use by {SOMEBODY}.")
+            raise RuntimeError_(f"Port {port} is in use by {SOMEBODY}.", 409)
         if held:
             other, port = held[0]
             srv.console.feed(f"[BlessForge] Port {port} is in use by "

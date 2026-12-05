@@ -1,0 +1,269 @@
+"""Allowances: room for one server, given to a customer.
+
+A customer cannot make a server because they have an account. They can
+make one inside an allowance: one server, of a fixed size, on one machine.
+Until billing exists the owner grants an allowance by hand from the config
+panel; a paid plan will grant one the same way, through `grant`.
+
+What an allowance guarantees
+----------------------------
+**The room is there.** From the moment it is granted an allowance holds
+its memory in the machine's commercial pool (app/pools.py `promised`),
+used or not. Granting is refused if the pool cannot hold it, so nothing is
+promised that could not all run at once.
+
+**One server, that size, there.** Making the server spends the allowance
+in the same transaction that writes the server (`take`, called by the
+engine): the server is the customer's and carries their rights from the
+instant it exists, the allowance points at it, and the memory passes from
+"promised" to "allotted" without ever being counted twice or not at all.
+Two tries at once make one server.
+
+**Nothing the customer sends decides any of it.** The machine, the size,
+the port and whose server it is come from the allowance's row; the request
+names the allowance, a name, a loader and a version.
+
+**The owner's alone to give.** Granting and taking back happen at the
+config address, by the owner, with a fresh two-factor code, and are
+written to the log (the routes in app/main.py).
+"""
+from __future__ import annotations
+
+from typing import Any
+
+from sqlalchemy import select
+
+from app import auth, config, db, pools
+from app.db.models import Allowance, Node, Server, ServerUser, User, now as _utcnow
+
+MIN_MB = 1024
+MAX_MB = 256 * 1024
+MAX_PER_CUSTOMER = 20
+
+
+class AllowanceError(Exception):
+    """Something the person is allowed to be told."""
+
+    def __init__(self, message: str, status: int = 400, **body: Any):
+        super().__init__(message)
+        self.status = status
+        self.body = body
+
+
+def _view(row: Allowance, *, node_name: str = "", server_name: str | None = None,
+          email: str | None = None) -> dict[str, Any]:
+    out = {"id": row.id, "node": row.node_id, "node_name": node_name or row.node_id or "",
+           "memory_mb": int(row.memory_mb), "note": row.note or "",
+           "created": db.epoch(row.created_at), "server_id": row.server_id,
+           "server_name": server_name, "used": row.server_id is not None,
+           "revoked": row.revoked_at is not None}
+    if email is not None:
+        out["email"] = email
+    return out
+
+
+async def grant(*, customer_id: int, node_id: str, memory_mb: Any, note: str = "",
+                granted_by: dict | None = None) -> dict[str, Any]:
+    """Give a customer room for one server. Raises AllowanceError, or
+    pools.PoolError when the machine cannot hold it."""
+    try:
+        size = int(memory_mb)
+    except (TypeError, ValueError):
+        raise AllowanceError("The size is a whole number of MB.")
+    if not MIN_MB <= size <= MAX_MB:
+        raise AllowanceError(f"A server holds between {MIN_MB // 1024} GB and "
+                             f"{MAX_MB // 1024} GB.")
+    async with db.session() as s:
+        # The node's row first, always: it is the lock every sum is made under.
+        node = await pools._lock(s, str(node_id))
+        if node is None:
+            raise AllowanceError("No such machine.", 404)
+        user = await s.get(User, int(customer_id))
+        if user is None or user.realm != "customer":
+            raise AllowanceError("No such customer.", 404)
+        if user.disabled:
+            raise AllowanceError("That account is disabled.", 409)
+        split = pools.split_of(node)
+        if not split["configured"] or not split["commercial_mb"]:
+            raise pools.PoolError(
+                "Nothing on this machine has been set aside to sell yet. Set its "
+                "RAM split first.", 409, error="no_pool", pool=pools.COMMERCIAL)
+        live = (await s.execute(select(Allowance.id).where(
+            Allowance.user_id == user.id, Allowance.revoked_at.is_(None)))).all()
+        if len(live) >= MAX_PER_CUSTOMER:
+            raise AllowanceError(f"One customer holds at most {MAX_PER_CUSTOMER} "
+                                 "allowances.", 409)
+        held = pools._held(await pools._servers(s, node.id))[pools.COMMERCIAL]
+        owed = await pools.promised(s, node.id)
+        free = split["commercial_mb"] - held["allotted_mb"] - owed
+        if size > free:
+            raise pools.PoolError(
+                f"This machine has {pools._gb(max(0, free))} left to sell and this "
+                f"allowance needs {pools._gb(size)}.", 409, error="pool_full",
+                pool=pools.COMMERCIAL, pool_mb=split["commercial_mb"],
+                allotted_mb=held["allotted_mb"], promised_mb=owed,
+                free_mb=max(0, free), server_mb=size)
+        row = Allowance(user_id=user.id, node_id=node.id, memory_mb=size,
+                        note=" ".join(str(note or "").split())[:200],
+                        granted_by=(granted_by or {}).get("id"))
+        s.add(row)
+        await s.flush()
+        return _view(row, node_name=node.name or node.id, email=user.email)
+
+
+async def revoke(allowance_id: int) -> dict[str, Any]:
+    """Take an unused allowance back. One that holds a server is refused:
+    the server is somebody's world, and ending it is its own decision
+    (`end_server`), not a side effect."""
+    async with db.session() as s:
+        row = await s.get(Allowance, int(allowance_id), with_for_update=True)
+        if row is None or row.revoked_at is not None:
+            raise AllowanceError("No such allowance.", 404)
+        if row.server_id is not None:
+            raise AllowanceError(
+                "A server has been made in this allowance. Taking it back would "
+                "leave that server with no room that is its own.", 409,
+                error="in_use", server_id=row.server_id)
+        row.revoked_at = _utcnow()
+        await s.flush()
+        return _view(row)
+
+
+async def of_customer(user_id: int) -> list[dict[str, Any]]:
+    """A customer's own live allowances, as their console shows them."""
+    async with db.session() as s:
+        rows = (await s.execute(
+            select(Allowance, Node.name, Server.name)
+            .outerjoin(Node, Node.id == Allowance.node_id)
+            .outerjoin(Server, Server.uuid == Allowance.server_id)
+            .where(Allowance.user_id == int(user_id), Allowance.revoked_at.is_(None))
+            .order_by(Allowance.id))).all()
+    # A customer is not told which machine: a region or a friendly name is
+    # for later, and the node's id is the house's business.
+    return [{k: v for k, v in _view(a, server_name=server).items()
+             if k in ("id", "memory_mb", "created", "server_id", "server_name", "used")}
+            for a, _node, server in rows]
+
+
+async def everything() -> list[dict[str, Any]]:
+    """Every live allowance with whose it is, for the owner."""
+    async with db.session() as s:
+        rows = (await s.execute(
+            select(Allowance, Node.name, Server.name, User.email)
+            .join(User, User.id == Allowance.user_id)
+            .outerjoin(Node, Node.id == Allowance.node_id)
+            .outerjoin(Server, Server.uuid == Allowance.server_id)
+            .where(Allowance.revoked_at.is_(None)).order_by(Allowance.id))).all()
+    return [_view(a, node_name=node or "", server_name=server, email=email)
+            for a, node, server, email in rows]
+
+
+async def customers() -> list[dict[str, Any]]:
+    """Every customer account, for the owner: who they are and what they hold."""
+    async with db.session() as s:
+        users = (await s.execute(select(User).where(User.realm == "customer")
+                                 .order_by(User.created_at))).scalars().all()
+        held: dict[int, list[int]] = {}
+        for uid, mb in (await s.execute(select(Allowance.user_id, Allowance.memory_mb)
+                                        .where(Allowance.revoked_at.is_(None)))).all():
+            held.setdefault(uid, []).append(int(mb or 0))
+        servers: dict[int, int] = {}
+        for (uid,) in (await s.execute(select(Server.owner_id).where(
+                Server.kind == "customer", Server.owner_id.is_not(None)))).all():
+            servers[uid] = servers.get(uid, 0) + 1
+    return [{"id": u.id, "handle": u.username, "email": u.email, "display": u.display,
+             "created": db.epoch(u.created_at), "last_login": db.epoch(u.last_login),
+             "disabled": bool(u.disabled),
+             "two_factor": bool(u.totp_secret and u.totp_enabled_at),
+             "allowances": len(held.get(u.id, [])),
+             "allowance_mb": sum(held.get(u.id, [])), "servers": servers.get(u.id, 0)}
+            for u in users]
+
+
+# --- spending one (called by the engine, inside its transaction) ---------------------
+
+
+async def free_port(s, node_id: str, avoid: set[int] | None = None) -> int:
+    """The lowest game port on this node that nothing holds. Call with the
+    node's row locked (pools.admit has done so): a sold server's port is its
+    own, because its owner cannot be asked to stop so that somebody else can
+    start.
+
+    Nothing holds it: no server is set to it, no server's add-on (a web map,
+    voice chat) was given it, and it is not among `avoid` -- what the machine
+    itself said is in use just now (other apps' containers)."""
+    from app import ports as addon_ports
+    low, high = config.GAME_PORT_RANGE
+    taken = set(avoid or ())
+    for row in (await s.execute(
+            select(Server).where(Server.node_id == node_id))).scalars().all():
+        taken.add(int(row.port))
+        taken.update(int(p) for p in addon_ports._stored(row).values() if p)
+    for port in range(int(low), int(high) + 1):
+        if port not in taken:
+            return port
+    raise AllowanceError("This machine has no free game port left.", 409, error="no_port")
+
+
+async def take(s, *, allowance_id: int, user_id: int, node_id: str, memory_mb: int) -> Allowance:
+    """The allowance a server is about to be made in, locked, and checked to
+    be exactly what the caller says: live, unused, this customer's, on this
+    machine, this size. The caller writes the server and then calls `bind`
+    in the same transaction."""
+    row = await s.get(Allowance, int(allowance_id), with_for_update=True,
+                      populate_existing=True)
+    if row is None or row.revoked_at is not None or row.user_id != int(user_id):
+        raise AllowanceError("No such allowance.", 404)
+    if row.server_id is not None:
+        raise AllowanceError("A server has already been made in this allowance.", 409,
+                             error="in_use", server_id=row.server_id)
+    if row.node_id != node_id or int(row.memory_mb) != int(memory_mb):
+        raise AllowanceError("That is not what this allowance holds.", 409)
+    return row
+
+
+def bind(s, row: Allowance, server: Server) -> None:
+    """The server is the customer's, with a customer's rights on it, and the
+    allowance is spent on it."""
+    server.owner_id = row.user_id
+    row.server_id = server.uuid
+    s.add(ServerUser(server_id=server.uuid, user_id=row.user_id,
+                     permissions=sorted(auth.CUSTOMER_PERMISSIONS)))
+
+
+async def unbind(s, server_id: str) -> None:
+    """A server that is going leaves its allowance free again (and holding
+    its memory as a promise). The foreign keys say the same on Postgres;
+    SQLite only enforces them with a pragma, so it is said here too."""
+    for row in (await s.execute(select(Allowance).where(
+            Allowance.server_id == server_id))).scalars().all():
+        row.server_id = None
+    for grant_ in (await s.execute(select(ServerUser).where(
+            ServerUser.server_id == server_id))).scalars().all():
+        await s.delete(grant_)
+
+
+async def of_server(server_id: str) -> dict[str, Any] | None:
+    """The allowance a server lives in, or None."""
+    async with db.session() as s:
+        row = (await s.execute(select(Allowance).where(
+            Allowance.server_id == server_id, Allowance.revoked_at.is_(None)))
+               ).scalar_one_or_none()
+        return None if row is None else {"id": row.id, "user_id": row.user_id,
+                                         "node": row.node_id,
+                                         "memory_mb": int(row.memory_mb)}
+
+
+async def get(allowance_id: Any, user_id: int) -> dict[str, Any]:
+    """One of a customer's own allowances, with the machine it is on (which
+    the caller needs and the customer is not shown). 404 for anybody else's."""
+    try:
+        wanted = int(allowance_id)
+    except (TypeError, ValueError):
+        raise AllowanceError("No such allowance.", 404)
+    async with db.session() as s:
+        row = await s.get(Allowance, wanted)
+        if row is None or row.revoked_at is not None or row.user_id != int(user_id):
+            raise AllowanceError("No such allowance.", 404)
+        return {"id": row.id, "user_id": row.user_id, "node": row.node_id,
+                "memory_mb": int(row.memory_mb), "server_id": row.server_id}

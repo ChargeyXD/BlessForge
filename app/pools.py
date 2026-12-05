@@ -49,7 +49,7 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import db
-from app.db.models import Node, Server
+from app.db.models import Allowance, Node, Server
 
 HOUSE, COMMERCIAL = "house", "commercial"
 POOLS = (HOUSE, COMMERCIAL)
@@ -155,14 +155,28 @@ def _held(rows: list[Server], but: str | None = None) -> dict:
     return out
 
 
+async def promised(s: AsyncSession, node_id: str, but: int | None = None) -> int:
+    """Sold memory on this node that is promised and not yet built: every
+    allowance (app/allowances.py) that is live and has no server in it. It
+    counts against the commercial pool exactly as a server would, so what a
+    customer was given can always be made. `but`: the allowance a server is
+    being made in right now, whose room is the server's to take."""
+    rows = (await s.execute(select(Allowance.id, Allowance.memory_mb).where(
+        Allowance.node_id == node_id, Allowance.revoked_at.is_(None),
+        Allowance.server_id.is_(None)))).all()
+    return sum(int(mb or 0) for aid, mb in rows if aid != but)
+
+
 async def admit(s: AsyncSession, *, node_id: str, kind: str, new_mb: int,
-                server_uuid: str | None = None, old_mb: int = 0) -> None:
+                server_uuid: str | None = None, old_mb: int = 0,
+                allowance_id: int | None = None) -> None:
     """May a server on this node hold `new_mb`? Raises PoolError if not.
 
     Call it inside the transaction that writes the server's row, before the
     write. A size that is not growing is never refused: a record that is
     already over (made before the split was) must still be renamable, and
-    shrinkable.
+    shrinkable. `allowance_id`: the allowance this server is being made in,
+    whose own promise does not count against it.
     """
     new_mb = int(new_mb)
     if server_uuid is not None and new_mb <= int(old_mb or 0):
@@ -181,13 +195,14 @@ async def admit(s: AsyncSession, *, node_id: str, kind: str, new_mb: int,
     held = _held(await _servers(s, node_id), but=server_uuid)[pool]
     size = split[f"{pool}_mb"]
     if pool == COMMERCIAL:
-        free = size - held["allotted_mb"]
+        owed = await promised(s, node_id, but=allowance_id)
+        free = size - held["allotted_mb"] - owed
         if new_mb > free:
             raise PoolError(
                 f"This machine has {_gb(max(0, free))} left to sell and this server "
                 f"needs {_gb(new_mb)}.", 409, error="pool_full", pool=pool,
-                pool_mb=size, allotted_mb=held["allotted_mb"], free_mb=max(0, free),
-                server_mb=new_mb)
+                pool_mb=size, allotted_mb=held["allotted_mb"], promised_mb=owed,
+                free_mb=max(0, free), server_mb=new_mb)
         return
     if new_mb > size:
         raise PoolError(
@@ -241,7 +256,8 @@ async def ceiling(server_uuid: str) -> int | None:
         if pool_of(row.kind) == HOUSE:
             return split["house_mb"]
         others = _held(await _servers(s, row.node_id), but=row.uuid)[COMMERCIAL]
-        return max(0, split["commercial_mb"] - others["allotted_mb"])
+        owed = await promised(s, row.node_id)
+        return max(0, split["commercial_mb"] - others["allotted_mb"] - owed)
 
 
 async def configured(node_id: str | None) -> bool:
@@ -284,12 +300,16 @@ async def overview(live: dict[str, dict] | None = None) -> list[dict]:
             rows = await _servers(s, node.id)
             held = _held(rows)
             running = set(now.get("running") or ())
+            owed = await promised(s, node.id)
             for pool in POOLS:
                 held[pool]["size_mb"] = split[f"{pool}_mb"]
                 held[pool]["running_mb"] = sum(
                     size_of(r.limits) for r in rows
                     if r.uuid in running and pool_of(r.kind) == pool)
-                held[pool]["free_mb"] = max(0, split[f"{pool}_mb"] - held[pool]["allotted_mb"])
+                # Promised and not built yet: held, as a server would hold it.
+                held[pool]["promised_mb"] = owed if pool == COMMERCIAL else 0
+                held[pool]["free_mb"] = max(0, split[f"{pool}_mb"] - held[pool]["allotted_mb"]
+                                            - held[pool]["promised_mb"])
             out.append({"node": node.id, "name": node.name or node.id, **split,
                         "live_total_mb": int(now.get("total_mb") or 0) or None,
                         "kernel": now.get("kernel"), "kernel_why": now.get("kernel_why"),
@@ -388,13 +408,17 @@ async def set_split(node_id: str, *, total_mb: int, system_mb: Any, headroom_mb:
         held = _held(rows)
         # Sold memory: everything allotted must still fit. The house: each of
         # its servers must (it may promise itself more than it has).
-        sold = held[COMMERCIAL]["allotted_mb"]
+        owed = await promised(s, node_id)
+        sold = held[COMMERCIAL]["allotted_mb"] + owed
         if sold > commercial:
             raise PoolError(
-                f"Sold servers on this machine already hold {_gb(sold)}, and this "
-                f"leaves the commercial pool {_gb(commercial)}. Move or shrink "
-                "these first.", 409, error="pool_in_use", pool=COMMERCIAL,
-                held_mb=sold, pool_mb=commercial, servers=_biggest(rows, COMMERCIAL))
+                f"Sold servers on this machine already hold {_gb(sold)}"
+                + (f" ({_gb(owed)} of it promised to customers and not built yet)"
+                   if owed else "")
+                + f", and this leaves the commercial pool {_gb(commercial)}. Move or "
+                "shrink these first.", 409, error="pool_in_use", pool=COMMERCIAL,
+                held_mb=sold, promised_mb=owed, pool_mb=commercial,
+                servers=_biggest(rows, COMMERCIAL))
         if held[HOUSE]["largest_mb"] > house:
             raise PoolError(
                 f"One of your own servers holds {_gb(held[HOUSE]['largest_mb'])}, and "
@@ -438,6 +462,13 @@ async def clear_split(node_id: str) -> dict:
                 "live on this machine. Its split stays until they have moved or ended.",
                 409, error="pool_in_use", pool=COMMERCIAL,
                 servers=_biggest(rows, COMMERCIAL))
+        owed = await promised(s, node_id)
+        if owed:
+            raise PoolError(
+                f"{_gb(owed)} on this machine is promised to customers who have not "
+                "made their server yet. Its split stays until those allowances are "
+                "used or taken back.", 409, error="pool_in_use", pool=COMMERCIAL,
+                promised_mb=owed, servers=[])
         before = split_of(node)
         node.pools_set_at = None
         await s.flush()

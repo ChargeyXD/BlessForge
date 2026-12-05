@@ -657,7 +657,13 @@ async def set_grant(username: str, server_id: str, permissions: Any) -> dict[str
         row = await auth._row(s, username)
         if not row:
             raise AuthError("No such user.", 404)
-        if await s.get(Server, server_id) is None:
+        server = await s.get(Server, server_id)
+        # A sold server is behind the wall (app/wall.py): nobody is given
+        # rights on one from here, and it is "no such server" like any id
+        # the panel does not have. Its customer's own rights are written
+        # with the server (app/allowances.py), not through this.
+        if server is None or server.kind == "customer" \
+                or (row.realm or "house") != "house":
             raise AuthError("No such server.", 404)
         have = await s.get(ServerUser, (server_id, row.id))
         if not perms:

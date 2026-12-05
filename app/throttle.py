@@ -58,6 +58,9 @@ RESET_NETWORK = Limit("reset.network", free=8, window=3600)
 MAIL_ADDRESS = Limit("mail.address", free=3, window=3600)
 # Trying a link's token, from one network.
 LINK_NETWORK = Limit("link.network", free=30, window=600)
+# Making a server, or starting one over, by one customer: each downloads a
+# loader and runs an installer on a node.
+BUILD_ACCOUNT = Limit("build.account", free=12, window=3600)
 
 
 def network(ip: str) -> str:

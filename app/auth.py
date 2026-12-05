@@ -1054,6 +1054,9 @@ async def using_default_password() -> bool:
 # so that every entry written while answering it says where it happened
 # without each of two hundred call sites having to.
 audit_door: contextvars.ContextVar[str] = contextvars.ContextVar("audit_door", default="")
+# ...and the account it was authorised as, for what is started on its behalf
+# (a job is its account's, app/jobs.py).
+audit_actor: contextvars.ContextVar[str] = contextvars.ContextVar("audit_actor", default="")
 # What the panel's own log shows: the panel's, and everything from before
 # there were doors.
 PANEL_LOG = ("", "panel")

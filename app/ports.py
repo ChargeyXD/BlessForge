@@ -38,7 +38,7 @@ from typing import Any, Callable
 
 from sqlalchemy import select
 
-from app import db, engine
+from app import db, engine, wall
 from app.db.models import Server
 
 MIN_PORT, MAX_PORT = 1024, 65535
@@ -248,8 +248,16 @@ async def taken(server_id: str) -> dict[int, str]:
             others = (await s.execute(q)).scalars().all()
     except Exception:           # noqa: BLE001
         others = []
+    mine = row.kind if row is not None else None
     for other in others:
         if other.uuid == server_id:
+            continue
+        # By name between two of the house's servers; across the wall, or
+        # between two customers, only that a server holds it (app/wall.py).
+        if wall.label(other.name, other.kind, mine) == wall.SOMEBODY:
+            for port in [other.port, *_stored(other).values()]:
+                if port:
+                    out.setdefault(int(port), wall.SOMEBODY)
             continue
         if other.port:
             out.setdefault(int(other.port), f"{other.name}'s game port")

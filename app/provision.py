@@ -273,12 +273,19 @@ async def create_empty(
     created_by: str | None = None,
     rack_id: str | None = None,
     join_address: str | None = None,
+    allowance: dict | None = None,
 ) -> dict:
     """Create a bare server: a loader, a version, and an empty mod folder.
 
     Memory is said one of two ways (app/heap.py). `memory_gb` fixes the
     total: the server holds exactly that, and the heap is derived to fit
     inside it. `mem_max` fixes the heap, and the total follows it.
+
+    `allowance` ({"id", "user_id", "node", "memory_mb"}, from the
+    allowance's own row -- app/allowances.py) makes a customer's server
+    instead: sold memory, on the allowance's machine, of exactly its size,
+    theirs from the first instant. Then the size, the machine and the port
+    are the allowance's, and what was passed for them is not read.
     """
     family = loaders.family_of(loader)
     tpl = templates.get(family)          # ValueError for a loader with no template
@@ -287,9 +294,15 @@ async def create_empty(
 
     from app import heap as heaps
     host = await specs.host_for()
+    if allowance is not None:
+        memory_gb, mem_min, mem_max = int(allowance["memory_mb"]) / 1024, None, None
+        rack_id = join_address = None
+        seed_mods = None
     total_mb = int(float(memory_gb) * 1024) if memory_gb else 0
     if total_mb:
-        heaps.check_total(total_mb, host)
+        # A sold server's room was checked against its own machine when the
+        # allowance was granted; this machine may be another one.
+        heaps.check_total(total_mb, {} if allowance is not None else host)
         # A float, deliberately: 8 GB in all leaves a 6.5 GB heap, and
         # rounding that to whole gigabytes would hand back half a gigabyte
         # the person was told they had.
@@ -307,14 +320,21 @@ async def create_empty(
                                 or specs.container_memory_mb(ram_max))
 
     job.set_step(f"Creating {family} {mc_version}", 10)
+    sold = {} if allowance is None else {
+        "kind": "customer", "node": allowance["node"],
+        "allowance": {"id": allowance["id"], "user_id": allowance["user_id"]}}
     server_id = await engine.create_server(
         name=name, port=port,
         memory_mb=total_mb or specs.container_memory_mb(ram_max),
-        mc_version=mc_version, loader=family,
+        mc_version=mc_version, loader=family, **sold,
     )
     job.set_instance(server_id, name)
     job.emit("server_created", server_id, server_id=server_id)
     job.log_line(f"Created server {server_id}")
+    if allowance is not None:
+        # The machine it is really on, and the port that was found for it.
+        host = await specs.host_for(server_id)
+        port = int((await engine.get_server(server_id)).get("server_port") or port)
     # It is theirs from the moment it exists, so the person who made it can
     # watch it being built instead of losing sight of it until an admin
     # hands it back.
@@ -484,6 +504,36 @@ async def create_empty(
         "repairs": result.get("repairs") or [],
         "mods_installed": len(installed),
     }
+
+
+async def start_over(job: Job, server_id: str, *, allowance: dict, name: str,
+                     loader: str, mc_version: str,
+                     created_by: str | None = None) -> dict:
+    """A customer starting their server again from nothing: the old server
+    and everything in it go, and a new one is made in the same allowance.
+
+    The allowance keeps holding its memory in between (app/pools.py
+    `promised`), so nobody else can be given the room while the old server
+    is gone and the new one is not yet there. Everything about where and
+    how large comes from the allowance, exactly as for a first server.
+    """
+    from app import allowances, ownership
+    held = await allowances.of_server(server_id)
+    if held is None or held["id"] != allowance["id"] or held["user_id"] != allowance["user_id"]:
+        raise ValueError("That server is not in this allowance.")
+    job.set_step("Checking the server is stopped", 2)
+    try:
+        running = bool((await engine.get_stats(server_id)).get("running"))
+    except Exception:           # noqa: BLE001 -- a node that cannot say is not a yes
+        raise ValueError("The server's machine is not answering. Try again in a moment.")
+    if running:
+        raise ValueError("Stop the server first.")
+    job.set_step("Removing the old server", 5)
+    await engine.delete_server(server_id, delete_files=True)
+    await ownership.release(server_id)
+    job.log_line("The old server and its files were removed")
+    return await create_empty(job, name=name, loader=loader, mc_version=mc_version,
+                              created_by=created_by, allowance=allowance)
 
 
 async def reinstall_loader(job: Job, server_id: str) -> dict:

@@ -153,6 +153,11 @@ class Job:
         self.created = created or time.time()
         self.finished: float | None = None
         self.owner: str | None = None
+        # Who asked for it, and at which address (app/surfaces.py). A job is
+        # shown to its own side of the house only: what a customer starts at
+        # the console is not in the panel's Activity, nor the other way round.
+        self.account: str | None = None
+        self.door: str = ""
         # Incremental output (model tokens), plus the pending coalescing buffer.
         self.stream: str = ""
         self._stream_buffer: str = ""
@@ -273,6 +278,8 @@ class Job:
             "created": self.created,
             "finished": self.finished,
             "owner": self.owner,
+            "account": self.account,
+            "door": self.door,
             "log": self.log[-100:],
             # Trimmed so a reconnecting client gets the tail, not megabytes.
             "stream": self.stream[-MAX_STREAM_CHARS:],
@@ -513,7 +520,13 @@ class JobRegistry:
     def create(self, kind: str, title: str, *, server_id: str | None = None,
                server_name: str | None = None) -> Job:
         self._prune()
-        return Job(kind, title, server_id=server_id, server_name=server_name)
+        job = Job(kind, title, server_id=server_id, server_name=server_name)
+        # From the request being answered (the guard set these): nothing a
+        # caller passes, so no route can forget to say whose job it is.
+        from app import auth
+        job.account = auth.audit_actor.get() or None
+        job.door = auth.audit_door.get() or ""
+        return job
 
     def get(self, job_id: str) -> Job | None:
         """A job running in THIS process, or None."""
@@ -556,7 +569,8 @@ class JobRegistry:
         pool = await _arq_pool()
         await pool.enqueue_job(
             "run_job", job.id, task, params, job.kind, job.title,
-            job.server_id, job.server_name, job.created, _job_id=job.id)
+            job.server_id, job.server_name, job.created, job.account, job.door,
+            _job_id=job.id)
         return job
 
     async def snapshot(self, job_id: str) -> dict | None:

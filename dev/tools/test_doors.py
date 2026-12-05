@@ -97,6 +97,11 @@ def expected(method, path, door, user):
         return "reached"
     if not user or not surfaces.account_allowed(user, door):
         return 401
+    if door == "console" and policy.server_id_of(path):
+        # The wall (app/wall.py), before any permission: at the console a
+        # server is there only if it is sold and the caller's own, and the
+        # one these requests name is nobody's.
+        return 404
     if rule.permission == policy.ADMIN:
         return "reached" if user["role"] == "admin" else 403
     if rule.permission == policy.ANY:
@@ -193,9 +198,11 @@ async def run():
         def reached_by(name, door):
             return reach.get((name, door), set())
 
-        auth_only = lambda hits: all(p.startswith(("/api/auth/", "/api/account/"))  # noqa: E731
+        auth_only = lambda hits: all(p.startswith(("/api/auth/", "/api/account/",  # noqa: E731
+                                                   "/api/console/"))
                                      or p == "/api/healthz" for _, p in hits)
-        check("a customer reaches only signing in and their own account, at the console",
+        check("a customer reaches only signing in, their own account and their own "
+              "things, at the console -- and no server that is not theirs",
               auth_only(reached_by("customer", "console")) and reached_by("customer", "console"))
         for door in ("home", "panel", "config", "dash", "support"):
             hits = reached_by("customer", door) - reached_by(None, door)

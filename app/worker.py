@@ -106,12 +106,20 @@ async def _watch_cancel(r, job_id: str, target: asyncio.Task) -> None:
 
 async def run_job(ctx, job_id: str, task: str, params: dict, kind: str,
                   title: str, server_id: str | None, server_name: str | None,
-                  created: float) -> None:
+                  created: float, account: str | None = None, door: str = "") -> None:
     """Run one queued task, publishing its progress as it goes."""
     r = await jobs.get_redis()
     job = jobs.Job(kind, title, server_id=server_id, server_name=server_name,
                    job_id=job_id, created=created)
     job.owner = OWNER
+    # Whose it is travels with it: every snapshot this process writes says so.
+    job.account, job.door = account, door or ""
+    # And into what the task writes to the audit log: an entry made here for
+    # a job a customer started is the console's, as if the request itself
+    # had written it (the task below starts with a copy of this context).
+    from app import auth
+    auth.audit_door.set(door or "")
+    auth.audit_actor.set(account or "")
     pump = jobs.Pump(job, r)
     job._sinks.append(pump.push)
     try:

@@ -168,9 +168,16 @@ def default_node() -> str:
 # --- servers ------------------------------------------------------------------
 
 
-async def list_servers() -> list[dict]:
-    """Every server on every node. A node that does not answer is skipped,
-    not fatal: one unplugged box must not blank the whole fleet."""
+async def list_servers(side: str = "house") -> list[dict]:
+    """The servers on every node. A node that does not answer is skipped,
+    not fatal: one unplugged box must not blank the whole fleet.
+
+    The house's own servers unless told otherwise: everything that lists
+    servers was written for the people who run the house, and a sold server
+    is not theirs to see (app/wall.py). `side="sold"` is the other side of
+    the wall, `side="all"` both, for the few sums that are about the machine
+    rather than about anybody's servers."""
+    from app import wall
     _ensure()
     out: list[dict] = []
     errors: list[str] = []
@@ -190,7 +197,7 @@ async def list_servers() -> list[dict]:
             s.setdefault("node", node)
             remember(s.get("server_id"), node)
             out.append(s)
-    return out
+    return wall.side(out, side)
 
 
 async def get_server(server_id: str) -> dict:
@@ -206,19 +213,30 @@ async def create_server(*, name: str, port: int, memory_mb: int,
                         java_major: int | None = None, node: str | None = None,
                         server_id: str | None = None,
                         limits: dict | None = None,
-                        kind: str = "personal") -> str:
+                        kind: str = "personal",
+                        allowance: dict | None = None) -> str:
     """`kind` decides the pool the server's memory comes from (app/pools.py):
     "customer" is sold memory, anything else the house's. The caller sets it
-    from what the server is for -- never from a request's body."""
+    from what the server is for -- never from a request's body.
+
+    `allowance` is the customer's allowance the server is made in
+    (app/allowances.py); only a node's agent engine can spend one."""
     _ensure()
     node = node or default_node()
     drv = _drivers.get(node)
     if drv is None:
         raise EngineError(f"unknown node {node!r}", 404)
+    extra: dict = {} if kind == "personal" else {"kind": kind}
+    if allowance is not None:
+        from app.engine.agent import AgentEngine
+        if not isinstance(drv, AgentEngine) or kind != "customer":
+            raise EngineError("An allowance is spent on a sold server, on a real "
+                              "machine.", 409)
+        extra["allowance"] = allowance
     sid = await drv.create_server(
         name=name, port=port, memory_mb=memory_mb, mc_version=mc_version,
         loader=loader, java_major=java_major, server_id=server_id, limits=limits,
-        **({} if kind == "personal" else {"kind": kind}))
+        **extra)
     remember(sid, node)
     return sid
 
@@ -554,7 +572,7 @@ async def host_ports(server_id: str) -> list[dict]:
     (other apps' containers too); empty where the driver cannot say."""
     drv = await _driver(server_id)
     fn = getattr(drv, "host_ports", None)
-    return [] if fn is None else await fn(server_id)
+    return [] if fn is None else await _unnamed(await fn(server_id), server_id)
 
 
 async def node_host_ports(node: str | None = None) -> list[dict]:
@@ -563,7 +581,31 @@ async def node_host_ports(node: str | None = None) -> list[dict]:
     _ensure()
     drv = _drivers.get(node or default_node()) if _drivers else None
     fn = getattr(drv, "host_ports", None)
-    return [] if fn is None else await fn("")
+    return [] if fn is None else await _unnamed(await fn(""), None)
+
+
+async def _unnamed(held: list[dict], viewer: str | None) -> list[dict]:
+    """A machine's held ports, as the one asking may know them.
+
+    The node names the server behind each port, which is right between two
+    of the house's own servers and wrong across the wall (app/wall.py): a
+    sold server's name is not the panel's to read, and nobody else's server
+    is a customer's. Those stay in the answer as a port that is taken, held
+    by "another server", so nothing is offered a port it cannot have."""
+    from app import wall
+    if not any(p.get("server") and p.get("server") != viewer for p in held):
+        return held
+    try:
+        sold = await wall.sold_ids()
+    except Exception:       # noqa: BLE001 -- cannot tell, so nobody is named
+        sold = None
+    out = []
+    for p in held:
+        sid = p.get("server")
+        if sid and sid != viewer and (sold is None or sid in sold or viewer in sold):
+            p = {**p, "by": wall.SOMEBODY, "server": None}
+        out.append(p)
+    return out
 
 
 async def console_since(server_id: str, after: int | None) -> dict | None:

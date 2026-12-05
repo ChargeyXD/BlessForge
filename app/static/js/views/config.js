@@ -96,10 +96,10 @@ function splitForm(n, repaint) {
         'When the machine is busy, sold servers get this many shares of the CPU for '
         + 'every 100 your own get. 25 to 1000.'),
       codeField((code) => { v.code = code; }),
-      held.commercial.allotted_mb
+      held.commercial.allotted_mb + (held.commercial.promised_mb || 0)
         ? h('p.cfg-note',
-          `${gb(held.commercial.allotted_mb)} is already sold on this machine, so at `
-          + 'least that much has to be left to sell.')
+          `${gb(held.commercial.allotted_mb + (held.commercial.promised_mb || 0))} is already `
+          + 'sold or promised on this machine, so at least that much has to be left to sell.')
         : null,
       problem),
     footer: h('div.btnrow',
@@ -172,7 +172,9 @@ function machine(n, repaint) {
         'The machine adds up what is running before it starts anything. Its kernel is '
         + 'not also holding the two apart, so your own servers cannot be started past '
         + 'their share here.');
-  const soldPct = n.commercial_mb ? 100 * held.commercial.allotted_mb / n.commercial_mb : 0;
+  const promised = held.commercial.promised_mb || 0;
+  const soldPct = n.commercial_mb
+    ? 100 * (held.commercial.allotted_mb + promised) / n.commercial_mb : 0;
   const grown = n.configured && answering && n.live_total_mb !== n.total_mb;
   return h('div.panel',
     h('header', icon('cpu', 15), h('h3', n.name), state),
@@ -185,13 +187,17 @@ function machine(n, repaint) {
           kpi('Your own servers', gb(n.house_mb),
             `${plural(held.house.servers, 'server')} · ${gb(held.house.running_mb)} running`),
           kpi('To sell', gb(n.commercial_mb),
-            `${gb(held.commercial.allotted_mb)} sold · ${gb(held.commercial.free_mb)} left`,
+            `${gb(held.commercial.allotted_mb)} sold · `
+            + (promised ? `${gb(promised)} promised · ` : '')
+            + `${gb(held.commercial.free_mb)} left`,
             n.commercial_mb && !held.commercial.free_mb ? 'warn' : '')),
         n.commercial_mb ? h('div', { style: { marginTop: '14px' } },
           bar(soldPct, soldPct >= 100 ? 'warn' : 'ok'),
           h('p.cfg-note',
             `${plural(held.commercial.servers, 'sold server')}. Sold memory is never `
-            + 'promised twice: every sold server can run at the same time.')) : null,
+            + 'promised twice: every sold server can run at the same time'
+            + (promised ? ', and room given to a customer is kept for them until they '
+              + 'use it.' : '.'))) : null,
         grown ? h(`p.cfg-note${n.live_total_mb < n.total_mb ? '.cfg-refusal' : ''}`,
           n.live_total_mb < n.total_mb
             ? `This machine now reports only ${gb(n.live_total_mb)}: less than was `
