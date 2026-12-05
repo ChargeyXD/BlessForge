@@ -312,7 +312,8 @@ async def main_():
     check("the keys page says which keys are at work and which are kept for later, and "
           "it is right about every one",
           read == {n for n, used in says.items() if used}
-          and read == {"smtp.password", "turnstile.secret", "curseforge.key"}, (read, says))
+          and read == {"smtp.password", "turnstile.secret", "curseforge.key",
+                       "stripe.secret.test", "stripe.secret.live"}, (read, says))
 
     # --- 4. the words of the mails --------------------------------------------------------
     stored = {n: await st.get(f"mail.text.{n}") for n in mailtext.BUILTIN}

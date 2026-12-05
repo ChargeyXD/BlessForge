@@ -574,6 +574,7 @@ const SECTIONS = [
     ['plans', 'Plans and prices', lazy('catalogue', 'plansTab')],
     ['coupons', 'Coupons', lazy('catalogue', 'couponsTab')],
     ['selling', 'Selling', lazy('site', 'sellingTab')],
+    ['payments', 'Payments', lazy('payments', 'paymentsTab')],
   ]],
   ['Customers are told', [
     ['mail', 'Mail', lazy('site', 'mailTab')],

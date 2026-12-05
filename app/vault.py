@@ -60,17 +60,17 @@ class Slot:
 
 
 _STRIPE = "From Stripe's dashboard, Developers, API keys. A restricted key is better."
+_HOOK = ("Connecting to Stripe puts this in place by itself. Type one here only for an "
+         "address Stripe cannot reach on its own (a tunnel, Stripe's command-line forwarder).")
 _SLOTS = (
     Slot("stripe.secret.test", "payments", "Stripe secret key, test", _STRIPE,
-         starts=("sk_test_", "rk_test_"), never=("sk_live_", "rk_live_", "pk_", "sk_org_"),
-         used=False),
+         starts=("sk_test_", "rk_test_"), never=("sk_live_", "rk_live_", "pk_", "sk_org_")),
     Slot("stripe.secret.live", "payments", "Stripe secret key, live", _STRIPE,
-         starts=("sk_live_", "rk_live_"), never=("sk_test_", "rk_test_", "pk_", "sk_org_"),
-         used=False),
+         starts=("sk_live_", "rk_live_"), never=("sk_test_", "rk_test_", "pk_", "sk_org_")),
     Slot("stripe.webhook.test", "payments", "Stripe webhook signing secret, test",
-         "From the webhook endpoint's own page in Stripe.", starts=("whsec_",), used=False),
+         _HOOK, starts=("whsec_",), used=False),
     Slot("stripe.webhook.live", "payments", "Stripe webhook signing secret, live",
-         "From the webhook endpoint's own page in Stripe.", starts=("whsec_",), used=False),
+         _HOOK, starts=("whsec_",), used=False),
     Slot("smtp.password", "mail", "Mail service password",
          "What the mail service gave for sending (SMTP).", token=False),
     Slot("turnstile.secret", "accounts", "Cloudflare Turnstile secret key",
@@ -201,6 +201,16 @@ async def use(name: str) -> str | None:
 async def has(name: str) -> bool:
     """Whether a usable key is in this slot."""
     return await use(name) is not None
+
+
+async def set_at(name: str) -> float | None:
+    """When the key in this slot was put there, or None if there is none.
+    It changes whenever the key does, so it tells "the same key as before"
+    from "another one" without anything having to look at the key."""
+    slot = _slot(name)
+    async with db.session() as s:
+        row = await s.get(Secret, slot.name)
+    return db.epoch(row.set_at) if row is not None else None
 
 
 async def status() -> list[dict[str, Any]]:

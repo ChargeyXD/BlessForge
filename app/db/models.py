@@ -22,8 +22,9 @@ from __future__ import annotations
 
 import datetime as dt
 
-from sqlalchemy import (JSON, BigInteger, Boolean, DateTime, Float, ForeignKey,
-                        Index, Integer, String, Text, UniqueConstraint, false, func)
+from sqlalchemy import (JSON, BigInteger, Boolean, CheckConstraint, DateTime, Float,
+                        ForeignKey, Index, Integer, String, Text, UniqueConstraint, false,
+                        func)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -466,14 +467,78 @@ class Schedule(Base):
 
 
 class WebhookEvent(Base):
-    """Every provider event applied exactly once."""
+    """A payment notice: stored once, applied once (app/paynotices.py).
+
+    The pair (provider, event_id) is what "once" rests on: a notice that
+    arrives again finds its row. `state` goes received -> applied, ignored
+    (a kind nothing here acts on) or failed (given up on, for a person to
+    look at); only a received row is ever worked on. `claimed_until` is one
+    process saying "I am applying this" so two do not, and lapses if that
+    process dies. `payload` is what the provider sent, kept while it is of
+    use and then blanked: it holds names and addresses.
+    """
     __tablename__ = "webhook_events"
-    __table_args__ = (UniqueConstraint("provider", "event_id"),)
+    __table_args__ = (
+        UniqueConstraint("provider", "event_id"),
+        CheckConstraint("mode IN ('test', 'live')", name="ck_webhook_events_mode"),
+        CheckConstraint("state IN ('received', 'applied', 'ignored', 'failed')",
+                        name="ck_webhook_events_state"),
+        Index("ix_webhook_events_state_next_try_at", "state", "next_try_at"),
+        Index("ix_webhook_events_object_id", "object_id"))
     id: Mapped[int] = _pk()
     provider: Mapped[str] = mapped_column(String(16), nullable=False)
     event_id: Mapped[str] = mapped_column(String(128), nullable=False)
     type: Mapped[str] = mapped_column(String(64), nullable=False, default="")
-    processed_at: Mapped[dt.datetime] = _created()
+    received_at: Mapped[dt.datetime] = _created()
+    # Which of the provider's two worlds it came from. Never guessed: the
+    # address it arrived at says, and the notice has to agree.
+    mode: Mapped[str] = mapped_column(String(4), nullable=False, default="test",
+                                      server_default="test")
+    # When the provider says it happened, and in which of its API versions
+    # the content is written.
+    occurred_at: Mapped[dt.datetime | None] = mapped_column(TS)
+    api_version: Mapped[str] = mapped_column(String(32), nullable=False, default="",
+                                             server_default="")
+    # The thing it is about (a subscription, an invoice, a payment page).
+    object_id: Mapped[str] = mapped_column(String(128), nullable=False, default="",
+                                           server_default="")
+    payload: Mapped[dict | None] = mapped_column(JSONType)
+    state: Mapped[str] = mapped_column(String(12), nullable=False, default="received",
+                                       server_default="received")
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0,
+                                          server_default="0")
+    error: Mapped[str] = mapped_column(String(300), nullable=False, default="",
+                                       server_default="")
+    next_try_at: Mapped[dt.datetime | None] = mapped_column(TS)
+    claimed_until: Mapped[dt.datetime | None] = mapped_column(TS)
+    # When it reached applied, ignored or failed.
+    done_at: Mapped[dt.datetime | None] = mapped_column(TS)
+
+
+class StripeRef(Base):
+    """What a thing of ours is called at Stripe (app/stripelink.py).
+
+    Stripe keeps two worlds, test and live, and nothing made in one exists
+    in the other: a customer, a price, the address notices are sent to each
+    have one number there and another here. So every number is kept with
+    its mode, and a lookup always names the mode it means. `local_id` is our
+    own id as text; the kinds there is one of per mode (the account itself,
+    the notice address) leave it empty. `detail` is what was last read about
+    it, for the owner's screen; nothing in it is a secret.
+    """
+    __tablename__ = "stripe_refs"
+    __table_args__ = (
+        UniqueConstraint("mode", "kind", "local_id"),
+        UniqueConstraint("mode", "kind", "stripe_id"),
+        CheckConstraint("mode IN ('test', 'live')", name="ck_stripe_refs_mode"))
+    id: Mapped[int] = _pk()
+    mode: Mapped[str] = mapped_column(String(4), nullable=False)
+    kind: Mapped[str] = mapped_column(String(24), nullable=False)
+    local_id: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    stripe_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    detail: Mapped[dict | None] = mapped_column(JSONType)
+    created_at: Mapped[dt.datetime] = _created()
+    updated_at: Mapped[dt.datetime] = _created()
 
 
 class Consent(Base):

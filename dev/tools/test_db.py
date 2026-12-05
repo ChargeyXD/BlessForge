@@ -326,7 +326,8 @@ async def main():
         command.upgrade(db._alembic_config(connection), "0003")
         meta = _sa.MetaData()
         meta.reflect(connection, only=["users", "sessions", "nodes", "audit_log", "plans",
-                                       "plan_prices", "coupons", "announcements"])
+                                       "plan_prices", "coupons", "announcements",
+                                       "webhook_events"])
         users, sessions = meta.tables["users"], meta.tables["sessions"]
         nodes, audit_log = meta.tables["nodes"], meta.tables["audit_log"]
 
@@ -358,6 +359,12 @@ async def main():
             meta.tables["coupons"], code="OLD", kind="percent", value=10, active=True)))
         connection.execute(meta.tables["announcements"].insert().values(**row(
             meta.tables["announcements"], scope="panel", text="An old notice")))
+        # A notice from a payment provider as the first migration kept one:
+        # seen, and nothing more (0009). Nothing ever wrote one, but the table
+        # was there to be written to.
+        connection.execute(meta.tables["webhook_events"].insert().values(**row(
+            meta.tables["webhook_events"], provider="stripe", event_id="evt_old",
+            type="invoice.paid")))
         return ({c.name for c in users.columns} | {f"nodes.{c.name}" for c in nodes.columns}
                 | {f"audit_log.{c.name}" for c in audit_log.columns}
                 | {f"sessions.{c.name}" for c in sessions.columns}
@@ -403,6 +410,10 @@ async def main():
         new_tables = {t for t in ("settings", "secrets", "legal_versions")
                       if (await conn.execute(_t(f"SELECT count(*) FROM {t}"))).scalar() == 0}
         ends = (await conn.execute(_t("SELECT password_expires_at FROM users"))).scalars().all()
+        old_event = (await conn.execute(_t(
+            "SELECT event_id, state, mode, attempts, payload, next_try_at, "
+            "received_at, done_at FROM webhook_events"))).all()
+        refs = (await conn.execute(_t("SELECT count(*) FROM stripe_refs"))).scalar()
         door = (await conn.execute(_t("SELECT door FROM sessions"))).scalar()
         box = (await conn.execute(_t(
             "SELECT pools_set_at, commercial_cpu_weight, house_reserve_ram_mb "
@@ -482,6 +493,17 @@ async def main():
           "password_expires_at" not in cols)
     check("the upgrade gives nobody's password one: every account signs in as it did",
           len(ends) >= 5 and set(ends) == {None}, ends)
+
+    # --- 9. the upgrade that laid the ground for payments (0009) -----------------------
+    # A notice that was recorded before had been dealt with: that is all the
+    # old row could say. It must not come back as work waiting to be done.
+    check("the upgrade keeps a notice that was already recorded, as one that is done with",
+          len(old_event) == 1 and tuple(old_event[0][:4]) == ("evt_old", "applied", "test", 0)
+          and old_event[0][4] is None and old_event[0][5] is None, old_event)
+    check("...with the time it was received, and that as the time it was finished",
+          len(old_event) == 1 and old_event[0][6] is not None
+          and old_event[0][7] == old_event[0][6], old_event)
+    check("...and adds the table of what things are called at Stripe, empty", refs == 0, refs)
 
     passed = sum(out)
     print(f"\n{passed}/{len(out)} checks passed")

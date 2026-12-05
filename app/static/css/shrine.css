@@ -1344,6 +1344,13 @@ html .sec-head h2,html .adm-title{font-family:var(--brush);text-transform:none;l
 .cf-card > header .sp{margin-left:0}
 .cf-card-actions{margin-left:auto;display:flex;flex-wrap:wrap;gap:var(--sp-2);
   align-items:center;position:relative;z-index:1}
+/* A card's header is a dark band in both themes, so a quiet button in it
+   takes the band's colours and not the page's (as in the rail, app.css):
+   with the page's it is dark ink on a dark band. */
+.cf-card > header .btn.ghost{color:var(--band-fg)}
+.cf-card > header .btn.ghost::after{background:transparent;border-color:var(--band-rule)}
+.cf-card > header .btn.ghost:hover::after{background:var(--band-card);
+  border-color:var(--shrine)}
 .cf-card .pad > * + *{margin-top:var(--sp-3)}
 
 /* Words of different weights. */
@@ -1352,7 +1359,11 @@ html .sec-head h2,html .adm-title{font-family:var(--brush);text-transform:none;l
 .cf-nothing{margin:0;color:var(--faint);font-size:var(--fs-text)}
 .cf-two{display:grid;gap:2px;min-width:0}
 .cf-under{display:block;font-size:var(--fs-note);color:var(--faint);font-weight:400}
-.cf-states{display:inline-flex;flex-wrap:wrap;gap:var(--sp-2);align-items:center}
+.cf-states{display:inline-flex;flex-wrap:wrap;gap:var(--sp-2);align-items:center;
+  max-width:100%}
+/* A long value in the row (an address, an id) breaks inside its own chip
+   instead of pushing the row past the card's edge. */
+.cf-states > *{min-width:0}
 .cf-hint,.cf-mono{font-family:var(--mono)}
 .cf-hint{font-size:var(--fs-fine);color:var(--mid);overflow-wrap:break-word}
 

@@ -56,6 +56,8 @@ from app import (
     roulette,
     settings as bizsettings,
     specs,
+    stripeapi,
+    stripelink,
     surfaces,
     throttle,
     turnstile,
@@ -6117,6 +6119,84 @@ async def config_clear_key(name: str, request: Request, body: dict = Body(...)) 
                          detail=f"removed the key {name}", ip=_client_ip(request))
         await overrides.refresh()
     return JSONResponse({"ok": True, "removed": gone, "keys": await vault.status()})
+
+
+# --- payments: the connection to Stripe (the owner, at config) ----------------------
+# app/stripelink.py has what connecting does. Looking is the owner's; asking
+# Stripe again needs the session unlocked; connecting stores a signing secret
+# and makes something at Stripe, so it asks for a code of its own, like a key.
+
+def _stripe_refusal(e: Exception) -> JSONResponse:
+    """What the owner is told when Stripe could not be asked, or said no.
+    Stripe's own sentence, with anything shaped like a key taken out."""
+    if isinstance(e, stripelink.LinkError):
+        return JSONResponse({"detail": str(e), "error": e.error}, status_code=e.status)
+    assert isinstance(e, stripeapi.StripeError)
+    status = {"no_key": 409, "wrong_mode": 409, "key_refused": 409, "forbidden": 409,
+              "invalid": 409, "conflict": 409, "busy": 503}.get(e.kind, 502)
+    return JSONResponse({"detail": str(e), "error": e.kind, "unknown": e.unknown},
+                        status_code=status)
+
+
+def _stripe_mode(mode: str) -> str:
+    if mode not in stripelink.MODES:
+        raise HTTPException(status_code=404, detail="Stripe has a test mode and a live mode.")
+    return mode
+
+
+@app.get("/api/config/payments")
+async def config_payments(request: Request) -> dict:
+    """What is connected to Stripe in each mode, as last read. No key, no
+    signing secret: whether each is in place."""
+    _owner_only(request)
+    return {**await stripelink.state(), "active": await bizsettings.get("stripe.mode"),
+            "unlock": await _unlock_state(request)}
+
+
+@app.post("/api/config/payments/{mode}/check")
+async def config_payments_check(mode: str, request: Request) -> Response:
+    """Ask Stripe again whose key this mode's is. Changes nothing at Stripe."""
+    actor = await _owner_unlocked(request, "check the Stripe connection")
+    _stripe_mode(mode)
+    try:
+        got = await stripelink.check(mode)
+    except (stripeapi.StripeError, stripelink.LinkError) as e:
+        await auth.audit(actor=actor["username"], action="config.payments",
+                         detail=f"checking Stripe ({mode}) failed: {e}",
+                         ip=_client_ip(request), ok=False)
+        return _stripe_refusal(e)
+    return JSONResponse({"ok": True, **got, "state": await stripelink.state()})
+
+
+@app.post("/api/config/payments/{mode}/connect")
+async def config_payments_connect(mode: str, request: Request,
+                                  body: dict = Body(...)) -> Response:
+    """Connect this mode: read the account behind its key, and put the
+    address for payment notices in order at Stripe, its signing secret
+    straight into the vault. Needs `code`, a fresh two-factor code."""
+    actor = _owner_only(request)
+    _stripe_mode(mode)
+    if not await vault.has(f"stripe.secret.{mode}"):         # before a code is spent on it
+        return JSONResponse({"detail": f"Save the Stripe secret key for {mode} mode first.",
+                             "error": "no_key"}, status_code=409)
+    await _owner_with_code(request, body, f"connect Stripe ({mode})",
+                           action="config.payments")
+    try:
+        done = await stripelink.connect(mode, by=actor["id"])
+    except (stripeapi.StripeError, stripelink.LinkError) as e:
+        await auth.audit(actor=actor["username"], action="config.payments",
+                         detail=f"connecting Stripe ({mode}) failed: {e}",
+                         ip=_client_ip(request), ok=False)
+        return _stripe_refusal(e)
+    account, endpoint = done["account"], done["endpoint"]
+    words = (f"notice address {endpoint['did']}" if endpoint["ok"]
+             else f"notice address not registered ({endpoint['why']})")
+    # The log says which account and what was done. Never a key or a secret.
+    await auth.audit(actor=actor["username"], action="config.payments",
+                     detail=f"connected Stripe ({mode}): account "
+                            f"{account['id'] if account else 'not readable'}; {words}",
+                     ip=_client_ip(request))
+    return JSONResponse({"ok": True, **done, "keys": await vault.status()})
 
 
 # --- what is for sale: plans, prices and coupons (the owner, at config) -------------

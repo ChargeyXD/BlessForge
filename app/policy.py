@@ -200,6 +200,10 @@ RULES: list[Rule] = [
     _r("GET", "/api/config/keys", ADMIN, doors=CONFIG_ONLY),
     _r("PUT", "/api/config/keys/{name}", ADMIN, doors=CONFIG_ONLY),
     _r("DELETE", "/api/config/keys/{name}", ADMIN, doors=CONFIG_ONLY),
+    # Stripe: what is connected, and connecting it (app/stripelink.py).
+    _r("GET", "/api/config/payments", ADMIN, doors=CONFIG_ONLY),
+    _r("POST", "/api/config/payments/{mode}/check", ADMIN, doors=CONFIG_ONLY),
+    _r("POST", "/api/config/payments/{mode}/connect", ADMIN, doors=CONFIG_ONLY),
     # What is for sale (app/catalogue.py): plans, their prices, coupons.
     _r("GET", "/api/config/plans", ADMIN, doors=CONFIG_ONLY),
     _r("POST", "/api/config/plans", ADMIN, doors=CONFIG_ONLY),
