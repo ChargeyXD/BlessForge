@@ -768,8 +768,10 @@ says. The rules (`app/pools.py` has the long version):
   sold one: that server's size is what was bought, so its heap is fitted
   inside it instead.
 - **A pool cannot be set smaller than what its servers hold**, and the answer
-  names the servers in the way. A machine whose containers have no hard
-  memory limit (`memory_mode = "soft"`) cannot have a commercial pool.
+  names the servers in the way. Nor can the house pool be made smaller than
+  what is running in it at that moment: stop a server first. A machine whose
+  containers have no hard memory limit (`memory_mode = "soft"`) cannot have a
+  commercial pool.
 - **Changing the split takes the owner, at the config address, with a new
   two-factor code**, and is written to the audit log with the old figures and
   the new. The machine's size is never typed in: its agent is asked.
@@ -778,6 +780,49 @@ A machine nobody has shared out behaves exactly as it did before: all of it is
 for your own servers, with the old "start anyway" question against its RAM,
 and nothing on it can be sold. At the panel, the memory meter of a shared-out
 machine shows the house pool only.
+
+#### Having Linux hold the two apart
+
+The sums above are enough to never oversell. One more step lets the kernel
+itself keep each side inside its share, and that is what makes "start anyway"
+safe to offer: run this once on each machine that runs servers, as root.
+
+```
+sh deploy/pools/install.sh --show      # prints everything it would install; changes nothing
+sudo sh deploy/pools/install.sh        # --state DIR if the agent's state is not in the standard place
+```
+
+It needs systemd, cgroup v2 and Docker on its systemd cgroup driver (what a
+current Debian or Ubuntu with Docker gives you). It installs two systemd
+slices, one per pool, and a small root-owned unit that sets each slice's
+memory ceiling (and no swap, and the CPU weights) from the split whenever it
+changes. `--remove` takes it all out.
+
+Who does what is deliberately narrow:
+
+- **The agent never writes a cgroup and never makes a privileged container.**
+  It writes the split as seven `name=number` lines in its state folder, asks
+  Docker to put each server's container under its pool's slice (one of exactly
+  two names; any other is refused by the same check that refuses a privileged
+  container), and **reads the ceilings back from the kernel** before it says
+  they hold. An agent in a container gets the machine's cgroups mounted
+  read-only for that (`docker-compose.yml` does it).
+- **The root unit trusts nothing in that file.** It is never run or sourced;
+  anything but those seven lines, exactly, changes nothing and is never
+  printed; the only thing done with the numbers is `systemctl set-property` on
+  the two slices named in the script. The most the file can say is how large
+  the two ceilings are.
+- **The config screen says which it is** for each machine: "kernel holds the
+  two apart", or "counted at every start" with the reason in a sentence (the
+  installer was not run, servers started before it need a restart, the agent
+  cannot see the cgroups, cgroup v1).
+
+With the kernel holding the pools, a house start past the house pool is a
+"start anyway" question. Confirmed, your own servers may together be allowed
+more than the house pool holds; if they all use it, Linux squeezes or stops
+one of *them*. A sold server is never started past its pool, and nothing the
+house does reaches its memory. Without the installer nothing is worse than
+before: the start is simply refused.
 
 ### Updating from 2.1 (Crafty)
 
@@ -1190,7 +1235,11 @@ SQLite and again on Postgres, and no image is published from a commit that
 fails it. `test_doors.py` asks for every route at every address as every kind
 of account; `test_doors_http.py` walks a new public install from the setup
 code to an owner with two-factor on; `test_pools.py` holds the memory split
-to its rules, down to six orders racing for room for three.
+to its rules, down to six orders racing for room for three;
+`test_pool_units.py` feeds the root-run pools script every wrong file it could
+be handed. CI also runs the pools on a real kernel (`dev/tools/live_pools.py`:
+the installer as root, the agent's own code, containers that really take
+memory, and Linux made to choose who gives way).
 
 `TEST_DATABASE_URL=postgresql+asyncpg://...` runs the database-backed ones
 (`run_all_tests.py --database` picks them out) against a real Postgres — one that exists only for tests, because they empty

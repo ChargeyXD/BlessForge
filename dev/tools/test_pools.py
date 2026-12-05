@@ -240,6 +240,10 @@ async def main_():
     check("the commercial pool cannot be set under what is sold, and the servers are named",
           r and r[0] == 409 and r[1]["pool"] == "commercial" and r[1]["held_mb"] == 12 * GB
           and [x["server"] for x in r[1]["servers"]] == ["c1", "c2", "c3"], r)
+    check("a split saved again at the same size is not a shrink: servers already "
+          "running past the house pool do not block it",
+          await refused(split(house=12 * GB, commercial_cpu_weight=300,
+                              running={"h2", "h3", "c1"})) is None)
     r = await refused(pools.clear_split("n1"))
     check("the split cannot be taken away while sold servers live on the machine",
           r and r[0] == 409 and r[1]["error"] == "pool_in_use", r)
@@ -588,6 +592,29 @@ async def main_():
               status == 409 and body.get("pool", {}).get("pool") == "house"
               and body["detail"] == "the machine says no" and "overcommit" not in body, body)
         agent3.power_error = None
+
+        # --- the house pool is not pulled out from under what is running -----------------
+        agent3.active = ["big-a", "big-b", "sold-a"]
+        status, body = await put(cfg, code=await new_code(), house_mb=7 * GB)
+        check("the house pool cannot be made smaller than the house's servers running in "
+              "it right now: the kernel's ceiling would come down on them at once",
+              status == 409 and body.get("error") == "pool_in_use"
+              and body.get("running") is True and body["held_mb"] == 12 * GB
+              and {x["server"] for x in body["servers"]} == {"big-a", "big-b"}, body)
+        status, body = await put(cfg, code=await new_code(), house_mb=8 * GB)
+        check("...saving it at the size it has is not a shrink, and is taken",
+              status == 200 and body["after"]["house_mb"] == 8 * GB, body)
+        agent3.active = ["big-a", "sold-a"]
+        status, body = await put(cfg, code=await new_code(), house_mb=7 * GB)
+        check("...and with one of them stopped, the smaller pool holds what is running",
+              status == 200 and body["after"]["house_mb"] == 7 * GB, body)
+        status, body = await put(cfg, code=await new_code(), house_mb=8 * GB)
+        agent3.kernel = False
+        status, body = await call("GET", "/api/config/pools", "config", cfg)
+        n3 = next((n for n in body.get("nodes", []) if n["node"] == "n3"), {})
+        check("config is told, in the machine's own words, why its kernel is not holding "
+              "the pools", n3.get("kernel") is False and n3.get("kernel_why") == "counts only",
+              n3)
 
         # --- a session that guesses ----------------------------------------------------------
         async with db.session() as s:

@@ -14,6 +14,12 @@ name: Tests
 # Redis and the node agent, walked from the outside by deploy/doors/check.py.
 # The suites cannot see a wrong network alias or a Caddyfile that does not
 # parse; this can.
+#
+# The fourth is the RAM pools on a real kernel: deploy/pools/install.sh run
+# as root, the agent's own code setting a split and starting containers that
+# really take memory, and Linux made to choose who gives way
+# (dev/tools/live_pools.py). A stand-in cannot say whether systemd runs the
+# unit, whether Docker takes the container, or who the kernel stops.
 
 on:
   push:
@@ -170,3 +176,122 @@ jobs:
       - name: What the containers said, if any of that failed
         if: failure()
         run: $COMPOSE logs --no-color --tail 80
+
+  pools:
+    name: RAM pools, live (systemd, cgroup v2)
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      # The agent's state folder for this job. Not under /tmp: the root unit
+      # that reads it has a /tmp of its own.
+      STATE: /srv/bf-pools/state
+      HOUSE: /sys/fs/cgroup/blessforge.slice/blessforge-house.slice
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            agent/requirements.txt
+            dev/requirements-test.txt
+
+      - name: Install dependencies
+        run: >-
+          pip install -r requirements.txt -r agent/requirements.txt
+          -r dev/requirements-test.txt
+
+      - name: What this machine is
+        run: |
+          docker info --format 'docker {{.ServerVersion}}: cgroup v{{.CgroupVersion}}, {{.CgroupDriver}} driver'
+          systemctl --version | head -1
+          stat -fc 'cgroup filesystem: %T' /sys/fs/cgroup
+          free -m
+
+      # Docker's own choice on a systemd machine with cgroup v2. Made so here
+      # if a runner image ever ships otherwise, so this job keeps testing the
+      # pools and not the runner.
+      - name: Docker arranges its cgroups through systemd
+        run: |
+          if [ "$(docker info --format '{{.CgroupDriver}}')" != systemd ]; then
+            sudo python3 - <<'PY'
+          import json, pathlib
+          path = pathlib.Path("/etc/docker/daemon.json")
+          conf = json.loads(path.read_text()) if path.exists() else {}
+          conf["exec-opts"] = [o for o in conf.get("exec-opts", [])
+                               if not o.startswith("native.cgroupdriver=")]
+          conf["exec-opts"].append("native.cgroupdriver=systemd")
+          path.write_text(json.dumps(conf, indent=2))
+          PY
+            sudo systemctl restart docker
+          fi
+          test "$(docker info --format '{{.CgroupDriver}}')" = systemd
+          test "$(docker info --format '{{.CgroupVersion}}')" = 2
+
+      - name: The installer shows what it would do, and changes nothing without root
+        run: |
+          sudo install -d -o "$(id -u)" -g "$(id -g)" /srv/bf-pools "$STATE"
+          sh deploy/pools/install.sh --show --state "$STATE" | grep -E '^# ----|^(ExecStart|PathChanged)='
+          if sh deploy/pools/install.sh --state "$STATE"; then
+            echo "it installed without root"; exit 1
+          fi
+          test ! -e /usr/local/sbin/blessforge-pools
+
+      - name: Install the pool groups (the one step that needs root)
+        run: sudo sh deploy/pools/install.sh --state "$STATE"
+
+      - name: Installing again is the same as once
+        run: |
+          sudo sh deploy/pools/install.sh --state "$STATE"
+          systemctl is-active blessforge-pools.path blessforge-pools.timer
+
+      # Under the name the agent asks for, so nothing is pulled.
+      - name: Build the server runtime image from this commit
+        run: >-
+          docker build --build-arg JAVA=21
+          -t ghcr.io/chargeyxd/blessforge-runtime:java21 agent/images
+
+      - name: Split, start, squeeze - the kernel holds the two pools apart
+        run: python dev/tools/live_pools.py --state "$STATE"
+
+      # The real unit, as root, given a file the agent would never write.
+      - name: A file that is not the agent's changes nothing, and runs nothing
+        run: |
+          wait_for() { for _ in $(seq 100); do "$@" && return 0; sleep 0.2; done; return 1; }
+          printf 'configured=1\nhouse_mb=512\ncommercial_mb=512\nno_swap=1\nhouse_cpu_weight=100\ncommercial_cpu_weight=200\nend=1\n' > "$STATE/pools.env"
+          house_is() { test "$(cat "$HOUSE/memory.max")" = "$1"; }
+          wait_for house_is 536870912
+          printf 'configured=1\nhouse_mb=1024; touch /srv/bf-pools/owned\ncommercial_mb=512\nno_swap=1\nhouse_cpu_weight=100\ncommercial_cpu_weight=200\nend=1\n' > "$STATE/pools.env"
+          wait_for systemctl is-failed -q blessforge-pools.service
+          house_is 536870912
+          test ! -e /srv/bf-pools/owned
+          sudo journalctl -u blessforge-pools.service --no-pager -n 20 | tee /tmp/journal.txt
+          grep -q "not in the form the agent writes" /tmp/journal.txt
+          if grep -q "touch" /tmp/journal.txt; then echo "the refused line was printed"; exit 1; fi
+
+      - name: Taking it out again leaves nothing behind
+        run: |
+          sudo sh deploy/pools/install.sh --remove
+          test ! -e /usr/local/sbin/blessforge-pools
+          test -z "$(ls /etc/systemd/system | grep blessforge || true)"
+          test ! -d /etc/systemd/system.control/blessforge-house.slice.d
+          test ! -d /etc/systemd/system.control/blessforge-commercial.slice.d
+          if systemctl is-active -q blessforge-pools.path; then echo "still watching"; exit 1; fi
+
+      - name: What systemd and Docker said, if any of that failed
+        if: failure()
+        run: |
+          sudo systemctl status --no-pager blessforge-pools.service blessforge-pools.path \
+            blessforge-pools.timer blessforge-house.slice blessforge-commercial.slice || true
+          sudo journalctl --no-pager -n 120 -u blessforge-pools.service -u blessforge-pools.path || true
+          /usr/local/sbin/blessforge-pools show || true
+          cat "$STATE/pools.env" || true
+          docker ps -a || true
+          sudo dmesg | tail -40 || true

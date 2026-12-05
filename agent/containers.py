@@ -11,6 +11,8 @@ spec builder becomes a refused start rather than an escape:
     node whose agent.toml says memory_mode = "soft", a reservation and no
     hard limit -- a CPU quota, a PID limit (a fork bomb stops at it), a
     block-IO weight;
+  * no cgroup parent but its own pool's group (agent/pools.py): one of two
+    fixed names, never a path a spec could choose;
   * every capability dropped, no-new-privileges, a read-only root
     filesystem with only /tmp writable (tmpfs, noexec). The JVM's own temp
     folder is in the server folder instead (NATIVE_TMP): libraries such as
@@ -48,7 +50,7 @@ from typing import Awaitable, Callable
 
 import httpx
 
-from agent import clients
+from agent import clients, pools
 from agent.config import AgentConfig
 
 CONTAINER_PREFIX = "bf-"
@@ -201,6 +203,9 @@ def container_spec(server: dict, cfg: AgentConfig, folder: Path) -> dict:
             "Ulimits": [{"Name": "nofile", "Soft": 65536, "Hard": 65536}],
             "LogConfig": {"Type": "json-file",
                           "Config": {"max-size": "10m", "max-file": "2"}},
+            # Its pool's group, where the machine has them (agent/pools.py).
+            **({"CgroupParent": server["cgroup_parent"]}
+               if server.get("cgroup_parent") else {}),
         },
     }
 
@@ -280,8 +285,12 @@ def assert_safe(spec: dict, cfg: AgentConfig, folder: Path) -> None:
         raise UnsafeSpec("the root filesystem is writable")
     if hc.get("Devices") or hc.get("DeviceRequests") or hc.get("DeviceCgroupRules"):
         raise UnsafeSpec("host devices")
-    if hc.get("Sysctls") or hc.get("CgroupParent") or hc.get("Runtime") not in (None, "", "runc"):
-        raise UnsafeSpec("sysctls, a cgroup parent or another OCI runtime")
+    if hc.get("Sysctls") or hc.get("Runtime") not in (None, "", "runc"):
+        raise UnsafeSpec("sysctls or another OCI runtime")
+    # A cgroup parent decides whose limits a container lives under, so it is
+    # one of the two pool groups, spelled exactly, or nothing.
+    if hc.get("CgroupParent") and hc["CgroupParent"] not in pools.ALLOWED_PARENTS:
+        raise UnsafeSpec(f"cgroup parent {hc['CgroupParent']!r}")
     if hc.get("VolumesFrom") or hc.get("Mounts") or hc.get("Volumes"):
         raise UnsafeSpec("mounts other than the server folder")
     binds = hc.get("Binds") or []
@@ -405,6 +414,9 @@ class DockerRunning(Running):
         self.name = name
         self.writer = writer
         self.reader_task = reader_task
+        # The cgroup parent it was created under ("" for Docker's default):
+        # which pool's kernel group it is in, if any (agent/pools.py).
+        self.cgroup_parent = ""
         # Set when the agent lets go of a server that keeps running (its
         # own shutdown): the end of the console stream is then not an exit.
         self.detached = False
@@ -504,6 +516,19 @@ class DockerRuntime:
                                       {"label": ["io.blessforge.server"]})})).json()
         return {"docker": v.get("Version"), "api": v.get("ApiVersion"),
                 "running_containers": len(listed)}
+
+    async def cgroup_info(self) -> dict | None:
+        """How this Docker arranges cgroups: {"driver": "systemd" or
+        "cgroupfs", "version": "1" or "2"}. None if it will not say."""
+        try:
+            async with _docker_client(self.cfg, 10) as c:
+                info = (await c.get("/info")).json()
+        except Exception:       # noqa: BLE001 -- not knowing is "no kernel groups"
+            return None
+        if not info.get("CgroupDriver"):
+            return None
+        return {"driver": str(info["CgroupDriver"]),
+                "version": str(info.get("CgroupVersion") or "1")}
 
     def java_name(self, image: str) -> str:
         """How a console names an image: "Java 21" for the Java 21 one."""
@@ -629,7 +654,9 @@ class DockerRuntime:
                               "but something else on this machine already has it, so it "
                               f"is not published. Change its port {where} to a free one.")
 
-        return self._follow(name, reader, writer, on_output, on_exit)
+        running = self._follow(name, reader, writer, on_output, on_exit)
+        running.cgroup_parent = spec["HostConfig"].get("CgroupParent") or ""
+        return running
 
     def _follow(self, name: str, reader, writer, on_output: Output,
                 on_exit: Exited) -> "DockerRunning":
@@ -717,9 +744,11 @@ class DockerRuntime:
         name = self.container(server["uuid"])
         async with _docker_client(self.cfg, 30) as c:
             r = await c.get(f"/containers/{name}/json")
-            state = ((r.json() or {}).get("State") or {}) if r.status_code == 200 else {}
+            found = (r.json() or {}) if r.status_code == 200 else {}
+            state = found.get("State") or {}
             if not state.get("Running"):
                 raise RuntimeError_(f"{name} is not running", 409)
+            parent = (found.get("HostConfig") or {}).get("CgroupParent") or ""
             logs = await c.get(f"/containers/{name}/logs",
                                params={"stdout": 1, "stderr": 1, "tail": tail})
         buf = bytearray(logs.content if logs.status_code == 200 else b"")
@@ -727,8 +756,9 @@ class DockerRuntime:
         for ln in text.decode("utf-8", "replace").splitlines()[-tail:]:
             on_output(ln.rstrip("\r"))
         reader, writer = await self._attach(name)
-        return self._follow(name, reader, writer, on_output, on_exit), \
-            _docker_time(state.get("StartedAt"))
+        running = self._follow(name, reader, writer, on_output, on_exit)
+        running.cgroup_parent = parent
+        return running, _docker_time(state.get("StartedAt"))
 
     async def _attach(self, name: str):
         """A hijacked attach: stdin in, multiplexed stdout/stderr out."""

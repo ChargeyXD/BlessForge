@@ -337,6 +337,11 @@ services:
       - /DATA/AppData/blessforge/servers:/DATA/AppData/blessforge/servers
       - /DATA/AppData/blessforge/agent:/var/lib/blessforge-agent
       - /DATA/AppData/blessforge/node:/node:ro
+      # Read-only: how the agent sees whether this machine's kernel is holding
+      # the two RAM pools apart (deploy/pools/install.sh sets that up, once).
+      # It reads two ceilings here and never writes; without the installer
+      # there is nothing for it to find, and it says so in config.
+      - /sys/fs/cgroup:/host/sys/fs/cgroup:ro
     # Healthy once the panel has registered it and it is serving -- the
     # install waits for that, so it is probed every 5 s until then.
     healthcheck:

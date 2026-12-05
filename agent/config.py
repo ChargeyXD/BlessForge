@@ -87,6 +87,10 @@ class AgentConfig:
     # its share when the machine has it, and the kernel decides when it does
     # not. Never on a node that hosts anybody else.
     memory_mode: str = "hard"
+    # Where the machine's cgroup v2 tree can be read, for the RAM pools'
+    # kernel groups (agent/pools.py). Blank: /host/sys/fs/cgroup if it is
+    # mounted there (an agent in a container), else /sys/fs/cgroup.
+    cgroup_root: str = ""
     # How many servers boot at once (a slot is held from the container start
     # until "Done", an exit, or boot_timeout seconds); the rest wait their
     # turn. And how many installs -- loader installers, the node's own

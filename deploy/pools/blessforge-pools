@@ -1,0 +1,171 @@
+#!/bin/sh
+# BlessForge: put the RAM pools' ceilings into the kernel.
+#
+# Installed by deploy/pools/install.sh as /usr/local/sbin/blessforge-pools and
+# run by systemd, as root, whenever the node agent rewrites its pools.env, at
+# boot, and every few minutes (blessforge-pools.service, .path and .timer).
+#
+#     blessforge-pools apply /path/to/agent/state/pools.env
+#     blessforge-pools show
+#
+# The agent decides nothing here and is given nothing: it writes seven
+# `key=digits` lines into a file, and this reads them. The file is treated as
+# something anybody might have written:
+#
+#   * it is never run, sourced or evaluated; each line must be one of seven
+#     known names, an equals sign and a plain number, each name once, the
+#     last line `end=1`. Anything else, and nothing is changed;
+#   * it is read once, at most 513 bytes of it, into a private copy; a line
+#     that is refused is never printed (the file could have been swapped for
+#     a link to something private);
+#   * the only things done with the numbers are `systemctl set-property` on
+#     two units whose names are written below, never taken from the file.
+#
+# So the most the file can say is how large the two ceilings are -- which is
+# what the agent is for. No file: nothing is changed (a disk not mounted yet
+# must not take the ceilings off).
+set -u
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+LC_ALL=C
+export LC_ALL
+
+HOUSE=blessforge-house.slice
+COMMERCIAL=blessforge-commercial.slice
+PARENT=blessforge.slice
+MAX_MB=16777216                 # 16 TB: more than any machine this runs on
+MAX_BYTES=512                   # the file is under 120 bytes when it is right
+
+# For the checks in dev/tools/test_pool_units.py, which have no systemd and no
+# cgroups of their own. systemd starts this with neither set.
+SYSTEMCTL=${BLESSFORGE_SYSTEMCTL:-systemctl}
+CGROUP=${BLESSFORGE_CGROUP_ROOT:-/sys/fs/cgroup}
+
+say() { printf 'blessforge-pools: %s\n' "$*" >&2; }
+die() { say "$*"; exit 1; }
+unreadable() { die "pools.env is not in the form the agent writes; nothing was changed"; }
+
+configured= house_mb= commercial_mb= no_swap= house_cpu_weight= commercial_cpu_weight= end=
+
+# Sets the seven variables from the file, or stops.
+read_split() {
+    file=$1
+    [ -L "$file" ] && die "pools.env is a link, not a file; nothing was changed"
+    [ -f "$file" ] || die "pools.env is not a plain file; nothing was changed"
+    # One read, of no more than the file can be, into a copy nobody else can
+    # reach. Everything below looks at the copy: the file cannot be swapped
+    # for another between two looks, and one with no end cannot hold this up.
+    copy=$(mktemp) || die "no temporary file; nothing was changed"
+    trap 'rm -f "$copy"' EXIT
+    head -c "$((MAX_BYTES + 1))" "$file" > "$copy" 2>/dev/null \
+        || die "pools.env cannot be read; nothing was changed"
+    size=$(wc -c < "$copy")
+    [ "$size" -le "$MAX_BYTES" ] || unreadable
+    # Only the characters the agent writes. (A shell drops a NUL byte as it
+    # reads, and would otherwise see a number where there was not one.)
+    [ "$(tr -d 'a-z_=0-9\n' < "$copy" | wc -c)" -eq 0 ] || unreadable
+    while IFS= read -r line || [ -n "$line" ]; do
+        [ -z "$end" ] || unreadable             # nothing comes after end=1
+        case $line in *=*) ;; *) unreadable ;; esac
+        key=${line%%=*}
+        value=${line#*=}
+        case $value in
+            '' | *[!0-9]*) unreadable ;;        # digits, and only digits
+            0?*) unreadable ;;                  # no leading zero (octal to a shell)
+        esac
+        [ "${#value}" -le 9 ] || unreadable
+        case $key in
+            configured)            [ -z "$configured" ] || unreadable; configured=$value ;;
+            house_mb)              [ -z "$house_mb" ] || unreadable; house_mb=$value ;;
+            commercial_mb)         [ -z "$commercial_mb" ] || unreadable; commercial_mb=$value ;;
+            no_swap)               [ -z "$no_swap" ] || unreadable; no_swap=$value ;;
+            house_cpu_weight)      [ -z "$house_cpu_weight" ] || unreadable
+                                   house_cpu_weight=$value ;;
+            commercial_cpu_weight) [ -z "$commercial_cpu_weight" ] || unreadable
+                                   commercial_cpu_weight=$value ;;
+            end)                   end=$value ;;
+            *) unreadable ;;
+        esac
+    done < "$copy"
+    [ "$end" = 1 ] || unreadable                # cut short, or still being written
+    for v in "$configured" "$house_mb" "$commercial_mb" "$no_swap" \
+             "$house_cpu_weight" "$commercial_cpu_weight"; do
+        [ -n "$v" ] || unreadable
+    done
+    case $configured in 0 | 1) ;; *) unreadable ;; esac
+    case $no_swap in 0 | 1) ;; *) unreadable ;; esac
+    [ "$house_mb" -le "$MAX_MB" ] && [ "$commercial_mb" -le "$MAX_MB" ] || unreadable
+    for v in "$house_cpu_weight" "$commercial_cpu_weight"; do
+        [ "$v" -ge 1 ] && [ "$v" -le 10000 ] || unreadable      # systemd's own range
+    done
+}
+
+# Whether the kernel already holds exactly this for a slice.
+holds() {
+    dir=$CGROUP/$PARENT/$1
+    [ -r "$dir/memory.max" ] && [ -r "$dir/cpu.weight" ] || return 1
+    want=$2
+    [ "$want" = infinity ] && want=max
+    [ "$(cat "$dir/memory.max")" = "$want" ] || return 1
+    [ "$(cat "$dir/cpu.weight")" = "$4" ] || return 1
+    # No swap accounting in this kernel: there is nothing to hold or to set.
+    if [ -r "$dir/memory.swap.max" ]; then
+        want=$3
+        [ "$want" = infinity ] && want=max
+        [ "$(cat "$dir/memory.swap.max")" = "$want" ] || return 1
+    fi
+    return 0
+}
+
+set_slice() {
+    holds "$@" && return 0
+    "$SYSTEMCTL" set-property "$1" "MemoryMax=$2" "MemorySwapMax=$3" "CPUWeight=$4" \
+        || die "systemd did not take the ceiling for $1"
+    say "$1: MemoryMax=$2 MemorySwapMax=$3 CPUWeight=$4"
+}
+
+apply() {
+    file=$1
+    if [ ! -e "$file" ] && [ ! -L "$file" ]; then
+        say "no pools.env yet at the path this was installed with; nothing was changed"
+        exit 0
+    fi
+    read_split "$file"
+    if [ "$configured" = 1 ]; then
+        # A ceiling of nothing is 1 MB: systemd does not take a limit of 0.
+        [ "$house_mb" -ge 1 ] || house_mb=1
+        [ "$commercial_mb" -ge 1 ] || commercial_mb=1
+        house_max=$((house_mb * 1048576))
+        commercial_max=$((commercial_mb * 1048576))
+        swap=infinity
+        [ "$no_swap" = 1 ] && swap=0
+    else
+        house_max=infinity commercial_max=infinity swap=infinity
+    fi
+    # Both exist from here on, whether or not a server is in them yet.
+    "$SYSTEMCTL" start "$HOUSE" "$COMMERCIAL" || die "the pool slices could not be started"
+    set_slice "$HOUSE" "$house_max" "$swap" "$house_cpu_weight"
+    set_slice "$COMMERCIAL" "$commercial_max" "$swap" "$commercial_cpu_weight"
+}
+
+show() {
+    for slice in "$HOUSE" "$COMMERCIAL"; do
+        dir=$CGROUP/$PARENT/$slice
+        if [ -r "$dir/memory.max" ]; then
+            printf '%s  memory.max=%s  memory.swap.max=%s  cpu.weight=%s  memory.current=%s\n' \
+                "$slice" "$(cat "$dir/memory.max")" \
+                "$(cat "$dir/memory.swap.max" 2>/dev/null || echo -)" \
+                "$(cat "$dir/cpu.weight" 2>/dev/null || echo -)" \
+                "$(cat "$dir/memory.current" 2>/dev/null || echo -)"
+        else
+            printf '%s  is not there\n' "$slice"
+        fi
+    done
+}
+
+case ${1:-} in
+    apply) [ $# -eq 2 ] || die "usage: blessforge-pools apply /path/to/pools.env"
+           apply "$2" ;;
+    show)  show ;;
+    *)     die "usage: blessforge-pools apply /path/to/pools.env | show" ;;
+esac

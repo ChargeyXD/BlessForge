@@ -292,7 +292,8 @@ async def overview(live: dict[str, dict] | None = None) -> list[dict]:
                 held[pool]["free_mb"] = max(0, split[f"{pool}_mb"] - held[pool]["allotted_mb"])
             out.append({"node": node.id, "name": node.name or node.id, **split,
                         "live_total_mb": int(now.get("total_mb") or 0) or None,
-                        "kernel": now.get("kernel"), "memory_mode": now.get("memory_mode"),
+                        "kernel": now.get("kernel"), "kernel_why": now.get("kernel_why"),
+                        "memory_mode": now.get("memory_mode"),
                         "pools": held})
     return out
 
@@ -338,14 +339,17 @@ def _whole(value: Any, name: str) -> int:
 
 async def set_split(node_id: str, *, total_mb: int, system_mb: Any, headroom_mb: Any,
                     house_mb: Any, commercial_cpu_weight: Any = None,
-                    hard_limits: bool = True) -> dict:
+                    hard_limits: bool = True, running: Any = ()) -> dict:
     """Share a machine's memory out. Returns {"before", "after"} for the log.
 
     `total_mb` is what the machine reports NOW (the caller asks its agent):
     a split is never made against a figure somebody typed. `hard_limits`
     False -- a node whose containers have only a reservation -- may keep a
     house pool but cannot have a commercial one: nothing would hold a sold
-    server to its size.
+    server to its size. `running`: the servers the agent says are up now.
+    The house pool is not made smaller than what is running in it: where the
+    kernel holds the pools, that ceiling would come down on running servers
+    at once, and Linux would stop one of them to fit.
     """
     total_mb = int(total_mb or 0)
     if total_mb <= 0:
@@ -399,6 +403,16 @@ async def set_split(node_id: str, *, total_mb: int, system_mb: Any, headroom_mb:
                 held_mb=held[HOUSE]["largest_mb"], pool_mb=house,
                 servers=[x for x in _biggest(rows, HOUSE) if x["memory_mb"] > house])
         before = split_of(node)
+        up = [r for r in rows if pool_of(r.kind) == HOUSE and r.uuid in set(running or ())]
+        up_mb = sum(size_of(r.limits) for r in up)
+        if up_mb > house and (not before["configured"] or house < before["house_mb"]):
+            raise PoolError(
+                f"Your own servers running on this machine hold {_gb(up_mb)} right now, "
+                f"and this leaves the house pool {_gb(house)}. Stop some of them "
+                "first, or keep the house pool at least that large: a pool smaller "
+                "than what is running in it would have Linux stop one to fit.", 409,
+                error="pool_in_use", pool=HOUSE, held_mb=up_mb, pool_mb=house,
+                running=True, servers=_biggest(up, HOUSE))
         node.total_ram_mb = total_mb
         node.reserved_ram_mb, node.headroom_ram_mb = system, headroom
         node.house_reserve_ram_mb = house

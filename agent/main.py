@@ -94,6 +94,9 @@ def create_app(cfg: AgentConfig | None = None) -> FastAPI:
         events = Events(c)
         sup = Supervisor(c, runtime_for(c), events)
         sup.load()
+        # How Docker arranges cgroups, before the first container is made:
+        # it decides whether servers go into their pool's kernel group.
+        await sup.refresh_cgroups(force=True)
         state.update(cfg=c, events=events, sup=sup,
                      tokens=auth.BrowserTokens(c.panel_public_key, c.node_id))
         # Before anything can auto-start them: the servers that kept running
@@ -161,8 +164,11 @@ def create_app(cfg: AgentConfig | None = None) -> FastAPI:
     async def health():
         return {"ok": True, "version": VERSION}
 
-    def _pools_report() -> dict:
+    async def _pools_report() -> dict:
         s = sup()
+        # Whether the kernel holds the pools is read now, every time.
+        await s.refresh_cgroups()
+        s.kernel_verify()
         return {**s.pools.report({p: s.committed_mb(pool=p) for p in pools.POOLS}),
                 # The servers those sums are made of: up, booting or queued.
                 "active": sorted(x.uuid for x in s.servers.values()
@@ -193,7 +199,7 @@ def create_app(cfg: AgentConfig | None = None) -> FastAPI:
         except Exception as e:  # noqa: BLE001 -- a down Docker is worth saying
             rt = {"error": str(e)}
         return {"node": c.node_id, "agent_version": VERSION,
-                "memory_mode": c.memory_mode, "pools": _pools_report(),
+                "memory_mode": c.memory_mode, "pools": await _pools_report(),
                 "cpu_threads": os.cpu_count(), "cpu_cores": cores,
                 "cpu_model": _cpu_model(), "ram_bytes": mem,
                 "ram_available_bytes": available, "swap_bytes": swap,
@@ -275,10 +281,20 @@ def create_app(cfg: AgentConfig | None = None) -> FastAPI:
 
     @app.put("/v1/pools")
     async def set_pools(body: dict = Body(...)):
-        """The machine's RAM split, from the panel. Anything not understood
-        is "no split" (agent/pools.clean)."""
-        changed = sup().pools.set(body)
-        return {"changed": changed, **_pools_report()}
+        """The machine's RAM split, from the panel. One that cannot be read
+        changes nothing: the split in force stays (agent/pools.clean)."""
+        s = sup()
+        changed = s.pools.set(body)
+        if changed and s.pools.configured:
+            # The host's unit puts a new split into the kernel a moment after
+            # pools.env changes. Give it that moment, so the answer says what
+            # holds from here on rather than "not yet".
+            await s.refresh_cgroups()
+            for _ in range(12):
+                if not s.pools.groups_exist() or s.kernel_verify():
+                    break
+                await asyncio.sleep(0.25)
+        return {"changed": changed, **await _pools_report()}
 
     @app.post("/v1/servers/{uuid}/command")
     async def command(uuid: str, body: dict = Body(...)):

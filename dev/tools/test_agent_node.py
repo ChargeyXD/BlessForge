@@ -1196,6 +1196,179 @@ async def test_committed_memory():
 # --- 7.55 the RAM pools, at the start ---------------------------------------------------
 
 
+def fake_cgroups(root: pathlib.Path, house_mb=None, commercial_mb=None,
+                 controllers="cpuset cpu io memory pids") -> pathlib.Path:
+    """A folder shaped like a cgroup v2 tree with the two pool groups in it
+    (None: that group is missing)."""
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "cgroup.controllers").write_text("cpuset cpu io memory hugetlb pids\n")
+    for pool, mb in (("house", house_mb), ("commercial", commercial_mb)):
+        group = root / "blessforge.slice" / f"blessforge-{pool}.slice"
+        if mb is None:
+            continue
+        group.mkdir(parents=True, exist_ok=True)
+        (group / "memory.max").write_text(
+            f"{mb * 1048576}\n" if isinstance(mb, int) else f"{mb}\n")
+        (group / "cpu.weight").write_text("100\n")
+        (group / "cgroup.controllers").write_text(controllers + "\n")
+    return root
+
+
+async def test_pool_groups():
+    section("7.56 RAM pools: the kernel's groups are placed, read back, and never written")
+    from agent import pools as P
+    from agent.containers import UnsafeSpec, assert_safe, container_spec
+    split = {"configured": True, "house_mb": 3072, "commercial_mb": 4096,
+             "house_cpu_weight": 100, "commercial_cpu_weight": 200}
+    v2 = {"driver": "systemd", "version": "2"}
+    base = TMP / "groups"
+
+    def pools_at(name, tree=None, docker=v2, held=split):
+        p = P.Pools(base / name / "state", str(tree) if tree else str(base / "nowhere"))
+        p.set(held)
+        p.set_docker(docker)
+        return p
+
+    check("each pool's group has one name, and there are two in all",
+          P.cgroup_parent("house") == "blessforge-house.slice"
+          and P.cgroup_parent("commercial") == "blessforge-commercial.slice"
+          and P.ALLOWED_PARENTS == {"blessforge-house.slice",
+                                    "blessforge-commercial.slice"})
+
+    # --- the file the host's unit reads -------------------------------------------
+    p = pools_at("env")
+    env = (base / "env" / "state" / "pools.env").read_text()
+    check("the split is written out as plain `key=digits` lines, ending with a line "
+          "that says it is whole",
+          env == "configured=1\nhouse_mb=3072\ncommercial_mb=4096\nno_swap=1\n"
+                 "house_cpu_weight=100\ncommercial_cpu_weight=200\nend=1\n", env)
+    before = (base / "env" / "state" / "pools.env").stat().st_mtime_ns
+    p.write_env()
+    check("...and not rewritten while it says the same (each write wakes the host's unit)",
+          (base / "env" / "state" / "pools.env").stat().st_mtime_ns == before)
+    p.set({"configured": False})
+    check("no split is written as ceilings off, not as ceilings of zero",
+          (base / "env" / "state" / "pools.env").read_text().startswith(
+              "configured=0\nhouse_mb=0\ncommercial_mb=0\nno_swap=0\n"))
+    check("a house pool of zero is a 1 MB ceiling (a limit of 0 is not one), and "
+          "an all-house split leaves swap alone",
+          "house_mb=1\n" in P.env_text({**split, "house_mb": 0})
+          and "no_swap=0\n" in P.env_text({**split, "commercial_mb": 0})
+          and P.ceiling_bytes(0) == 1048576)
+
+    # --- reading the kernel: every way it can be "no", in order ---------------------
+    good = fake_cgroups(base / "good", 3072, 4096)
+    inside = ["blessforge-house.slice", "blessforge-house.slice"]
+
+    def why(p, parents=()):
+        return "" if p.verify(list(parents)) else p.kernel_why
+
+    check("a node that does not run servers in Docker has no kernel groups",
+          "does not run its servers in Docker" in why(pools_at("a", good, docker=None)))
+    check("cgroup v1 cannot hold the pools apart, and says so",
+          "needs cgroup v2" in why(pools_at("b", good, {"driver": "cgroupfs",
+                                                         "version": "1"})))
+    check("Docker arranging its cgroups itself (cgroupfs) would be a second manager in "
+          "systemd's tree: not used, and the owner is told what it needs",
+          "needs its systemd driver" in why(pools_at("b2", good, {"driver": "cgroupfs",
+                                                                  "version": "2"})))
+    check("an agent that cannot see the machine's cgroups says which mount it needs",
+          "/host/sys/fs/cgroup" in why(pools_at("c")))
+    check("groups nobody set up: the owner is told what to run",
+          "deploy/pools/install.sh" in why(pools_at("d", fake_cgroups(base / "bare")))
+          and "deploy/pools/install.sh" in why(pools_at(
+              "d2", fake_cgroups(base / "half", house_mb=3072))))
+    own = pools_at("d3", fake_cgroups(base / "own-corner"))
+    own._root = lambda: pathlib.Path(P.CGROUP_ROOTS[1])
+    own._in_container = lambda: True
+    check("an agent in a container with only its own corner of the cgroup tree is told "
+          "about the mount first: the groups could be there, unseen",
+          why(own).startswith("the agent cannot see this machine's cgroups")
+          and "/host/sys/fs/cgroup" in why(own) and "install.sh" in why(own))
+    check("a group without the memory controller is not a ceiling",
+          "install.sh" in why(pools_at("e", fake_cgroups(base / "nomem", 3072, 4096,
+                                                         controllers="cpu pids"))))
+    check("a group with no limit is not holding the split",
+          "holds no limit" in why(pools_at("f", fake_cgroups(base / "max", "max", 4096))))
+    check("...nor one with yesterday's figure",
+          "holds 2048 MB and the split says 3072 MB"
+          in why(pools_at("g", fake_cgroups(base / "old", 2048, 4096))))
+    check("...nor one LARGER than the split: a looser ceiling is no ceiling",
+          why(pools_at("h", fake_cgroups(base / "loose", 3073, 4096))) != "")
+    check("no split means nothing to hold",
+          "no split" in why(pools_at("i", good, held={"configured": False})))
+    check("one running house server outside the house's group, and the answer is no",
+          "outside them; restart it" in why(pools_at("j", good), [inside[0], ""])
+          and "2 of your own servers were started" in why(pools_at("k", good),
+                                                          ["", "/docker"]))
+    ok = pools_at("ok", good)
+    check("groups that hold exactly the split, with every house server inside: yes",
+          ok.verify(inside) is True and ok.kernel_ok and ok.report()["kernel"] is True)
+    paged = fake_cgroups(base / "paged", 3072, 4096)
+    (paged / "blessforge.slice" / "blessforge-house.slice" / "memory.max").write_text(
+        str(3072 * 1048576 - 4096))
+    check("the kernel rounding a limit down to a page is still the split",
+          pools_at("paged", paged).verify(inside) is True)
+    ok.set({**split, "house_mb": 2048})
+    check("a new split is not believed held until the kernel is read again",
+          ok.kernel_ok is False and ok.verify(inside) is False
+          and "holds 3072 MB and the split says 2048 MB" in ok.kernel_why)
+
+    # --- where containers are put -------------------------------------------------------
+    check("no group is asked for until the groups exist on the machine",
+          pools_at("p1").parent_for("house") is None
+          and pools_at("p2", fake_cgroups(base / "bare2")).parent_for("house") is None)
+    check("once they exist a container goes into its pool's group, split or no split",
+          pools_at("p3", good).parent_for("house") == "blessforge-house.slice"
+          and pools_at("p4", good, {"driver": "cgroupfs", "version": "2"}
+                       ).parent_for("commercial") is None
+          and pools_at("p5", good, held={"configured": False}).parent_for("commercial")
+          == "blessforge-commercial.slice")
+
+    cfg = AgentConfig(node_id="n", token_id="t", token="s", panel_url="http://127.0.0.1:9",
+                      panel_public_key=PUB, servers_root=base / "servers",
+                      state_dir=base / "st")
+    folder = base / "servers" / "abc"
+    server = {"uuid": "abc", "port": 25565, "java_major": 21, "memory_mb": 2048,
+              "execution_command": "java -jar server.jar"}
+    plain = container_spec(server, cfg, folder)
+    placed = container_spec({**server, "cgroup_parent": "blessforge-house.slice"}, cfg, folder)
+    from agent.servers import Server, Supervisor
+    sup = Supervisor(AgentConfig(node_id="n", token_id="t", token="s",
+                                 panel_url="http://127.0.0.1:9", panel_public_key=PUB,
+                                 servers_root=base / "servers", state_dir=base / "st2",
+                                 cgroup_root=str(good)), None, FakeEvents())
+    sup.pools.set_docker(v2)
+    forged = Server("abc", {**server, "pool": "commercial", "cgroup_parent": "system.slice"})
+    check("a spec never names its own group: one found in a server's record is dropped, "
+          "and the server's pool decides",
+          sup.placed(forged)["cgroup_parent"] == "blessforge-commercial.slice"
+          and "cgroup_parent" not in Supervisor(
+              AgentConfig(node_id="n", token_id="t", token="s",
+                          panel_url="http://127.0.0.1:9", panel_public_key=PUB,
+                          servers_root=base / "servers", state_dir=base / "st3",
+                          cgroup_root=str(base / "nowhere")), None, FakeEvents()
+          ).placed(forged))
+    check("a container is given its pool's group as its cgroup parent, and none otherwise",
+          placed["HostConfig"]["CgroupParent"] == "blessforge-house.slice"
+          and "CgroupParent" not in plain["HostConfig"])
+
+    def safe(parent):
+        try:
+            assert_safe(container_spec({**server, "cgroup_parent": parent}, cfg, folder),
+                        cfg, folder)
+            return True
+        except UnsafeSpec:
+            return False
+    bad = ["/", "system.slice", "/blessforge.slice", "blessforge.slice", "/docker",
+           "blessforge-house.slice/../system.slice",
+           "/blessforge.slice/blessforge-house.slice", "user.slice", "machine.slice",
+           "BLESSFORGE-HOUSE.SLICE", "blessforge-house.slice ", "/sys/fs/cgroup"]
+    check("the hardening check lets through exactly the two pool groups, spelled exactly",
+          all(safe(p) for p in P.ALLOWED_PARENTS) and not any(safe(p) for p in bad),
+          [p for p in bad if safe(p)])
+
+
 async def test_ram_pools():
     section("7.55 RAM pools: the machine refuses a start its pool does not hold")
     from agent import pools as agent_pools
@@ -1270,8 +1443,25 @@ async def test_ram_pools():
               and set(report["active"]) == {h1, h3, c1}, report)
 
         # Where the kernel holds the pools apart, a person may go past the
-        # house pool -- for the start they confirmed, and no other.
-        a.sup.pools.kernel_ok = True
+        # house pool -- for the start they confirmed, and no other. The
+        # kernel here is a folder shaped like the machine's cgroup tree: the
+        # agent believes what it reads there and nothing else.
+        tree = fake_cgroups(TMP / "pools" / "cgroup", house_mb=3072, commercial_mb=4096)
+        a.sup.pools._cgroup_root_setting = str(tree)
+        a.sup.pools.set_docker({"driver": "systemd", "version": "2"})
+        r = await start(h2)
+        check("groups that hold the split are not enough while a running house server "
+              "is outside them", r.status_code == 409
+              and r.json()["pool"]["may_confirm"] is False, r.text)
+        # (h3 and c1 may still be waiting for a boot slot: a start answers
+        # before the server is up.)
+        await until(lambda: all(a.sup.servers[x].running is not None for x in (h1, h3, c1)))
+        for sid in (h1, h3):        # as if started inside the house's group
+            a.sup.servers[sid].running.cgroup_parent = "blessforge-house.slice"
+        report = (await c.get("/v1/system")).json()["pools"]
+        check("with every house server inside its group, the node reports that the "
+              "kernel holds the pools", report["kernel"] is True
+              and report["kernel_why"] is None, report)
         r = await start(h2)
         check("with the kernel holding the pools, the refusal offers `start anyway`",
               r.status_code == 409 and r.json()["pool"]["may_confirm"] is True
@@ -1289,7 +1479,26 @@ async def test_ram_pools():
         await until(lambda: a.sup.servers[h2].running is None)
         r = await start(h2)
         check("the `start anyway` was for that start only: the next one asks again",
-              r.status_code == 409, r.text)
+              r.status_code == 409 and r.json()["pool"]["may_confirm"] is True, r.text)
+        # The groups vanish between the check and the container being made
+        # (somebody removing them at that moment): the start does not go
+        # ahead outside them.
+        real_parent = a.sup.pools.parent_for
+        a.sup.pools.parent_for = lambda pool: None
+        r = await start(h2, confirm=True)
+        a.sup.pools.parent_for = real_parent
+        check("a start allowed past the pool is only ever made inside the house's "
+              "group: if that is gone by then, it is not made",
+              r.status_code == 409 and "went away" in r.text
+              and a.sup.servers[h2].running is None
+              and a.sup.servers[h2].state == "offline", r.text)
+        (tree / "blessforge.slice" / "blessforge-house.slice" / "memory.max"
+         ).write_text("max\n")
+        r = await start(h2, confirm=True)
+        check("the moment the house's group stops holding its ceiling, `start anyway` "
+              "is gone again", r.status_code == 409
+              and r.json()["pool"]["may_confirm"] is False, r.text)
+        a.sup.pools.set_docker(None)
 
         r = await c.put("/v1/pools", json={"configured": True, "house_mb": "lots"})
         check("a split that cannot be read is not taken: the one in force stays",
@@ -2146,6 +2355,7 @@ async def main():
     await test_committed_memory()
     await test_panel_fleet()
     await test_ram_pools()
+    await test_pool_groups()
     await test_event_drops()
     await test_ping_target()
     await test_disk_watchdog()

@@ -5014,7 +5014,8 @@ async def config_set_pools(node_id: str, request: Request,
     `commercial_cpu_weight`, and `code` -- a fresh two-factor code.
 
     The machine's size is never taken from the request: its agent is asked,
-    now. Refused if it leaves a pool smaller than what its servers hold.
+    now. Refused if it leaves a pool smaller than what its servers hold, or
+    the house pool smaller than what is running in it at this moment.
     """
     from app import pools
     actor = await _owner_with_code(request, body, f"set the RAM split of {node_id}")
@@ -5036,7 +5037,7 @@ async def config_set_pools(node_id: str, request: Request,
             node_id, total_mb=live["total_mb"], system_mb=body.get("system_mb"),
             headroom_mb=body.get("headroom_mb"), house_mb=body.get("house_mb"),
             commercial_cpu_weight=body.get("commercial_cpu_weight"),
-            hard_limits=live["memory_mode"] != "soft")
+            hard_limits=live["memory_mode"] != "soft", running=live["running"])
     except pools.PoolError as e:
         await auth.audit(actor=actor["username"], action="config.pools",
                          detail=f"{node_id}: refused: {e}", ip=_client_ip(request),

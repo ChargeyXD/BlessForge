@@ -166,7 +166,8 @@ function machine(n, repaint) {
   const held = n.pools;
   const state = !answering ? pill('not answering', 'bad')
     : n.kernel ? pill('kernel holds the two apart', 'ok',
-      'Linux itself keeps each side inside its share.')
+      'Linux itself keeps each side inside its share. One of your own servers can be '
+      + 'started past your share: only your own servers are squeezed for it.')
       : pill('counted at every start', 'info',
         'The machine adds up what is running before it starts anything. Its kernel is '
         + 'not also holding the two apart, so your own servers cannot be started past '
@@ -199,7 +200,11 @@ function machine(n, repaint) {
               + 'share out the difference.') : null,
         n.memory_mode === 'soft' ? h('p.cfg-note',
           'Its servers have no hard memory limit (memory_mode = "soft"), so nothing '
-          + 'here can be sold.') : null)
+          + 'here can be sold.') : null,
+        // The agent says, in a sentence, what is between this machine and its
+        // kernel holding the pools (often: the installer was not run on it).
+        answering && !n.kernel && n.kernel_why ? h('p.cfg-note',
+          `Linux is not holding the two apart here: ${n.kernel_why}.`) : null)
         : h('p', { style: { margin: '0' } },
           answering
             ? `${gb(n.live_total_mb)} installed, and not shared out yet: all of it is `

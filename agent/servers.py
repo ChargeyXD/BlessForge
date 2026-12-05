@@ -236,6 +236,9 @@ class Server:
         # A person was told this start takes the house pool past its size and
         # chose to start anyway. For that one start (agent/pools.py).
         self.over_pool = False
+        # Set by the pool check when THIS start goes past the house pool: it
+        # is then only made inside the house's kernel group (_launch).
+        self.past_pool = False
 
     def set_players(self, names: set[str], source: str) -> None:
         now = time.time()
@@ -274,8 +277,10 @@ class Supervisor:
         self.queued: dict[str, asyncio.Task] = {}
         # Mods the node downloads itself, by SHA-1, shared by every server.
         self.cache = downloads.Cache(cfg.state_dir / "cache", cfg.download_cache_gb)
-        # The RAM split the panel set for this machine (agent/pools.py).
-        self.pools = pools.Pools(cfg.state_dir)
+        # The RAM split the panel set for this machine (agent/pools.py), and
+        # when Docker was last asked how it arranges cgroups.
+        self.pools = pools.Pools(cfg.state_dir, cfg.cgroup_root)
+        self._cgroups_asked = 0.0
 
     # --- desired state -----------------------------------------------------------
 
@@ -610,6 +615,36 @@ class Supervisor:
                 self.boot_slots.release()
         self.booting[srv.uuid] = asyncio.create_task(hold())
 
+    async def refresh_cgroups(self, force: bool = False) -> None:
+        """Ask Docker how it arranges cgroups (driver, version): what decides
+        whether the pools' kernel groups can be used here. Asked again every
+        few minutes -- it changes only when Docker is reconfigured."""
+        ask = getattr(self.runtime, "cgroup_info", None)
+        if ask is None:
+            return                  # the process runtime: no containers, no groups
+        if not force and time.monotonic() - self._cgroups_asked < 300:
+            return
+        self._cgroups_asked = time.monotonic()
+        try:
+            self.pools.set_docker(await asyncio.wait_for(ask(), 10))
+        except Exception as e:      # noqa: BLE001 -- not knowing means no kernel groups
+            log.warning("could not ask Docker about its cgroups: %s", e)
+            self.pools.set_docker(None)
+
+    def kernel_verify(self) -> bool:
+        """Whether the kernel is holding the pools apart, read now."""
+        return self.pools.verify([
+            getattr(s.running, "cgroup_parent", "") for s in self.servers.values()
+            if s.running is not None and pools.pool_of(s.spec) == pools.HOUSE])
+
+    def placed(self, srv: Server) -> dict:
+        """The server's spec with its pool's kernel group, where this
+        machine has them, for the container about to be made."""
+        parent = self.pools.parent_for(pools.pool_of(srv.spec))
+        # Decided here and nowhere else: a spec never names its own group.
+        spec = {k: v for k, v in srv.spec.items() if k != "cgroup_parent"}
+        return {**spec, **({"cgroup_parent": parent} if parent else {})}
+
     def committed_mb(self, but: str | None = None, pool: str | None = None) -> int:
         """The memory this node has promised: the limits of every server
         running, booting or waiting to boot -- of one pool, if named."""
@@ -617,9 +652,14 @@ class Supervisor:
                    if s.uuid != but and (s.running is not None or s.uuid in self.queued)
                    and (pool is None or pools.pool_of(s.spec) == pool))
 
-    def _pool_check(self, srv: Server) -> None:
+    async def _pool_check(self, srv: Server) -> None:
         """Refuse a start its pool does not hold (agent/pools.py)."""
         pool = pools.pool_of(srv.spec)
+        srv.past_pool = False
+        # What the kernel holds is read now, not remembered: "start anyway"
+        # is allowed on that reading alone.
+        await self.refresh_cgroups()
+        self.kernel_verify()
         if pool == pools.COMMERCIAL and self.cfg.memory_mode == "soft":
             # The panel does not sell on such a node; if its mode was changed
             # afterwards, this is where that is caught.
@@ -633,6 +673,7 @@ class Supervisor:
         if verdict is None:
             return
         if verdict["allowed"]:
+            srv.past_pool = True
             srv.console.feed("[BlessForge] Started past the house pool, as asked: "
                              f"{verdict['running_mb'] + verdict['server_mb']} MB of "
                              f"{verdict['pool_mb']} MB")
@@ -642,7 +683,7 @@ class Supervisor:
     async def _checks(self, srv: Server) -> None:
         if srv.state == "installing":
             raise RuntimeError_("an install is running on this server", 409)
-        self._pool_check(srv)
+        await self._pool_check(srv)
         if self.cfg.refuse_overcommit:
             total = _ram_mb()
             need = self.committed_mb(but=srv.uuid) + limits_of(srv.spec)["memory_mb"]
@@ -686,8 +727,16 @@ class Supervisor:
             srv.console.feed(f"[BlessForge] Publishing {a['what']} on port "
                              f"{a['port']}/{a['proto']} "
                              f"({a['from'] or 'its default; it has not run yet'})")
+        spec = self.placed(srv)
+        if srv.past_pool and not spec.get("cgroup_parent"):
+            # Allowed past the house pool a moment ago because the kernel
+            # holds the pools -- and now there is no group to put it in.
+            srv.state = "offline"
+            raise RuntimeError_(
+                "This machine's pool groups went away while this server was starting, "
+                "so it was not started past the house pool.", 409)
         try:
-            srv.running = await self.runtime.start({**srv.spec, "addon_ports": extra},
+            srv.running = await self.runtime.start({**spec, "addon_ports": extra},
                                                    self.folder(srv.uuid),
                                                    on_output, on_exit)
         except RuntimeError_ as e:
@@ -1268,7 +1317,10 @@ class Supervisor:
             if run:
                 if not isinstance(run, list) or not all(isinstance(a, str) for a in run):
                     raise RuntimeError_("run must be a list of strings", 400)
-                server = {**srv.spec, "java_major": spec.get("java_major")
+                # In its pool's kernel group too: an installer runs with the
+                # server's own memory limit, and counts against the same side.
+                await self.refresh_cgroups()
+                server = {**self.placed(srv), "java_major": spec.get("java_major")
                           or srv.spec.get("java_major")}
                 out(f"running {' '.join(run)}")
                 code = await self.runtime.run_installer(

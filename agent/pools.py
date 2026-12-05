@@ -25,6 +25,27 @@ One of the house's may go past the house pool only when a person said so for
 this start (`confirm`) AND the kernel is holding the pools apart
 (`kernel_ok`): then the squeeze stays inside the house's own group. Without
 that the start is refused -- nothing else would keep it out of sold memory.
+
+The kernel's part (cgroup v2 only):
+
+    blessforge.slice/
+        blessforge-house.slice/         memory.max = the house pool
+        blessforge-commercial.slice/    memory.max = the commercial pool
+
+The agent never writes a cgroup, and never asks for a privileged container
+to do it: its rule that no container it makes is privileged has no
+exception. The machine's owner sets the groups up once, as root
+(deploy/pools/install.sh): two systemd slices, and a root-owned unit that
+applies the figures from <state_dir>/pools.env whenever this agent rewrites
+that file. What the agent does is
+
+  * write pools.env (four numbers, nothing else);
+  * ask Docker to put each server's container under its pool's group
+    (`CgroupParent`, one of exactly two names -- containers.assert_safe
+    refuses any other), once the groups exist;
+  * READ the groups back and believe only that: `kernel_ok` is true while
+    both groups hold the split's figures and every running house server is
+    inside the house's group. Anything else, and why, is in `kernel_why`.
 """
 from __future__ import annotations
 
@@ -38,6 +59,80 @@ log = logging.getLogger(__name__)
 HOUSE, COMMERCIAL = "house", "commercial"
 POOLS = (HOUSE, COMMERCIAL)
 FILE = "pools.json"
+# The same split for the root-owned unit on the host that applies it to the
+# kernel (deploy/pools/blessforge-pools): `key=digits` lines and nothing else.
+ENV_FILE = "pools.env"
+
+# The kernel's groups: two systemd slices. Docker must arrange its cgroups
+# through systemd too (its default wherever the machine runs systemd on
+# cgroup v2). With Docker's other driver, cgroupfs, two managers would be
+# writing the same tree, each undoing the other; that is not used here.
+PARENT_SLICE = "blessforge.slice"
+SLICES = {HOUSE: "blessforge-house.slice", COMMERCIAL: "blessforge-commercial.slice"}
+DRIVER = "systemd"
+MIB = 1024 * 1024
+# Where the machine's cgroup tree is looked for: the read-only mount an agent
+# in a container is given, then the agent's own view (an agent on the host).
+CGROUP_ROOTS = ("/host/sys/fs/cgroup", "/sys/fs/cgroup")
+
+
+def cgroup_parent(pool: str) -> str:
+    """What Docker is asked to put a pool's containers under: the slice's
+    name (systemd places `a-b.slice` under `a.slice` by itself)."""
+    return SLICES[pool]
+
+
+# Every CgroupParent a container may be given. Nothing else, ever.
+ALLOWED_PARENTS = frozenset(SLICES.values())
+
+
+def ceiling_bytes(mb: int) -> int:
+    """A pool's memory.max. Never 0: systemd does not take a limit of 0, and
+    1 MB holds nothing either."""
+    return max(1, int(mb)) * MIB
+
+
+def env_text(split: dict) -> str:
+    """pools.env for a split. The last line says the file is whole."""
+    on = bool(split.get("configured"))
+    rows = [("configured", 1 if on else 0),
+            ("house_mb", max(1, int(split.get("house_mb") or 0)) if on else 0),
+            ("commercial_mb", max(1, int(split.get("commercial_mb") or 0)) if on else 0),
+            # No swap for either side once anything is sold: a pool that
+            # overflows is squeezed, not paged out over everybody's disk.
+            ("no_swap", 1 if on and int(split.get("commercial_mb") or 0) > 0 else 0),
+            ("house_cpu_weight", int(split.get("house_cpu_weight") or 100)),
+            ("commercial_cpu_weight", int(split.get("commercial_cpu_weight") or 200)),
+            ("end", 1)]
+    return "".join(f"{k}={v}\n" for k, v in rows)
+
+
+def find_cgroup_root(configured: str = "") -> Path | None:
+    """The machine's cgroup v2 tree as this agent can see it, or None."""
+    for candidate in ([configured] if configured else CGROUP_ROOTS):
+        root = Path(candidate)
+        if (root / "cgroup.controllers").is_file():      # v2 only has this
+            return root
+    return None
+
+
+def _read(path: Path) -> str | None:
+    try:
+        return path.read_text(encoding="ascii", errors="replace").strip()
+    except OSError:
+        return None
+
+
+def read_group(root: Path, pool: str) -> dict | None:
+    """One pool's group as the kernel has it now, or None if it is not there."""
+    group = root / PARENT_SLICE / SLICES[pool]
+    limit = _read(group / "memory.max")
+    if limit is None:
+        return None
+    weight = _read(group / "cpu.weight")
+    return {"memory_max": None if limit == "max" else int(limit) if limit.isdigit() else -1,
+            "cpu_weight": int(weight) if weight and weight.isdigit() else None,
+            "controllers": (_read(group / "cgroup.controllers") or "").split()}
 
 
 def pool_of(spec: dict) -> str:
@@ -67,14 +162,128 @@ def clean(split: dict | None) -> dict | None:
 class Pools:
     """The split as this node holds it, and whether its kernel enforces it."""
 
-    def __init__(self, state_dir: Path):
+    def __init__(self, state_dir: Path, cgroup_root: str = ""):
         self.path = Path(state_dir) / FILE
+        self.env_path = Path(state_dir) / ENV_FILE
         self.split: dict = {"configured": False}
         # Whether the kernel holds each pool to its ceiling, and if not, why
-        # (one plain sentence, shown to the owner in config).
+        # (one plain sentence, shown to the owner in config). Only `verify`
+        # sets these, from what it reads.
         self.kernel_ok = False
         self.kernel_why = "this node counts memory at each start; its kernel is not "\
                           "holding the pools apart"
+        self._cgroup_root_setting = cgroup_root
+        # What Docker says about its cgroups ({"driver", "version"}); None
+        # until asked, and for a node that does not run servers in Docker.
+        self.docker: dict | None = None
+
+    # --- the kernel's groups ---------------------------------------------------------
+
+    def set_docker(self, info: dict | None) -> None:
+        self.docker = info if info and info.get("driver") else None
+
+    def _root(self) -> Path | None:
+        return find_cgroup_root(self._cgroup_root_setting)
+
+    def _groups(self) -> tuple[dict | None, str]:
+        """Both groups as the kernel has them, or None and why they cannot
+        be used on this machine."""
+        if self.docker is None:
+            return None, "this node does not run its servers in Docker"
+        if str(self.docker.get("version")) != "2":
+            return None, ("this machine uses cgroup v"
+                          f"{self.docker.get('version') or '1'}; holding the pools "
+                          "apart needs cgroup v2")
+        if self.docker["driver"] != DRIVER:
+            return None, ("Docker on this machine arranges its cgroups itself (the "
+                          f"{self.docker['driver']} driver); holding the pools apart "
+                          "needs its systemd driver")
+        root = self._root()
+        mount = ("the agent cannot see this machine's cgroups: mount /sys/fs/cgroup "
+                 f"read-only at {CGROUP_ROOTS[0]} in its container")
+        if root is None:
+            return None, mount
+        found = {pool: read_group(root, pool) for pool in POOLS}
+        if any(g is None or "memory" not in g["controllers"] for g in found.values()):
+            if str(root) == CGROUP_ROOTS[1] and self._in_container():
+                # Its own /sys/fs/cgroup is only its own corner of the tree:
+                # the groups could be there and it would not see them.
+                return None, (mount + ", and if the pool groups are not set up on the "
+                              "machine yet, run deploy/pools/install.sh on it once, as root")
+            return None, ("the pool groups are not set up on this machine: run "
+                          "deploy/pools/install.sh on it once, as root")
+        return found, ""
+
+    @staticmethod
+    def _in_container() -> bool:
+        return os.path.exists("/.dockerenv") or os.path.exists("/run/.containerenv")
+
+    def groups_exist(self) -> bool:
+        """Whether this machine has the two groups at all (whatever they hold)."""
+        return self._groups()[0] is not None
+
+    def parent_for(self, pool: str) -> str | None:
+        """The CgroupParent for a new container of this pool: its group, once
+        the groups exist on this machine (split or no split -- a server
+        already in its group needs no restart when a split is set later).
+        None: Docker's default, as before pools."""
+        return cgroup_parent(pool) if self.groups_exist() else None
+
+    def verify(self, house_parents: list[str] | None = None) -> bool:
+        """Read the kernel and decide whether it is holding the pools apart.
+
+        `house_parents`: the CgroupParent of every running house server. One
+        outside the house's group (started before the groups existed) is
+        outside its ceiling too, so the answer is no until it is restarted.
+        """
+        self.kernel_ok, self.kernel_why = False, ""
+        if not self.configured:
+            self.kernel_why = "no split is set on this machine"
+            return False
+        groups, why = self._groups()
+        if groups is None:
+            self.kernel_why = why
+            return False
+        for pool in POOLS:
+            want, has = ceiling_bytes(self.size_mb(pool)), groups[pool]["memory_max"]
+            # The kernel rounds a limit down to whole pages.
+            if has is None or not 0 <= want - has < 65536:
+                say = "no limit" if has is None else f"{has // MIB} MB"
+                self.kernel_why = (
+                    f"the {pool} pool's group holds {say} and the split says "
+                    f"{want // MIB} MB. It follows within a minute of a change; if it "
+                    "stays like this, look at `systemctl status blessforge-pools` on "
+                    "the machine")
+                return False
+        want_parent = cgroup_parent(HOUSE)
+        outside = sum(1 for p in house_parents or [] if p != want_parent)
+        if outside:
+            self.kernel_why = (
+                f"{outside} of your own servers {'was' if outside == 1 else 'were'} "
+                "started before the pool groups existed and "
+                f"{'is' if outside == 1 else 'are'} outside them; restart "
+                f"{'it' if outside == 1 else 'them'}")
+            return False
+        self.kernel_ok = True
+        return True
+
+    def write_env(self) -> None:
+        """pools.env, for the host's unit. Rewritten only when it would
+        differ: every write is a reason for that unit to run."""
+        text = env_text(self.split)
+        if _read(self.env_path) == text.strip():
+            return
+        try:
+            self.env_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.env_path.with_suffix(".env.tmp")
+            tmp.write_text(text, encoding="ascii")
+            # The host's unit runs as root and reads it; nobody else needs to.
+            os.chmod(tmp, 0o644)
+            os.replace(tmp, self.env_path)
+        except OSError as e:
+            log.warning("cannot write %s: %s", self.env_path, e)
+
+    # --- the split -------------------------------------------------------------------
 
     def load(self) -> None:
         try:
@@ -91,6 +300,7 @@ class Pools:
                         "the panel sends it again", self.path)
             held = {"configured": False}
         self.split = held
+        self.write_env()
 
     def set(self, split: dict | None) -> bool:
         """Take the panel's split. True if it changed. One that cannot be
@@ -107,6 +317,9 @@ class Pools:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp.write_text(json.dumps(new), encoding="utf-8")
         os.replace(tmp, self.path)
+        self.write_env()
+        # Until the kernel has been read again, it is not known to hold this.
+        self.kernel_ok, self.kernel_why = False, "the split has just changed"
         return True
 
     @property
