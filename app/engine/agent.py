@@ -254,6 +254,10 @@ class AgentEngine:
                     room = await allowances.take(
                         s, allowance_id=allowance["id"], user_id=allowance["user_id"],
                         node_id=self.node_id, memory_mb=pools.size_of(held))
+                    # Room given by a plan carries the plan's other limits
+                    # (CPU, disk, backups). They are the room's, read from
+                    # its row, and win over anything that was passed in.
+                    held.update(allowances.server_limits(room))
                     port = await allowances.free_port(s, self.node_id, in_use)
                 elif await _set_aside(s, self.node_id, int(port)):
                     raise EngineError(_SET_ASIDE.format(port=int(port)), 409)

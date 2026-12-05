@@ -200,6 +200,17 @@ RULES: list[Rule] = [
     _r("GET", "/api/config/keys", ADMIN, doors=CONFIG_ONLY),
     _r("PUT", "/api/config/keys/{name}", ADMIN, doors=CONFIG_ONLY),
     _r("DELETE", "/api/config/keys/{name}", ADMIN, doors=CONFIG_ONLY),
+    # What is for sale (app/catalogue.py): plans, their prices, coupons.
+    _r("GET", "/api/config/plans", ADMIN, doors=CONFIG_ONLY),
+    _r("POST", "/api/config/plans", ADMIN, doors=CONFIG_ONLY),
+    _r("PUT", "/api/config/plans/{plan_id}", ADMIN, doors=CONFIG_ONLY),
+    _r("DELETE", "/api/config/plans/{plan_id}", ADMIN, doors=CONFIG_ONLY),
+    _r("PUT", "/api/config/plans/{plan_id}/prices", ADMIN, doors=CONFIG_ONLY),
+    _r("DELETE", "/api/config/prices/{price_id}", ADMIN, doors=CONFIG_ONLY),
+    _r("GET", "/api/config/coupons", ADMIN, doors=CONFIG_ONLY),
+    _r("POST", "/api/config/coupons", ADMIN, doors=CONFIG_ONLY),
+    _r("PUT", "/api/config/coupons/{coupon_id}", ADMIN, doors=CONFIG_ONLY),
+    _r("DELETE", "/api/config/coupons/{coupon_id}", ADMIN, doors=CONFIG_ONLY),
 
     # --- reading the fleet ---------------------------------------------
     _r("GET", "/api/health", ANY),

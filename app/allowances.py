@@ -57,27 +57,71 @@ def _view(row: Allowance, *, node_name: str = "", server_name: str | None = None
            "created": db.epoch(row.created_at), "server_id": row.server_id,
            "server_name": server_name, "used": row.server_id is not None,
            "revoked": row.revoked_at is not None}
+    # Room given by a plan says which, as the plan was called then.
+    snap = row.plan_limits if isinstance(row.plan_limits, dict) else None
+    out["plan"] = ({"code": str(snap.get("code") or ""), "name": str(snap.get("name") or "")}
+                   if snap else None)
     if email is not None:
         out["email"] = email
     return out
 
 
-async def grant(*, customer_id: int, node_id: str, memory_mb: Any, note: str = "",
-                granted_by: dict | None = None) -> dict[str, Any]:
-    """Give a customer room for one server. Raises AllowanceError, or
-    pools.PoolError when the machine cannot hold it."""
-    try:
-        size = int(memory_mb)
-    except (TypeError, ValueError):
-        raise AllowanceError("The size is a whole number of MB.")
-    if not MIN_MB <= size <= MAX_MB:
-        raise AllowanceError(f"A server holds between {MIN_MB // 1024} GB and "
-                             f"{MAX_MB // 1024} GB.")
+# What a plan fixes for a server beyond its memory, and the name each has
+# among a server's limits.
+_PLAN_LIMITS = {"cpu_pct": "cpu_pct", "disk_gb": "disk_gb", "backup_slots": "backup_slots",
+                "max_databases": "databases"}
+
+
+def server_limits(row: Allowance) -> dict[str, int]:
+    """The limits a server made in this room is held to besides its memory:
+    the plan's, as they were when the room was given. Nothing for room
+    sized by hand."""
+    snap = row.plan_limits if isinstance(row.plan_limits, dict) else {}
+    out = {}
+    for key, name in _PLAN_LIMITS.items():
+        value = snap.get(key)
+        if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+            out[name] = value
+    if not out.get("cpu_pct"):
+        out.pop("cpu_pct", None)        # 0 would be "no CPU at all"
+    return out
+
+
+async def grant(*, customer_id: int, node_id: str, memory_mb: Any = None, note: str = "",
+                granted_by: dict | None = None, plan_id: Any = None) -> dict[str, Any]:
+    """Give a customer room for one server: of a size typed by hand
+    (`memory_mb`), or by a plan (`plan_id`), whose size it then is and whose
+    limits, as they are now, are kept with the room. Raises AllowanceError,
+    or pools.PoolError when the machine cannot hold it."""
+    from app import catalogue
+    from app.db.models import Plan
+    if plan_id is not None and memory_mb is not None:
+        raise AllowanceError("Give a size or a plan, not both.")
+    size = 0
+    if plan_id is None:
+        try:
+            size = int(memory_mb)
+        except (TypeError, ValueError):
+            raise AllowanceError("The size is a whole number of MB.")
+    elif isinstance(plan_id, bool) or not isinstance(plan_id, int):
+        raise AllowanceError("No such plan.", 404)
     async with db.session() as s:
         # The node's row first, always: it is the lock every sum is made under.
         node = await pools._lock(s, str(node_id))
         if node is None:
             raise AllowanceError("No such machine.", 404)
+        plan = None
+        if plan_id is not None:
+            plan = await s.get(Plan, plan_id)
+            if plan is None:
+                raise AllowanceError("No such plan.", 404)
+            if not plan.active:
+                raise AllowanceError("That plan is not on offer any more. Put it back "
+                                     "on offer first, or give a size by hand.", 409)
+            size = int(plan.ram_mb)
+        if not MIN_MB <= size <= MAX_MB:
+            raise AllowanceError(f"A server holds between {MIN_MB // 1024} GB and "
+                                 f"{MAX_MB // 1024} GB.")
         user = await s.get(User, int(customer_id))
         if user is None or user.realm != "customer":
             raise AllowanceError("No such customer.", 404)
@@ -105,7 +149,9 @@ async def grant(*, customer_id: int, node_id: str, memory_mb: Any, note: str = "
                 free_mb=max(0, free), server_mb=size)
         row = Allowance(user_id=user.id, node_id=node.id, memory_mb=size,
                         note=" ".join(str(note or "").split())[:200],
-                        granted_by=(granted_by or {}).get("id"))
+                        granted_by=(granted_by or {}).get("id"),
+                        plan_id=plan.id if plan is not None else None,
+                        plan_limits=catalogue.snapshot(plan) if plan is not None else None)
         s.add(row)
         await s.flush()
         return _view(row, node_name=node.name or node.id, email=user.email)
@@ -141,7 +187,8 @@ async def of_customer(user_id: int) -> list[dict[str, Any]]:
     # A customer is not told which machine: a region or a friendly name is
     # for later, and the node's id is the house's business.
     return [{k: v for k, v in _view(a, server_name=server).items()
-             if k in ("id", "memory_mb", "created", "server_id", "server_name", "used")}
+             if k in ("id", "memory_mb", "created", "server_id", "server_name", "used",
+                      "plan")}
             for a, _node, server in rows]
 
 

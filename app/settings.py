@@ -28,7 +28,7 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 
 from app import db
@@ -186,8 +186,15 @@ def describe() -> list[dict[str, Any]]:
 
 async def _stored(s, *, lock: bool = False) -> dict[str, Setting]:
     query = select(Setting).where(Setting.key.in_(list(SPECS)))
-    if lock:
-        query = query.with_for_update()
+    if lock and db.dialect() == "sqlite":
+        # SQLite has no row locks: a write that changes nothing takes the
+        # database's write lock before the rows are read (as app/pools.py).
+        await s.execute(text("UPDATE settings SET key = key WHERE key = ''"))
+    elif lock:
+        # One writer at a time, also for settings that have no row yet (a
+        # row lock would hold nothing then, and what must be true BETWEEN
+        # settings could be broken by two first writes at once).
+        await s.execute(text("SELECT pg_advisory_xact_lock(hashtext('blessforge.settings'))"))
     return {row.key: row for row in (await s.execute(query)).scalars()}
 
 

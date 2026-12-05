@@ -27,6 +27,7 @@ from app import (
     auth,
     backups,
     cache,
+    catalogue,
     clientscan,
     config,
     configs,
@@ -5770,8 +5771,9 @@ async def config_invite(request: Request, body: dict = Body(...)) -> Response:
 
 @app.post("/api/config/allowances")
 async def config_grant(request: Request, body: dict = Body(...)) -> Response:
-    """Give a customer room for one server: `customer_id`, `node`,
-    `memory_mb`, an optional `note`, and `code` -- a fresh two-factor code.
+    """Give a customer room for one server: `customer_id`, `node`, a size
+    (`memory_mb`, typed by hand) or a plan (`plan_id`, whose size and limits
+    it then has), an optional `note`, and `code` -- a fresh two-factor code.
     Refused when the machine's commercial pool cannot hold it."""
     from app import pools
     actor = await _owner_with_code(request, body, "grant an allowance",
@@ -5792,7 +5794,7 @@ async def config_grant(request: Request, body: dict = Body(...)) -> Response:
         made = await allowances.grant(
             customer_id=body.get("customer_id") or 0, node_id=str(body.get("node") or ""),
             memory_mb=body.get("memory_mb"), note=str(body.get("note") or ""),
-            granted_by=actor)
+            granted_by=actor, plan_id=body.get("plan_id"))
     except (allowances.AllowanceError, pools.PoolError, TypeError, ValueError) as e:
         await auth.audit(actor=actor["username"], action="config.allowance",
                          detail=f"refused: {e}", ip=_client_ip(request), ok=False)
@@ -6034,6 +6036,229 @@ async def config_clear_key(name: str, request: Request, body: dict = Body(...)) 
         await auth.audit(actor=actor["username"], action="config.keys",
                          detail=f"removed the key {name}", ip=_client_ip(request))
     return JSONResponse({"ok": True, "removed": gone, "keys": await vault.status()})
+
+
+# --- what is for sale: plans, prices and coupons (the owner, at config) -------------
+# app/catalogue.py has the rules. Reading needs the owner; every change needs
+# the session unlocked (above), and is in the log with what it was before.
+
+def _catalogue_refusal(e: catalogue.CatalogueError) -> JSONResponse:
+    return JSONResponse({"detail": str(e), **e.body}, status_code=e.status)
+
+
+async def _catalogue_change(request: Request, what: str, action: str, work) -> Any:
+    """Run one change to the catalogue for the unlocked owner; a refusal is
+    logged and re-raised for the route to answer with."""
+    actor = await _owner_unlocked(request, what)
+    try:
+        return actor, await work()
+    except catalogue.CatalogueError as e:
+        await auth.audit(actor=actor["username"], action=action,
+                         detail=f"{what}: refused: {e}", ip=_client_ip(request), ok=False)
+        raise
+
+
+def _money(amount_minor: int, currency: str) -> str:
+    places = catalogue.CURRENCIES.get(currency, (2, 0))[0]
+    return f"{amount_minor / 10 ** places:.{places}f} {currency.upper()}"
+
+
+async def _floor() -> int:
+    return int(await bizsettings.get("discount.floor_pct"))
+
+
+@app.get("/api/config/plans")
+async def config_plans(request: Request) -> dict:
+    """Every plan with its prices, past and present, and what a plan and a
+    price may be."""
+    _owner_only(request)
+    return {"plans": await catalogue.plans(),
+            "currencies": {code: {"decimals": places, "least_minor": least}
+                           for code, (places, least) in catalogue.CURRENCIES.items()},
+            "terms": dict(catalogue.TERMS), "max_amount_minor": catalogue.MAX_AMOUNT,
+            "bounds": {key: list(span) for key, span in catalogue._BOUNDS.items()},
+            "floor_pct": await _floor(), "unlock": await _unlock_state(request)}
+
+
+@app.post("/api/config/plans")
+async def config_make_plan(request: Request, body: dict = Body(...)) -> Response:
+    """Make a plan: `code`, `name`, `ram_mb`, `disk_gb`, and optionally
+    `cpu_pct`, `backup_slots`, `max_databases`, `blurb`, `position`,
+    `active`. It has no price until one is set."""
+    try:
+        actor, plan = await _catalogue_change(
+            request, "make a plan", "config.plans", lambda: catalogue.create_plan(body))
+    except catalogue.CatalogueError as e:
+        return _catalogue_refusal(e)
+    await auth.audit(actor=actor["username"], action="config.plans",
+                     detail=f"made the plan {plan['code']} ({plan['name']}, "
+                            f"{plan['ram_mb']} MB)",
+                     after=_plan_for_log(plan), ip=_client_ip(request))
+    return JSONResponse({"plan": plan})
+
+
+def _plan_for_log(plan: dict) -> dict:
+    """A plan's own fields, for the log (not its prices or who holds it)."""
+    return {k: plan[k] for k in ("code", "name", "blurb", "ram_mb", "cpu_pct", "disk_gb",
+                                 "backup_slots", "max_databases", "position", "active")}
+
+
+@app.put("/api/config/plans/{plan_id}")
+async def config_change_plan(plan_id: int, request: Request,
+                             body: dict = Body(...)) -> Response:
+    """Change a plan's name, text, size, place or whether it is on offer.
+    Room already given by it keeps what the plan said when it was given."""
+    try:
+        actor, (before, plan) = await _catalogue_change(
+            request, f"change plan {plan_id}", "config.plans",
+            lambda: catalogue.update_plan(plan_id, body))
+    except catalogue.CatalogueError as e:
+        return _catalogue_refusal(e)
+    if before:
+        await auth.audit(actor=actor["username"], action="config.plans",
+                         detail=f"changed the plan {plan['code']}: "
+                                + ", ".join(sorted(before)),
+                         before=before, after={k: plan[k] for k in before},
+                         ip=_client_ip(request))
+    return JSONResponse({"plan": plan, "changed": sorted(before)})
+
+
+@app.delete("/api/config/plans/{plan_id}")
+async def config_delete_plan(plan_id: int, request: Request) -> Response:
+    """Remove a plan nobody was ever given or sold. Any other is taken off
+    offer instead."""
+    try:
+        actor, plan = await _catalogue_change(
+            request, f"remove plan {plan_id}", "config.plans",
+            lambda: catalogue.delete_plan(plan_id))
+    except catalogue.CatalogueError as e:
+        return _catalogue_refusal(e)
+    await auth.audit(actor=actor["username"], action="config.plans",
+                     detail=f"removed the plan {plan['code']} ({plan['name']})",
+                     before=_plan_for_log(plan), ip=_client_ip(request))
+    return JSONResponse({"ok": True})
+
+
+@app.put("/api/config/plans/{plan_id}/prices")
+async def config_set_price(plan_id: int, request: Request,
+                           body: dict = Body(...)) -> Response:
+    """Say what a plan costs from now on: `currency`, `term`,
+    `amount_minor`. The price on offer is retired and kept; this is a new
+    one. Whoever pays the old price is not moved by this."""
+    try:
+        actor, done = await _catalogue_change(
+            request, f"set a price of plan {plan_id}", "config.prices",
+            lambda: catalogue.set_price(plan_id, currency=body.get("currency"),
+                                        term=body.get("term"),
+                                        amount_minor=body.get("amount_minor")))
+    except catalogue.CatalogueError as e:
+        return _catalogue_refusal(e)
+    new, old = done["price"], done["replaced"]
+    if new:
+        was = f" (was {_money(old['amount_minor'], old['currency'])})" if old else ""
+        await auth.audit(actor=actor["username"], action="config.prices",
+                         detail=f"{done['plan']['code']}, per {new['term']}: "
+                                f"{_money(new['amount_minor'], new['currency'])}{was}",
+                         before={"price_id": old["id"], "amount_minor": old["amount_minor"]}
+                         if old else None,
+                         after={"price_id": new["id"], "amount_minor": new["amount_minor"],
+                                "currency": new["currency"], "term": new["term"]},
+                         ip=_client_ip(request))
+    return JSONResponse({"plan": done["plan"], "price": new, "replaced": old,
+                         "changed": bool(new)})
+
+
+@app.delete("/api/config/prices/{price_id}")
+async def config_retire_price(price_id: int, request: Request) -> Response:
+    """Stop offering a price, with nothing in its place. It is kept."""
+    try:
+        actor, done = await _catalogue_change(
+            request, f"retire price {price_id}", "config.prices",
+            lambda: catalogue.retire_price(price_id))
+    except catalogue.CatalogueError as e:
+        return _catalogue_refusal(e)
+    old = done["price"]
+    await auth.audit(actor=actor["username"], action="config.prices",
+                     detail=f"{done['plan']['code']}, per {old['term']}: no longer offered "
+                            f"in {old['currency'].upper()} "
+                            f"(was {_money(old['amount_minor'], old['currency'])})",
+                     before={"price_id": old["id"], "amount_minor": old["amount_minor"]},
+                     ip=_client_ip(request))
+    return JSONResponse({"plan": done["plan"], "price": old})
+
+
+@app.get("/api/config/coupons")
+async def config_coupons(request: Request) -> dict:
+    """Every coupon, and the floor no discount goes below."""
+    _owner_only(request)
+    floor = await _floor()
+    return {"coupons": await catalogue.coupons(floor_pct=floor, now=time.time()),
+            "floor_pct": floor, "most_percent": catalogue.most_percent_off(floor),
+            "currencies": sorted(catalogue.CURRENCIES), "unlock": await _unlock_state(request)}
+
+
+def _coupon_words(c: dict) -> str:
+    worth = (f"{c['value']}% off" if c["kind"] == "percent"
+             else f"{_money(c['value'], c['currency'])} off")
+    return f"{c['code']} ({worth})"
+
+
+@app.post("/api/config/coupons")
+async def config_make_coupon(request: Request, body: dict = Body(...)) -> Response:
+    """Make a coupon: `kind` (percent or amount), `value`, `currency` for
+    an amount, and optionally `code` (one is made up if not given),
+    `max_redemptions`, `expires`, `note`. Refused past the floor."""
+    floor = await _floor()
+    try:
+        actor, coupon = await _catalogue_change(
+            request, "make a coupon", "config.coupons",
+            lambda: catalogue.create_coupon(body, floor_pct=floor, now=time.time()))
+    except catalogue.CatalogueError as e:
+        return _catalogue_refusal(e)
+    await auth.audit(actor=actor["username"], action="config.coupons",
+                     detail=f"made the coupon {_coupon_words(coupon)}",
+                     after={k: coupon[k] for k in ("code", "kind", "value", "currency",
+                                                   "max_redemptions", "expires", "active")},
+                     ip=_client_ip(request))
+    return JSONResponse({"coupon": coupon})
+
+
+@app.put("/api/config/coupons/{coupon_id}")
+async def config_change_coupon(coupon_id: int, request: Request,
+                               body: dict = Body(...)) -> Response:
+    """Switch a coupon on or off, limit its uses, date it, annotate it.
+    Its code and what it is worth do not change."""
+    floor = await _floor()
+    try:
+        actor, (before, coupon) = await _catalogue_change(
+            request, f"change coupon {coupon_id}", "config.coupons",
+            lambda: catalogue.update_coupon(coupon_id, body, floor_pct=floor,
+                                            now=time.time()))
+    except catalogue.CatalogueError as e:
+        return _catalogue_refusal(e)
+    if before:
+        await auth.audit(actor=actor["username"], action="config.coupons",
+                         detail=f"changed the coupon {coupon['code']}: "
+                                + ", ".join(sorted(before)),
+                         before=before, after={k: coupon[k] for k in before},
+                         ip=_client_ip(request))
+    return JSONResponse({"coupon": coupon, "changed": sorted(before)})
+
+
+@app.delete("/api/config/coupons/{coupon_id}")
+async def config_delete_coupon(coupon_id: int, request: Request) -> Response:
+    """Remove a coupon nobody has used. A used one is switched off instead."""
+    floor = await _floor()
+    try:
+        actor, coupon = await _catalogue_change(
+            request, f"remove coupon {coupon_id}", "config.coupons",
+            lambda: catalogue.delete_coupon(coupon_id, floor_pct=floor, now=time.time()))
+    except catalogue.CatalogueError as e:
+        return _catalogue_refusal(e)
+    await auth.audit(actor=actor["username"], action="config.coupons",
+                     detail=f"removed the coupon {_coupon_words(coupon)}",
+                     ip=_client_ip(request))
+    return JSONResponse({"ok": True})
 
 
 async def _tell_agent(node_id: str) -> dict:
