@@ -211,6 +211,16 @@ RULES: list[Rule] = [
     _r("POST", "/api/config/coupons", ADMIN, doors=CONFIG_ONLY),
     _r("PUT", "/api/config/coupons/{coupon_id}", ADMIN, doors=CONFIG_ONLY),
     _r("DELETE", "/api/config/coupons/{coupon_id}", ADMIN, doors=CONFIG_ONLY),
+    # Announcements (app/notices.py), legal documents (app/legal.py), and a
+    # test of the mail settings.
+    _r("GET", "/api/config/notices", ADMIN, doors=CONFIG_ONLY),
+    _r("POST", "/api/config/notices", ADMIN, doors=CONFIG_ONLY),
+    _r("PUT", "/api/config/notices/{notice_id}", ADMIN, doors=CONFIG_ONLY),
+    _r("DELETE", "/api/config/notices/{notice_id}", ADMIN, doors=CONFIG_ONLY),
+    _r("GET", "/api/config/legal", ADMIN, doors=CONFIG_ONLY),
+    _r("GET", "/api/config/legal/{document}", ADMIN, doors=CONFIG_ONLY),
+    _r("POST", "/api/config/legal/{document}", ADMIN, doors=CONFIG_ONLY),
+    _r("POST", "/api/config/mail/test", ADMIN, doors=CONFIG_ONLY),
 
     # --- reading the fleet ---------------------------------------------
     _r("GET", "/api/health", ANY),

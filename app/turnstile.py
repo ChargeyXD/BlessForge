@@ -27,12 +27,20 @@ MAX_TOKEN = 2048
 ORIGIN = "https://challenges.cloudflare.com"
 
 
+def _keys() -> tuple[str, str]:
+    """(site key, secret): the pair set at the config address if there is
+    one, else the environment's. Never one from each (app/overrides.py)."""
+    from app import overrides
+    return overrides.current().turnstile or (config.TURNSTILE_SITE_KEY,
+                                             config.TURNSTILE_SECRET)
+
+
 def enabled() -> bool:
-    return bool(config.TURNSTILE_SITE_KEY and config.TURNSTILE_SECRET)
+    return all(_keys())
 
 
 def site_key() -> str | None:
-    return config.TURNSTILE_SITE_KEY if enabled() else None
+    return _keys()[0] if enabled() else None
 
 
 # Tests put their own function here instead of Cloudflare.
@@ -47,7 +55,7 @@ async def verify(token: str | None, ip: str = "") -> bool:
         return False
     if verifier is not None:
         return bool(await verifier(token, ip))
-    data = {"secret": config.TURNSTILE_SECRET, "response": token}
+    data = {"secret": _keys()[1], "response": token}
     if ip:
         data["remoteip"] = ip
     try:
@@ -61,5 +69,5 @@ async def verify(token: str | None, ip: str = "") -> bool:
     if not ok and isinstance(body, dict):
         codes = body.get("error-codes")
         if isinstance(codes, list) and any("secret" in str(c) for c in codes):
-            log.error("Turnstile refused the secret key (TURNSTILE_SECRET).")
+            log.error("Turnstile refused the secret key.")
     return ok

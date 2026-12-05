@@ -40,16 +40,19 @@ from app import (
     fleetgroups,
     installer,
     kinship,
+    legal,
     mail,
     policy,
     loaders,
     modrinth,
     mods as modmgr,
     nodes,
+    notices,
     optimizer,
     players,
     plugins,
     properties,
+    overrides,
     roulette,
     settings as bizsettings,
     specs,
@@ -114,6 +117,11 @@ async def _lifespan(_app: FastAPI):
     # Mail goes out from whichever process gets to it first; a mail is
     # claimed before it is sent, so two never send the same one.
     background.append(asyncio.create_task(mail.run_forever()))
+    # What the owner set at the config address in place of the environment
+    # (the mail server, the sign-up switch, a few keys): read now, and kept
+    # fresh, in every process.
+    await overrides.refresh()
+    background.append(asyncio.create_task(overrides.run_forever()))
     if not config.REDIS_URL and house:
         background.append(asyncio.create_task(watcher.run_forever()))
         from app import history, schedules
@@ -281,6 +289,8 @@ async def health(fresh: bool = False) -> dict:
             return _health_cache[1]
 
         state = config.configured()
+        # ...and a CurseForge key set at the config address counts as one.
+        state["curseforge"] = bool(curseforge.api_key())
         engine_check, cf_check, mr_check, db_check, queue_check = await asyncio.gather(
             _check_engine(state), _check_curseforge(state), _check_modrinth(state),
             db.ping(), jobs_queue_health(),
@@ -4911,8 +4921,10 @@ async def _customer_login(request: Request, body: dict) -> Response:
 @app.get("/api/account/options")
 async def account_options() -> Response:
     """What the console's sign-in screen offers: whether new accounts are
-    open, and the Turnstile site key if there is one."""
-    return JSONResponse(accounts.options(), headers={"Cache-Control": "no-store"})
+    open, the Turnstile site key if there is one, and what the console
+    shows at the top of every page (maintenance, announcements)."""
+    return JSONResponse(await accounts.options_now(),
+                        headers={"Cache-Control": "no-store"})
 
 
 @app.post("/api/account/signup")
@@ -5750,7 +5762,7 @@ async def config_customers(request: Request) -> dict:
     return {"customers": await allowances.customers(),
             "allowances": await allowances.everything(),
             "signup": {"open": accounts.signup_open(),
-                       "switch": bool(config.CUSTOMER_SIGNUP),
+                       "switch": accounts.signup_switch(),
                        "problem": accounts.links_problem()},
             "mail": await mail.status(),
             "sizes": {"min_mb": allowances.MIN_MB, "max_mb": allowances.MAX_MB}}
@@ -5953,6 +5965,8 @@ async def config_set_settings(request: Request, body: dict = Body(...)) -> Respo
         # Looked at before a code is spent on it: a typing mistake should
         # not cost the owner half a minute's wait for the next code.
         for key, value in changes.items():
+            if value is None and str(key) in bizsettings.SPECS:
+                continue                    # back to its default
             bizsettings.clean(str(key), value)
     except bizsettings.SettingError as e:
         return JSONResponse({"detail": str(e), "key": e.key}, status_code=e.status)
@@ -5977,11 +5991,14 @@ async def config_set_settings(request: Request, body: dict = Body(...)) -> Respo
                          detail=f"{names}: refused: {e}", ip=_client_ip(request), ok=False)
         return JSONResponse({"detail": str(e), "key": e.key}, status_code=e.status)
     for c in changed:
+        words = ("the text was changed" if isinstance(c["new"], dict)
+                 else f"{json.dumps(c['old'])} to {json.dumps(c['new'])}")
         await auth.audit(actor=actor["username"], action="config.settings",
-                         detail=f"{c['key']}: {json.dumps(c['old'])} to "
-                                f"{json.dumps(c['new'])}",
+                         detail=f"{c['key']}: {words}",
                          before={c["key"]: c["old"]}, after={c["key"]: c["new"]},
                          ip=_client_ip(request))
+    if changed:
+        await overrides.refresh()       # this process follows at once
     return JSONResponse({"changed": changed, "values": await bizsettings.everything(),
                          "unlock": await _unlock_state(request)})
 
@@ -6013,6 +6030,7 @@ async def config_set_key(name: str, request: Request, body: dict = Body(...)) ->
     await auth.audit(actor=actor["username"], action="config.keys",
                      detail=f"{'replaced' if done['replaced'] else 'set'} the key {name}",
                      ip=_client_ip(request))
+    await overrides.refresh()
     return JSONResponse({"ok": True, "keys": await vault.status()})
 
 
@@ -6035,6 +6053,7 @@ async def config_clear_key(name: str, request: Request, body: dict = Body(...)) 
     if gone:
         await auth.audit(actor=actor["username"], action="config.keys",
                          detail=f"removed the key {name}", ip=_client_ip(request))
+        await overrides.refresh()
     return JSONResponse({"ok": True, "removed": gone, "keys": await vault.status()})
 
 
@@ -6259,6 +6278,149 @@ async def config_delete_coupon(coupon_id: int, request: Request) -> Response:
                      detail=f"removed the coupon {_coupon_words(coupon)}",
                      ip=_client_ip(request))
     return JSONResponse({"ok": True})
+
+
+# --- announcements, legal documents and the mail test (the owner, at config) -------
+# Reading needs the owner; a change needs the session unlocked.
+
+@app.get("/api/config/notices")
+async def config_notices(request: Request) -> dict:
+    """Every announcement, the maintenance switch, and what the console
+    and the storefront are showing right now."""
+    _owner_only(request)
+    notices.forget()
+    return {"announcements": await notices.everything(),
+            "maintenance": {"on": await bizsettings.get("maintenance.on"),
+                            "message": await bizsettings.get("maintenance.message")},
+            "showing": {door: await notices.current(door) for door in ("console", "home")},
+            "scopes": list(notices.SCOPES), "tones": list(notices.TONES),
+            "max_text": notices.MAX_TEXT, "unlock": await _unlock_state(request)}
+
+
+async def _notice_change(request: Request, what: str, work) -> Any:
+    actor = await _owner_unlocked(request, what)
+    try:
+        return actor, await work()
+    except notices.NoticeError as e:
+        await auth.audit(actor=actor["username"], action="config.notices",
+                         detail=f"{what}: refused: {e}", ip=_client_ip(request), ok=False)
+        raise
+
+
+@app.post("/api/config/notices")
+async def config_make_notice(request: Request, body: dict = Body(...)) -> Response:
+    """Write an announcement: `text`, `scope` (console, home or all), and
+    optionally `tone`, `starts`, `ends`."""
+    try:
+        actor, made = await _notice_change(request, "write an announcement",
+                                           lambda: notices.create(body))
+    except notices.NoticeError as e:
+        return JSONResponse({"detail": str(e)}, status_code=e.status)
+    await auth.audit(actor=actor["username"], action="config.notices",
+                     detail=f"wrote an announcement for {made['scope']}: {made['text']}",
+                     after={k: made[k] for k in ("scope", "text", "tone", "starts", "ends")},
+                     ip=_client_ip(request))
+    return JSONResponse({"announcement": made})
+
+
+@app.put("/api/config/notices/{notice_id}")
+async def config_change_notice(notice_id: int, request: Request,
+                               body: dict = Body(...)) -> Response:
+    """Change an announcement's text, where it shows, or when."""
+    try:
+        actor, (before, now_) = await _notice_change(
+            request, f"change announcement {notice_id}",
+            lambda: notices.update(notice_id, body))
+    except notices.NoticeError as e:
+        return JSONResponse({"detail": str(e)}, status_code=e.status)
+    if before:
+        await auth.audit(actor=actor["username"], action="config.notices",
+                         detail=f"changed announcement {notice_id}: "
+                                + ", ".join(sorted(before)),
+                         before=before, after={k: now_[k] for k in before},
+                         ip=_client_ip(request))
+    return JSONResponse({"announcement": now_, "changed": sorted(before)})
+
+
+@app.delete("/api/config/notices/{notice_id}")
+async def config_delete_notice(notice_id: int, request: Request) -> Response:
+    """Remove an announcement."""
+    try:
+        actor, gone = await _notice_change(request, f"remove announcement {notice_id}",
+                                           lambda: notices.delete(notice_id))
+    except notices.NoticeError as e:
+        return JSONResponse({"detail": str(e)}, status_code=e.status)
+    await auth.audit(actor=actor["username"], action="config.notices",
+                     detail=f"removed an announcement for {gone['scope']}: {gone['text']}",
+                     ip=_client_ip(request))
+    return JSONResponse({"ok": True})
+
+
+@app.get("/api/config/legal")
+async def config_legal(request: Request) -> dict:
+    """Each legal document: its current version and how many there were."""
+    _owner_only(request)
+    return {"documents": await legal.overview(), "max_body": legal.MAX_BODY,
+            "unlock": await _unlock_state(request)}
+
+
+@app.get("/api/config/legal/{document}")
+async def config_legal_document(document: str, request: Request,
+                                version: int | None = None) -> Response:
+    """One document: every version without its text, and the text of one
+    (`?version=`, else the current one)."""
+    _owner_only(request)
+    try:
+        return JSONResponse({"document": document, "label": legal.DOCUMENTS.get(document),
+                             "versions": await legal.versions(document),
+                             "shown": await legal.read(document, version)})
+    except legal.LegalError as e:
+        return JSONResponse({"detail": str(e)}, status_code=e.status)
+
+
+@app.post("/api/config/legal/{document}")
+async def config_publish_legal(document: str, request: Request,
+                               body: dict = Body(...)) -> Response:
+    """Publish the next version of a document: `title`, `body`, and a
+    `note` on what changed. Earlier versions are kept as they were; there
+    is no editing one and no taking one back."""
+    actor = await _owner_unlocked(request, f"publish the {document} document")
+    try:
+        made = await legal.publish(document, title=body.get("title"), body=body.get("body"),
+                                   note=body.get("note") or "", by=actor["id"])
+    except legal.LegalError as e:
+        await auth.audit(actor=actor["username"], action="config.legal",
+                         detail=f"{document}: refused: {e}", ip=_client_ip(request),
+                         ok=False)
+        return JSONResponse({"detail": str(e)}, status_code=e.status)
+    await auth.audit(actor=actor["username"], action="config.legal",
+                     detail=f"published version {made['version']} of {document} "
+                            f"({made['characters']} characters)"
+                            + (f": {made['note']}" if made["note"] else ""),
+                     after={"document": document, "version": made["version"],
+                            "title": made["title"]}, ip=_client_ip(request))
+    return JSONResponse({"published": made})
+
+
+@app.post("/api/config/mail/test")
+async def config_mail_test(request: Request, body: dict = Body(...)) -> Response:
+    """Send one test mail to `to`, now, and say whether the mail server
+    took it. One mailbox gets a few of these an hour."""
+    actor = await _owner_unlocked(request, "send a test mail")
+    try:
+        address = mail.normalise(body.get("to"))
+    except mail.MailError as e:
+        return JSONResponse({"detail": str(e)}, status_code=400)
+    wait = await throttle.attempt(throttle.MAIL_ADDRESS, address)
+    if wait:
+        return JSONResponse({"detail": "That address was sent mail a moment ago. Try "
+                                       f"again {throttle.words(wait)}."}, status_code=429)
+    why = await mail.send_test(address, brand=accounts.brand())
+    await auth.audit(actor=actor["username"], action="config.mail",
+                     detail=f"test mail to {mail.masked(address)}: "
+                            + (f"not sent: {why}" if why else "taken by the mail server"),
+                     ip=_client_ip(request), ok=not why)
+    return JSONResponse({"ok": not why, "problem": why, "mail": await mail.status()})
 
 
 async def _tell_agent(node_id: str) -> dict:

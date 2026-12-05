@@ -94,11 +94,26 @@ def page_url(meta: dict, slug: str | None = None) -> str:
     return "https://www.curseforge.com/minecraft/search"
 
 
+def api_key() -> str:
+    """The key set at the config address if there is one, else the
+    environment's (app/overrides.py)."""
+    from app import overrides
+    return overrides.current().curseforge or config.CURSEFORGE_API_KEY
+
+
+async def _fresh_key() -> None:
+    """A process that only runs jobs has nothing else keeping its copy of
+    what the owner set up to date; a request to CurseForge does."""
+    from app import overrides
+    await overrides.refresh(force=False)
+
+
 def _headers() -> dict:
-    if not config.CURSEFORGE_API_KEY:
+    key = api_key()
+    if not key:
         raise CurseForgeError("CURSEFORGE_API_KEY is not set")
     return {
-        "x-api-key": config.CURSEFORGE_API_KEY,
+        "x-api-key": key,
         "Accept": "application/json",
         "Content-Type": "application/json",
     }
@@ -111,6 +126,7 @@ def _client(timeout: float = 45.0) -> httpx.AsyncClient:
 
 
 async def _get(path: str, params: dict | None = None) -> Any:
+    await _fresh_key()
     async with _client() as c:
         r = await c.get(path, params=params, headers=_headers())
         if r.status_code == 403:
@@ -121,6 +137,7 @@ async def _get(path: str, params: dict | None = None) -> Any:
 
 
 async def _post(path: str, body: dict) -> Any:
+    await _fresh_key()
     async with _client() as c:
         r = await c.post(path, json=body, headers=_headers())
         if r.status_code >= 400:

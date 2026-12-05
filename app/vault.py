@@ -53,27 +53,33 @@ class Slot:
     token: bool = True
     starts: tuple[str, ...] = ()     # ...which starts with one of these
     never: tuple[str, ...] = ()      # ...and is in the wrong slot if with one of these
+    # Whether anything reads it yet. A slot can be filled ahead of the part
+    # of the program that will use it; the owner's screen says which those
+    # are, so a key typed here is never taken for one that is at work.
+    used: bool = True
 
 
 _STRIPE = "From Stripe's dashboard, Developers, API keys. A restricted key is better."
 _SLOTS = (
     Slot("stripe.secret.test", "payments", "Stripe secret key, test", _STRIPE,
-         starts=("sk_test_", "rk_test_"), never=("sk_live_", "rk_live_", "pk_", "sk_org_")),
+         starts=("sk_test_", "rk_test_"), never=("sk_live_", "rk_live_", "pk_", "sk_org_"),
+         used=False),
     Slot("stripe.secret.live", "payments", "Stripe secret key, live", _STRIPE,
-         starts=("sk_live_", "rk_live_"), never=("sk_test_", "rk_test_", "pk_", "sk_org_")),
+         starts=("sk_live_", "rk_live_"), never=("sk_test_", "rk_test_", "pk_", "sk_org_"),
+         used=False),
     Slot("stripe.webhook.test", "payments", "Stripe webhook signing secret, test",
-         "From the webhook endpoint's own page in Stripe.", starts=("whsec_",)),
+         "From the webhook endpoint's own page in Stripe.", starts=("whsec_",), used=False),
     Slot("stripe.webhook.live", "payments", "Stripe webhook signing secret, live",
-         "From the webhook endpoint's own page in Stripe.", starts=("whsec_",)),
+         "From the webhook endpoint's own page in Stripe.", starts=("whsec_",), used=False),
     Slot("smtp.password", "mail", "Mail service password",
          "What the mail service gave for sending (SMTP).", token=False),
     Slot("turnstile.secret", "accounts", "Cloudflare Turnstile secret key",
          "For the check shown after repeated wrong sign-ins."),
     Slot("curseforge.key", "content", "CurseForge API key"),
     Slot("dns.token", "network", "DNS service API token",
-         "For giving servers a name of their own."),
-    Slot("backup.access_key", "backups", "Backup storage access key"),
-    Slot("backup.secret_key", "backups", "Backup storage secret key"),
+         "For giving servers a name of their own.", used=False),
+    Slot("backup.access_key", "backups", "Backup storage access key", used=False),
+    Slot("backup.secret_key", "backups", "Backup storage secret key", used=False),
 )
 SLOTS: dict[str, Slot] = {slot.name: slot for slot in _SLOTS}
 
@@ -209,7 +215,7 @@ async def status() -> list[dict[str, Any]]:
         readable = row is not None and _open(slot.name, row.sealed) is not None
         out.append({
             "name": slot.name, "group": slot.group, "label": slot.label, "help": slot.help,
-            "set": row is not None, "readable": readable,
+            "used": slot.used, "set": row is not None, "readable": readable,
             "hint": row.hint if row is not None and readable else "",
             "set_at": db.epoch(row.set_at) if row is not None else None,
             "set_by": (who or "") if row is not None else ""})

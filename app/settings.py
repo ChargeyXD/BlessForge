@@ -31,7 +31,7 @@ from typing import Any
 from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 
-from app import db
+from app import db, mailtext
 from app.db.models import Setting, now as _utcnow
 
 
@@ -47,7 +47,7 @@ class SettingError(Exception):
 @dataclass(frozen=True)
 class Spec:
     key: str
-    kind: str                       # bool | int | text | choice
+    kind: str                       # bool | int | text | choice | template
     default: Any
     group: str
     label: str
@@ -105,9 +105,44 @@ _SPECS = (
          "Servers keep running."),
     Spec("maintenance.message", "text", "", "maintenance", "What the banner says",
          "One line. Empty shows a plain notice.", max_len=300),
+    # --- customer accounts ------------------------------------------------
+    Spec("signup.open", "choice", "environment", "accounts", "New customer accounts",
+         "Open lets anybody ask for an account; closed is by invitation only. "
+         "\"environment\" follows CUSTOMER_SIGNUP, as before there was this switch.",
+         choices=("environment", "open", "closed")),
+    Spec("turnstile.site_key", "text", "", "accounts", "Cloudflare Turnstile site key",
+         "Not a secret: the browser is given it. Used together with the Turnstile "
+         "secret key (under Keys); empty follows the environment.",
+         max_len=100, pattern=r"[A-Za-z0-9_-]{10,100}",
+         shape="that is not what a site key looks like."),
+    # --- mail -------------------------------------------------------------
+    # Set a server here and ALL of these apply, with the password under
+    # Keys; leave the server empty and mail is as the environment says.
+    Spec("mail.host", "text", "", "mail", "Mail server (SMTP)",
+         "Its name, such as smtp.example.com. Empty: mail is as the environment "
+         "has it (SMTP_HOST and the rest).", max_len=253,
+         pattern=r"[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?",
+         shape="that is a server's name, such as smtp.example.com."),
+    Spec("mail.port", "int", 0, "mail", "Its port",
+         "0 picks the usual one: 587, or 465 when encrypted from the first byte.",
+         lo=0, hi=65535),
+    Spec("mail.tls", "choice", "starttls", "mail", "How the connection is encrypted",
+         "starttls is the usual. \"none\" is only for a relay on the same machine, "
+         "and no password is ever sent that way.", choices=("starttls", "tls", "none")),
+    Spec("mail.user", "text", "", "mail", "Name to sign in to it with", max_len=200),
+    Spec("mail.from", "text", "", "mail", "Who mail is from",
+         "Such as Fox Hosting <hello@example.com>. The name is what customers see "
+         "as the sender, and in the texts below.", max_len=200),
+) + tuple(
+    Spec(f"mail.text.{name}", "template", mailtext.BUILTIN[name], "mail texts",
+         mailtext.LABELS[name],
+         "May use: " + ", ".join("{" + m + "} (" + mailtext.WORDS[m] + ")"
+                                 for m in mailtext.FIELDS[name][1]) + ".")
+    for name in mailtext.BUILTIN
 )
 SPECS: dict[str, Spec] = {spec.key: spec for spec in _SPECS}
-GROUPS = ("shop", "payments", "tax", "timings", "maintenance")
+GROUPS = ("shop", "payments", "tax", "timings", "maintenance", "accounts", "mail",
+          "mail texts")
 
 # How stale `peek` may be. The owner's change is in the database at once;
 # the other process (the storefront and the console run apart from config)
@@ -130,6 +165,11 @@ def clean(key: str, value: Any) -> Any:
         if not isinstance(value, bool):
             raise no("that is a switch, on or off.")
         return value
+    if spec.kind == "template":
+        try:
+            return mailtext.tidy(spec.key.rsplit(".", 1)[1], value)
+        except ValueError as e:
+            raise no(str(e)) from None
     if spec.kind == "int":
         # A boolean is an int in Python, and 1.0 is not what anybody typed.
         if isinstance(value, bool) or not isinstance(value, int):
@@ -172,6 +212,18 @@ def _together(values: dict[str, Any]) -> None:
     if mode == "live" and not values["stripe.publishable.live"]:
         raise SettingError("Stripe cannot go live without the live publishable key.",
                            409, "stripe.mode")
+    if values["mail.host"]:
+        # A server typed here takes over from the environment whole, so it
+        # needs its own sender.
+        from email.utils import parseaddr
+        from app import mail
+        try:
+            mail.normalise(parseaddr(values["mail.from"])[1])
+        except mail.MailError:
+            raise SettingError(
+                "With a mail server set here, \"Who mail is from\" has to hold an "
+                "email address, such as Fox Hosting <hello@example.com>.", 400,
+                "mail.from") from None
 
 
 def describe() -> list[dict[str, Any]]:
@@ -180,7 +232,11 @@ def describe() -> list[dict[str, Any]]:
              "help": s.help, "default": s.default, "needs_code": s.code,
              **({"min": s.lo, "max": s.hi} if s.kind == "int" else {}),
              **({"max_length": s.max_len} if s.kind == "text" else {}),
-             **({"choices": list(s.choices)} if s.kind == "choice" else {})}
+             **({"choices": list(s.choices)} if s.kind == "choice" else {}),
+             **({"needs": list(mailtext.FIELDS[s.key.rsplit(".", 1)[1]][0]),
+                 "may": list(mailtext.FIELDS[s.key.rsplit(".", 1)[1]][1]),
+                 "max_subject": mailtext.MAX_SUBJECT, "max_body": mailtext.MAX_BODY}
+                if s.kind == "template" else {})}
             for s in _SPECS]
 
 
@@ -252,13 +308,20 @@ async def write(changes: Any, *, by: int | None) -> list[dict[str, Any]]:
     """Set several settings at once: all of them, or none.
 
     Returns what actually changed, `[{"key", "old", "new"}]`, for the log.
-    A key set to the value it already has is not a change.
+    A key set to the value it already has is not a change. A key set to
+    None goes back to its default.
     """
     if not isinstance(changes, dict) or not changes:
         raise SettingError("Nothing to change.")
     if len(changes) > len(SPECS):
         raise SettingError("There are not that many settings.")
-    wanted = {str(key): clean(str(key), value) for key, value in changes.items()}
+    for key in changes:
+        if str(key) not in SPECS:
+            raise SettingError("There is no such setting.", 404, str(key)[:64])
+    # None is "back to what it is when nobody has set it".
+    changes = {str(key): value for key, value in changes.items()}
+    wanted = {key: (SPECS[key].default if value is None else clean(key, value))
+              for key, value in changes.items()}
     changed: list[dict[str, Any]] = []
     try:
         async with db.session() as s:
@@ -267,16 +330,21 @@ async def write(changes: Any, *, by: int | None) -> list[dict[str, Any]]:
                       for key, spec in SPECS.items()}
             _together({**before, **wanted})
             for key, value in wanted.items():
-                if before[key] == value:
-                    continue
                 row = rows.get(key)
-                if row is None:
+                if changes[key] is None and row is not None:
+                    # Back to the default means no row: a default that is
+                    # improved later then applies here too.
+                    await s.delete(row)
+                elif before[key] == value:
+                    continue
+                elif row is None:
                     s.add(Setting(key=key, value=value, updated_by=by))
                 else:
                     row.value = value
                     row.updated_at = _utcnow()
                     row.updated_by = by
-                changed.append({"key": key, "old": before[key], "new": value})
+                if before[key] != value:
+                    changed.append({"key": key, "old": before[key], "new": value})
             await s.flush()
     except IntegrityError:
         # Two first-ever writes of the same key at the same moment.

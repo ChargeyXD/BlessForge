@@ -38,7 +38,7 @@ from typing import Any, Callable
 
 from sqlalchemy import delete, or_, select, text
 
-from app import config, db
+from app import config, db, overrides
 from app.db.models import OutboundMail, now as _utcnow
 
 log = logging.getLogger("blessforge.mail")
@@ -91,9 +91,19 @@ def masked(address: str) -> str:
     return f"{local[:1]}***@{domain}" if domain else "***"
 
 
+def conf() -> overrides.MailConf:
+    """Where mail goes out through: what the owner set at the config address
+    if a server was set there, else the environment's -- one or the other,
+    whole (app/overrides.py)."""
+    return overrides.current().mail or overrides.MailConf(
+        sender=config.MAIL_FROM, host=config.SMTP_HOST, port=int(config.SMTP_PORT),
+        tls=config.SMTP_TLS, user=config.SMTP_USER, password=config.SMTP_PASSWORD,
+        source="environment")
+
+
 def sender() -> tuple[str, str] | None:
-    """(display name, address) from MAIL_FROM, or None if it will not do."""
-    name, addr = parseaddr(config.MAIL_FROM)
+    """(display name, address) of who mail is from, or None if it will not do."""
+    name, addr = parseaddr(conf().sender)
     try:
         addr = normalise(addr)
     except MailError:
@@ -104,15 +114,21 @@ def sender() -> tuple[str, str] | None:
 
 def problem() -> str | None:
     """Why mail cannot be sent, or None when it can be tried."""
-    if not config.MAIL_FROM and not config.SMTP_HOST:
+    c = conf()
+    if c.source != "environment":
+        # Set at the config address, where each field was checked when it
+        # was typed; what can still be wrong is the sender.
+        return None if sender() is not None else (
+            "\"Who mail is from\" at the config address is not an email address.")
+    if not c.sender and not c.host:
         return "Mail is not set up (MAIL_FROM and SMTP_HOST)."
-    if not config.SMTP_HOST:
+    if not c.host:
         return "SMTP_HOST is not set."
     if sender() is None:
         return "MAIL_FROM is not an email address."
-    if not re.fullmatch(r"[A-Za-z0-9.\-:\[\]]{1,253}", config.SMTP_HOST):
+    if not re.fullmatch(r"[A-Za-z0-9.\-:\[\]]{1,253}", c.host):
         return "SMTP_HOST is not a host name."
-    if not (0 < int(config.SMTP_PORT) < 65536):
+    if not (0 < int(c.port) < 65536):
         return "SMTP_PORT is not a port."
     return None
 
@@ -169,7 +185,8 @@ def _deliver(to: str, subject: str, body: str) -> None:
     """Hand one message to the SMTP server. Blocking; run in a thread."""
     msg = build(to, subject, body)
     _, envelope_from = sender() or ("", "")
-    host, port, mode = config.SMTP_HOST, int(config.SMTP_PORT), config.SMTP_TLS
+    c = conf()          # read once: one mail goes out through one server
+    host, port, mode = c.host, int(c.port), c.tls
     context = ssl.create_default_context()
     if mode == "tls":
         client: smtplib.SMTP = smtplib.SMTP_SSL(host, port, timeout=config.SMTP_TIMEOUT,
@@ -183,8 +200,8 @@ def _deliver(to: str, subject: str, body: str) -> None:
             # in the clear.
             client.starttls(context=context)
             client.ehlo()
-        if config.SMTP_USER and mode != "none":
-            client.login(config.SMTP_USER, config.SMTP_PASSWORD)
+        if c.user and mode != "none":
+            client.login(c.user, c.password)
         try:
             client.send_message(msg, from_addr=envelope_from, to_addrs=[to])
         except smtplib.SMTPRecipientsRefused as e:
@@ -218,6 +235,7 @@ async def drain(limit: int = 20, now: float | None = None) -> dict[str, int]:
     is claimed before it is sent, and a claim lapses if its process dies."""
     stamp = time.time() if now is None else now
     out = {"sent": 0, "retry": 0, "failed": 0}
+    await overrides.refresh(force=False)
     if not configured() and transport is None:
         return out
     async with db.session() as s:
@@ -280,6 +298,25 @@ async def prune(now: float | None = None) -> int:
         return int(result.rowcount or 0)
 
 
+async def send_test(to: str, *, brand: str = "BlessForge") -> str:
+    """Send one plain test mail NOW, not through the outbox, and say how it
+    went: "" if the server took it, else why not (the kind of error and the
+    server's code, never its text). For the owner setting mail up."""
+    to = normalise(to)
+    await overrides.refresh()
+    why = problem()
+    if why and transport is None:
+        return why
+    try:
+        await asyncio.to_thread(
+            transport or _deliver, to, f"A test from {brand}",
+            f"This is a test mail from {brand}. If you are reading it, mail is "
+            "set up and going out.\n")
+    except Exception as e:      # noqa: BLE001 -- reported, not raised
+        return _why(e)
+    return ""
+
+
 async def status() -> dict[str, Any]:
     """For the config panel: can mail go out, and is any stuck."""
     async with db.session() as s:
@@ -287,7 +324,8 @@ async def status() -> dict[str, Any]:
             select(OutboundMail.attempts, OutboundMail.error)
             .where(OutboundMail.sent_at.is_(None), OutboundMail.failed_at.is_(None)))).all()
     stuck = [e for a, e in waiting if int(a or 0) > 0]
-    return {"configured": configured(), "problem": problem(),
+    await overrides.refresh(force=False)
+    return {"configured": configured(), "problem": problem(), "source": conf().source,
             "waiting": len(waiting), "retrying": len(stuck),
             "last_error": stuck[-1] if stuck else ""}
 

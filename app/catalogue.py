@@ -200,6 +200,18 @@ def most_percent_off(floor_pct: int) -> int:
     return 100 - int(floor_pct)
 
 
+async def selling() -> dict[str, Any]:
+    """Whether anything can be bought right now, and if not, why:
+    `{"open", "why"}`, with why "" or "closed" or "maintenance". Read
+    straight from the database: this is a decision about money."""
+    from app import settings
+    if await settings.get("maintenance.on"):
+        return {"open": False, "why": "maintenance"}
+    if not await settings.get("checkout.open"):
+        return {"open": False, "why": "closed"}
+    return {"open": True, "why": ""}
+
+
 # --- plans --------------------------------------------------------------------------
 
 def _price_view(row: PlanPrice) -> dict[str, Any]:

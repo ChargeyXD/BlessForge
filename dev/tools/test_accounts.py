@@ -649,9 +649,13 @@ async def main_():
                 return r.status_code, {}, r
 
         status, body, _ = await call("GET", "/api/account/options")
-        check("the console says what it offers", status == 200
+        check("the console says what it offers, and what it shows at the top of the page: "
+              "that and nothing else",
+              status == 200
               and body == {"signup": True, "reset": True, "turnstile": None,
-                           "brand": "Fox Hosting"}, body)
+                           "brand": "Fox Hosting",
+                           "notices": {"maintenance": {"on": False, "message": ""},
+                                       "announcements": []}}, body)
         seen = [(await call(m, p, d, None, {"email": "x@example.com", "token": "t" * 43,
                                               "password": PW}))[0]
                 for d in ("home", "panel", "config", "dash", "support")

@@ -41,7 +41,7 @@ from typing import Any
 from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 
-from app import auth, config, db, mail, surfaces, throttle, turnstile
+from app import auth, config, db, mail, mailtext, overrides, surfaces, throttle, turnstile
 from app.auth import AuthError
 from app.db.models import AccountToken, Session as SessionRow, User
 
@@ -79,10 +79,17 @@ def links_problem() -> str | None:
     return mail.problem()
 
 
+def signup_switch() -> bool:
+    """The switch itself: what the owner chose at the config address, or,
+    while they have chosen nothing there, CUSTOMER_SIGNUP."""
+    chosen = overrides.current().signup
+    return chosen == "open" or (chosen == "environment" and bool(config.CUSTOMER_SIGNUP))
+
+
 def signup_open() -> bool:
     """Whether a stranger may ask for an account. Needs the switch AND a way
     to send the link: without mail it is closed whatever the switch says."""
-    return bool(config.CUSTOMER_SIGNUP) and links_problem() is None
+    return signup_switch() and links_problem() is None
 
 
 def options() -> dict[str, Any]:
@@ -90,6 +97,15 @@ def options() -> dict[str, Any]:
     signed in. Nothing here is a secret."""
     return {"signup": signup_open(), "reset": links_problem() is None,
             "turnstile": turnstile.site_key(), "brand": brand()}
+
+
+async def options_now() -> dict[str, Any]:
+    """`options`, with what the owner last set at the config address taken
+    in, and what the console shows at the top of every page (maintenance,
+    announcements: app/notices.py)."""
+    from app import notices
+    await overrides.refresh(force=False)
+    return {**options(), "notices": await notices.current(surfaces.CONSOLE)}
 
 
 def brand() -> str:
@@ -131,49 +147,26 @@ async def _customer(s, email: str, *, lock: bool = False) -> User | None:
 
 # --- the mails ---------------------------------------------------------------------
 
-def _signup_mail(link: str, invited: bool) -> tuple[str, str]:
-    name = brand()
-    opening = (f"You have been invited to make an account at {name}."
-               if invited else f"Somebody asked for an account at {name} with this address.")
-    return (f"Finish making your {name} account",
-            f"{opening}\n\n"
-            f"Open this link to choose your password and finish:\n\n{link}\n\n"
-            "It works once, for two days.\n\n"
-            "If this was not you, ignore this email: no account exists, and "
-            "none will unless this link is opened.\n")
+async def _texts(*names: str) -> dict[str, dict[str, str]]:
+    """The text of each of these mails: the owner's if they wrote one at the
+    config address, else the built-in. Asked BEFORE the transaction that
+    queues a mail, so no second connection is opened inside it. Never
+    raises: the built-in text is always there."""
+    from app import settings as bizsettings
+    out = {}
+    for name in names:
+        try:
+            out[name] = await bizsettings.peek(f"mail.text.{name}")
+        except Exception as e:      # noqa: BLE001
+            log.warning("could not read the text of the %s mail: %s", name,
+                        type(e).__name__)
+            out[name] = mailtext.BUILTIN[name]
+    return out
 
 
-def _exists_mail() -> tuple[str, str]:
-    name = brand()
-    origin = surfaces.origin(surfaces.CONSOLE)
-    return (f"You already have a {name} account",
-            f"Somebody asked for a new {name} account with this address, and it "
-            "already has one. Nothing was changed.\n\n"
-            f"Sign in here:\n\n{origin}/\n\n"
-            "If you have forgotten the password, the sign-in page has a link "
-            "to set a new one.\n\n"
-            "If this was not you, there is nothing to do.\n")
-
-
-def _reset_mail(link: str) -> tuple[str, str]:
-    name = brand()
-    return (f"Set a new {name} password",
-            f"Somebody asked to set a new password for your {name} account.\n\n"
-            f"Open this link to choose one:\n\n{link}\n\n"
-            "It works once, for one hour.\n\n"
-            "If this was not you, ignore this email: your password has not "
-            "changed, and will not unless this link is opened.\n")
-
-
-def _changed_mail() -> tuple[str, str]:
-    name = brand()
-    return (f"Your {name} password was changed",
-            f"The password of your {name} account was just changed, and every "
-            "device that was signed in has been signed out.\n\n"
-            "If this was you, there is nothing to do.\n\n"
-            "If it was not, somebody can read this mailbox: change its "
-            "password first, then set a new one for your account from the "
-            "sign-in page.\n")
+def _mail(texts: dict[str, dict[str, str]], name: str, **values: str) -> tuple[str, str]:
+    """(subject, body) of one mail, filled in."""
+    return mailtext.render(texts[name], brand=brand(), **values)
 
 
 # --- asking for an account ---------------------------------------------------------
@@ -206,13 +199,17 @@ async def request_signup(email: Any, *, ip: str = "", invited_by: dict | None = 
             raise AuthError("That address was sent mail a moment ago. Try again "
                             f"{throttle.words(held)}.", 429)
         return address
+    # Read whatever the address turns out to be, so the answer takes the
+    # same time either way.
+    texts = await _texts("signup", "invite", "exists")
     async with db.session() as s:
         taken = (await s.execute(select(User.realm).where(User.email == address))
                  ).scalar_one_or_none()
         if taken == "customer":
             if invited_by:
                 raise AuthError("That address already has an account.", 409)
-            subject, body = _exists_mail()
+            subject, body = _mail(texts, "exists",
+                                  signin=surfaces.origin(surfaces.CONSOLE) or "")
             await mail.queue(s, to=address, subject=subject, body=body, kind="signup.exists")
         elif taken is not None:
             # A house account's address. It is not a customer and cannot
@@ -226,7 +223,8 @@ async def request_signup(email: Any, *, ip: str = "", invited_by: dict | None = 
                 purpose="signup", token_sha256=_hash(token), email=address,
                 invited_by=(invited_by or {}).get("id"),
                 expires_at=db.from_epoch(now + SIGNUP_TTL), ip=str(ip or "")[:64]))
-            subject, body = _signup_mail(_link("finish", token), bool(invited_by))
+            subject, body = _mail(texts, "invite" if invited_by else "signup",
+                                  link=_link("finish", token))
             await mail.queue(s, to=address, subject=subject, body=body, kind="signup")
     mail.kick()
     await auth.audit(actor=(invited_by or {}).get("username") or "?",
@@ -371,6 +369,7 @@ async def request_reset(email: Any, *, ip: str = "", now: float | None = None) -
     if await throttle.attempt(throttle.MAIL_ADDRESS, address, now):
         return
     sent = False
+    texts = await _texts("reset")
     async with db.session() as s:
         row = await _customer(s, address)
         if row is not None and not row.disabled:
@@ -379,7 +378,7 @@ async def request_reset(email: Any, *, ip: str = "", now: float | None = None) -
                 purpose="reset", token_sha256=_hash(token), email=address,
                 user_id=row.id, expires_at=db.from_epoch(now + RESET_TTL),
                 ip=str(ip or "")[:64]))
-            subject, body = _reset_mail(_link("reset", token))
+            subject, body = _mail(texts, "reset", link=_link("reset", token))
             await mail.queue(s, to=address, subject=subject, body=body, kind="reset")
             sent = True
             who = row.username
@@ -404,6 +403,7 @@ async def finish_reset(token: str, password: str, *, ip: str = "",
     problem = auth.password_problem(password)
     if problem:
         raise AuthError(problem)
+    texts = await _texts("changed")
     async with db.session() as s:
         link = await _token_row(s, token, "reset", now, lock=True)
         if link is None or link.user_id is None:
@@ -424,7 +424,7 @@ async def finish_reset(token: str, password: str, *, ip: str = "",
                                AccountToken.used_at.is_(None))
                         .values(used_at=db.from_epoch(now)))
         await s.execute(delete(SessionRow).where(SessionRow.user_id == row.id))
-        subject, body = _changed_mail()
+        subject, body = _mail(texts, "changed")
         await mail.queue(s, to=row.email, subject=subject, body=body, kind="password.changed")
         who, address = row.username, row.email
     mail.kick()
@@ -440,7 +440,7 @@ async def password_changed(user: dict[str, Any]) -> None:
     if (user.get("realm") or "house") != "customer" or not user.get("email"):
         return
     try:
-        subject, body = _changed_mail()
+        subject, body = _mail(await _texts("changed"), "changed")
         async with db.session() as s:
             await mail.queue(s, to=user["email"], subject=subject, body=body,
                              kind="password.changed")
