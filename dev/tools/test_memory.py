@@ -1014,6 +1014,37 @@ def test_lines():
     exact = Lines(8)
     check("a line of exactly the bound is not cut",
           exact.feed(b"12345678\n123456789\n") == ["12345678", "12345678" + CUT])
+    # What is kept of them: the ring, and each follower's queue.
+    console = servers.Console()
+    q = console.subscribe()
+    for i in range(3000):
+        console.feed(f"line {i}")
+    check("the console keeps its last 2000 lines, as before",
+          len(console.lines) == 2000 and console.lines[0] == "line 1000"
+          and console.chars == sum(map(len, console.lines)) and q.qsize() == 3000)
+    long = "x" * MAX_LINE
+    for _ in range(2000):
+        console.feed(long)
+    check("...and of the longest lines a server can print, only what fits 4 MB -- not "
+          "2000 of them, which was 64 MB a server",
+          console.chars <= servers.CONSOLE_CHARS and 100 < len(console.lines) < 200
+          and console.chars == sum(map(len, console.lines)) and console.lines[-1] == long,
+          (console.chars, len(console.lines)))
+    check("...a follower that is not reading is owed no more than that either: the "
+          "rest is counted as dropped, and it is sent the ring afresh",
+          q.waiting <= servers.CONSOLE_CHARS and q in console.overflowed
+          and console.dropped > 1800, (q.waiting, console.dropped))
+    got = 0
+    while not q.empty():
+        got += len(q.get_nowait()[1])
+    check("...and what it is owed is counted down as it reads", q.waiting == 0 and got > 0,
+          q.waiting)
+    console.feed("y" * (servers.CONSOLE_CHARS + 5))
+    check("one line longer than all of it is still shown, alone",
+          list(console.lines) == ["y" * (servers.CONSOLE_CHARS + 5)] and q.qsize() == 1)
+    console.feed("after")
+    check("...and gives way to the next", list(console.lines) == ["after"]
+          and console.chars == 5)
     odd = Lines(3)
     check("a cut in the middle of a character is a replacement mark, not an error",
           odd.feed("ééé\n".encode()) == ["é\ufffd" + CUT])

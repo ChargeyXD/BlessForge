@@ -45,6 +45,11 @@ from agent.containers import RuntimeError_, argv_of, limits_of
 log = logging.getLogger("blessforge.agent")
 
 CONSOLE_LINES = 2000
+# ...and no more than this many characters of them, in the ring and again in
+# each follower's queue. Two thousand ordinary lines are a tenth of it; two
+# thousand of the longest a server can print (agent/containers.py MAX_LINE)
+# would be 64 MB a server, and this process is every server's.
+CONSOLE_CHARS = 4 * 1024 * 1024
 CRASH_BACKOFF = (5, 15, 45)
 CRASH_LOOP_WINDOW = 600
 CRASH_LOOP_COUNT = 3
@@ -189,6 +194,23 @@ def check_uuid(value: str) -> str:
     return value
 
 
+class _Follower(asyncio.Queue):
+    """A follower's queue that also knows how much is waiting in it."""
+
+    def _init(self, maxsize: int) -> None:
+        super()._init(maxsize)
+        self.waiting = 0
+
+    def _put(self, item) -> None:
+        super()._put(item)
+        self.waiting += len(item[1])
+
+    def _get(self):
+        item = super()._get()
+        self.waiting -= len(item[1])
+        return item
+
+
 class Console:
     """A ring buffer of output lines and the websockets following it.
 
@@ -201,6 +223,7 @@ class Console:
 
     def __init__(self):
         self.lines: collections.deque[str] = collections.deque(maxlen=CONSOLE_LINES)
+        self.chars = 0              # in the ring now
         self.subscribers: set[asyncio.Queue] = set()
         self.seq = 0
         # A follower too slow to keep up loses lines rather than holding the
@@ -218,17 +241,25 @@ class Console:
         return (list(self.lines)[-new:] if new else []), False
 
     def feed(self, line: str) -> None:
+        if len(self.lines) == self.lines.maxlen:
+            self.chars -= len(self.lines[0])        # the append drops it
         self.lines.append(line)
+        self.chars += len(line)
+        # The newest line always stays, however long it is.
+        while self.chars > CONSOLE_CHARS and len(self.lines) > 1:
+            self.chars -= len(self.lines.popleft())
         self.seq += 1
         for q in list(self.subscribers):
             try:
+                if q.waiting + len(line) > CONSOLE_CHARS and not q.empty():
+                    raise asyncio.QueueFull
                 q.put_nowait((self.seq, line))
             except asyncio.QueueFull:
                 self.dropped += 1
                 self.overflowed.add(q)
 
     def subscribe(self) -> asyncio.Queue:
-        q: asyncio.Queue = asyncio.Queue(maxsize=5000)
+        q: asyncio.Queue = _Follower(maxsize=5000)
         self.subscribers.add(q)
         return q
 
