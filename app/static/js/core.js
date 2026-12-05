@@ -1098,9 +1098,21 @@ export function bar(percent, kind = '') {
   }, h('i', { style: { width: `${pct}%` } }));
 }
 
+/* A labelled control. The label is tied to the control it names, so a
+   click on the words puts the caret in the box and a screen reader says
+   what the box is for. */
+let fieldIds = 0;
+
 export function field(label, control, help, error) {
+  const name = h('label', label);
+  const CONTROLS = 'input,select,textarea';
+  const target = control?.matches?.(CONTROLS) ? control : control?.querySelector?.(CONTROLS);
+  if (target) {
+    if (!target.id) target.id = `field-${++fieldIds}`;
+    name.htmlFor = target.id;
+  }
   return h(`div.field${error ? '.bad' : ''}`,
-    h('label', label), control,
+    name, control,
     help && h('div.help', help),
     error && h('div.err', { role: 'alert' }, error));
 }

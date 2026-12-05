@@ -1099,6 +1099,12 @@ PANEL_LOG = ("", "panel")
 # ...and what the owner reads at the config address: everything that
 # happened at the addresses the business is run from, and at the customers'.
 BUSINESS_LOG = ("config", "dash", "support", "console", "home")
+# Every change at config writes its own entry, in words ("fox-2, per month:
+# 6.00 USD (was 5.00 USD)"). The guard's catch-all also notes the bare
+# request beside it; the owner's log leaves that second line out unless
+# asked, so one change reads as one line. Nothing is deleted.
+BARE_CONFIG_REQUESTS = ("post.api.config", "put.api.config", "delete.api.config",
+                        "patch.api.config")
 
 
 async def audit(*, actor: str, action: str, server_id: str = "", detail: str = "",
@@ -1140,13 +1146,17 @@ async def audit_entries(*, limit: int = 200, actor: str = "", action: str = "",
                         server_id: str = "", since: float = 0.0,
                         query: str = "",
                         doors: tuple[str, ...] | None = None,
-                        with_door: bool = False) -> list[dict[str, Any]]:
+                        with_door: bool = False,
+                        without: tuple[str, ...] = ()) -> list[dict[str, Any]]:
     """Newest first, filtered in the database. `doors` keeps it to what
     happened at those addresses (PANEL_LOG for the panel's own log);
-    `with_door` says on each entry which address that was."""
+    `with_door` says on each entry which address that was; `without`
+    leaves out actions that start with one of those."""
     q = select(AuditEntry)
     if doors is not None:
         q = q.where(AuditEntry.door.in_(doors))
+    for prefix in without:
+        q = q.where(~AuditEntry.action.startswith(prefix, autoescape=True))
     if actor:
         q = q.where(AuditEntry.actor == actor)
     if action:
@@ -1166,11 +1176,14 @@ async def audit_entries(*, limit: int = 200, actor: str = "", action: str = "",
         return [_entry(r, with_door) for r in (await s.execute(q)).scalars().all()]
 
 
-async def audit_actions(doors: tuple[str, ...] | None = None) -> list[str]:
+async def audit_actions(doors: tuple[str, ...] | None = None,
+                        without: tuple[str, ...] = ()) -> list[str]:
     """Every action name that actually appears, for the filter dropdown."""
     q = select(AuditEntry.action).distinct()
     if doors is not None:
         q = q.where(AuditEntry.door.in_(doors))
+    for prefix in without:
+        q = q.where(~AuditEntry.action.startswith(prefix, autoescape=True))
     async with db.session() as s:
         rows = (await s.execute(q)).scalars().all()
     return sorted(a for a in rows if a)

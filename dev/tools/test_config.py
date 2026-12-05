@@ -484,6 +484,13 @@ async def main_():
               and {d["key"] for d in body["settings"]} == set(st.SPECS)
               and body["unlock"]["unlocked"] is False
               and body["changed"]["timings.grace_days"]["by"] == "chief", body)
+        check("...and what they amount to: whether mail can go out and from where, and "
+              "whether anybody can ask for an account, with no secret in either",
+              set(body["mail"]) == {"configured", "problem", "source", "waiting", "retrying",
+                                    "last_error"}
+              and isinstance(body["mail"]["configured"], bool)
+              and set(body["signup"]) == {"open", "switch", "problem"}
+              and isinstance(body["signup"]["open"], bool), (body["mail"], body["signup"]))
         change = {"changes": {"checkout.open": True, "timings.grace_days": 7}}
         status, body = await call("PUT", "/api/config/settings", "config", me, change)
         check("...but changes nothing: the reply says the session is locked, so the screen "

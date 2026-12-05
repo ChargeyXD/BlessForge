@@ -564,6 +564,16 @@ async def main_():
                       for i in body["items"])
               and status2 == 200 and all(i["door"] != "panel" for i in body2["items"]),
               body["items"][:2])
+        status, body, _ = await call("GET", "/api/config/log?limit=500", "config", me)
+        status2, body2, _ = await call("GET", "/api/config/log?limit=500&bare=1", "config", me)
+        plain = [i for i in body["items"] if i["action"].startswith(auth.BARE_CONFIG_REQUESTS)]
+        bare = [i for i in body2["items"] if i["action"].startswith(auth.BARE_CONFIG_REQUESTS)]
+        check("one change reads as one line: the bare note of each request is kept, and "
+              "shown only when asked for",
+              status == 200 and not plain and bare
+              and not any(a.startswith(auth.BARE_CONFIG_REQUESTS) for a in body["actions"])
+              and any(i["detail"] == "DELETE /api/config/staff/bill" for i in bare)
+              and len(body2["items"]) > len(body["items"]), (len(plain), len(bare)))
         panel = await start(owner, "panel")
         status, body, _ = await call("GET", "/api/admin/audit?limit=2000", "panel", panel)
         check("the panel's log, for its part, holds nothing the owner did at config and "

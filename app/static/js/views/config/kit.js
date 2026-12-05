@@ -1,0 +1,383 @@
+/* ============================================================
+   config/kit — what every one of the owner's screens is made of.
+
+   The screens under views/config/ say WHAT is on the page: a
+   section, a card, a table of things, a form. How any of it
+   looks is the stylesheet's business (the `cf-` rules in
+   shrine.css, drawn from the tokens in theme.css). Nothing in
+   these files sets a colour, a size or a margin, and no view
+   builds its own one-off layout: a new look for the business
+   screens is a change to the stylesheet and to this file, not
+   to the screens.
+
+   It also holds the two things every change here goes through:
+
+     * the UNLOCK. Most edits need the session unlocked with a
+       fresh two-factor code, for ten minutes. `change()` sends a
+       request and, if the answer is "locked", asks for a code in
+       place, unlocks, and sends it again.
+     * the CODE. A few changes (keys, staff, the Stripe mode)
+       need a code of their own every time; `formDialog` asks for
+       it with the rest of the form.
+   ============================================================ */
+
+import {
+  h, hl, mount, icon, api, toast, toastError, modal, field, pill, ago, confirmDialog,
+} from '../../core.js';
+
+export const plural = (n, word, many) => `${n} ${n === 1 ? word : (many || `${word}s`)}`;
+
+/* --- words for values ----------------------------------------- */
+
+export function money(minor, currency, decimals = 2) {
+  const amount = (Number(minor || 0) / 10 ** decimals).toFixed(decimals);
+  return `${amount} ${String(currency || '').toUpperCase()}`;
+}
+
+/* What somebody typed as an amount, in the currency's smallest unit; null
+   if it is not an amount. "5", "5.5" and "5,50" all mean what they look
+   like; "5.555" in a two-decimal currency is not an amount. */
+export function toMinor(text, decimals = 2) {
+  const clean = String(text ?? '').trim().replace(',', '.');
+  if (!/^\d+(\.\d+)?$/.test(clean)) return null;
+  const [whole, part = ''] = clean.split('.');
+  if (part.length > decimals) return null;
+  return Number(whole) * 10 ** decimals + Number(part.padEnd(decimals, '0') || 0);
+}
+
+export function day(epoch) {
+  if (!epoch) return '';
+  return new Date(epoch * 1000).toLocaleString(undefined, {
+    year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit',
+  });
+}
+
+/* A time as <input type="datetime-local"> wants it, and back. */
+export function toLocalInput(epoch) {
+  if (!epoch) return '';
+  const d = new Date(epoch * 1000);
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+    + `T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+export function fromLocalInput(value) {
+  if (!value) return null;
+  const at = new Date(value).getTime();
+  return Number.isFinite(at) ? at / 1000 : null;
+}
+
+/* --- the page -------------------------------------------------- */
+
+export function page(title, lead, ...children) {
+  return h('section.cf-page',
+    h('header.cf-page-head', h('h2', title), lead ? h('p.cf-lead', lead) : null),
+    h('div.cf-stack', ...children));
+}
+
+export function card({ icon: glyph, title, count, actions }, ...body) {
+  return h('div.panel.cf-card',
+    h('header', glyph ? icon(glyph, 15) : null, h('h3', title),
+      count !== undefined && count !== null ? h('span.sp', String(count)) : null,
+      actions ? h('div.cf-card-actions', ...[].concat(actions)) : null),
+    h('div.pad', ...body));
+}
+
+export const sub = (...text) => h('p.cf-sub', ...text);
+export const note = (text, tone = '') => h(`div.note${tone ? `.${tone}` : ''}`, text);
+export const nothing = (text) => h('p.cf-nothing', text);
+
+/* A list of name/value pairs. */
+export function facts(pairs) {
+  return h('dl.cf-facts', ...pairs.filter(Boolean).flatMap(([name, value]) => [
+    h('dt', name), h('dd', value)]));
+}
+
+/* A table. `columns` are headings (a heading that starts with "#" is a
+   column of figures); a row is an array of cells, the last of which may be
+   `actions(...)`. */
+export function table(columns, rows, empty) {
+  if (!rows.length) return nothing(empty || 'Nothing yet.');
+  const figures = columns.map((c) => String(c).startsWith('#'));
+  return h('div.cfg-scroll', h('table.cfg-table',
+    h('thead', h('tr', ...columns.map((c, i) => h(
+      figures[i] ? 'th.cf-num' : 'th', String(c).replace(/^#/, ''))))),
+    h('tbody', ...rows.map((cells) => h('tr', ...cells.map((cell, i) => (
+      cell?.classList?.contains('act') ? cell
+        : h(figures[i] ? 'td.cf-num.tnum' : 'td', cell))))))));
+}
+
+export const actions = (...buttons) => h('td.act', ...buttons.filter(Boolean));
+
+/* Two lines in one cell: the thing, and a quieter line under it. */
+export const twoLine = (main, under) => h('div.cf-two', h('b', main),
+  under ? h('span.cf-under', under) : null);
+
+export function button(label, onclick, { kind = '', glyph, small = true, title } = {}) {
+  const cls = [small ? 'sm' : '', kind].filter(Boolean).map((c) => `.${c}`).join('');
+  return h(`button.btn${cls}`, { type: 'button', onclick, title }, hl(),
+    glyph ? icon(glyph, 14) : null, h('span', label));
+}
+
+export const state = (text, tone) => pill(text, tone || '');
+
+/* --- inputs ---------------------------------------------------- */
+
+export function textInput(value, { placeholder, max, mono, type = 'text', mode } = {}) {
+  const input = h(`input.inp${mono ? '.cf-mono' : ''}`, {
+    type, value: value ?? '', placeholder, maxlength: max || null,
+    inputmode: mode || null, autocomplete: 'off',
+  });
+  input.spellcheck = false;
+  return input;
+}
+
+export function numberInput(value, { min, max, step = 1 } = {}) {
+  return h('input.inp.cf-figure', {
+    type: 'number', value: value ?? '', min, max, step, inputmode: 'numeric',
+  });
+}
+
+export function selectInput(value, options) {
+  return h('select.inp', ...options.map((o) => {
+    const [key, label] = Array.isArray(o) ? o : [o, o];
+    return h('option', { value: key, selected: key === value }, label);
+  }));
+}
+
+export function textArea(value, { rows = 8, max, mono } = {}) {
+  return h(`textarea.inp.cf-area${mono ? '.cf-mono' : ''}`, {
+    rows, maxlength: max || null, spellcheck: 'true',
+  }, value ?? '');
+}
+
+export function check(label, checked, help) {
+  const input = h('input', { type: 'checkbox', checked: !!checked });
+  const node = h('label.switch', input, h('span.track'),
+    h('span', label, help ? h('div.help', help) : null));
+  node.input = input;
+  return node;
+}
+
+export function codeField() {
+  const input = h('input.inp.cf-code', {
+    type: 'text', inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: 32,
+  });
+  const node = field('Code from your authenticator app', input,
+    'A new one each time: the code that signed you in does not count.');
+  node.input = input;
+  return node;
+}
+
+/* --- saying why not -------------------------------------------- */
+
+export function refusal(e) {
+  return h('div.cfg-refusal', { role: 'alert' }, e?.message || 'That did not work.');
+}
+
+function show(problem, e) {
+  mount(problem, refusal(e));
+  problem.scrollIntoView({ block: 'nearest' });
+}
+
+/* --- the unlock ------------------------------------------------- */
+
+const lock = { until: 0, listeners: new Set() };
+
+export function unlockedFor() {
+  return Math.max(0, Math.round(lock.until - Date.now() / 1000));
+}
+
+export function noteUnlock(state_) {
+  lock.until = state_?.unlocked ? Number(state_.until) || 0 : 0;
+  for (const fn of lock.listeners) fn();
+}
+
+export function onUnlockChange(fn) {
+  lock.listeners.add(fn);
+  return () => lock.listeners.delete(fn);
+}
+
+/* Ask for a code and unlock. Resolves true once unlocked, false if the
+   owner closed the dialog instead. */
+export function askUnlock(why) {
+  return new Promise((resolve) => {
+    let done = false;
+    let busy = false;
+    const code = codeField();
+    const problem = h('div');
+    const send = async () => {
+      if (busy) return;
+      busy = true;
+      try {
+        noteUnlock(await api.post('/api/config/unlock', { code: code.input.value.trim() }));
+        done = true;
+        shut();
+      } catch (e) {
+        if (e?.status === 401) { location.reload(); return; }
+        show(problem, e);
+        code.input.select();
+      } finally { busy = false; }
+    };
+    const { close: shut } = modal({
+      title: 'Unlock changes',
+      body: h('form.adm-form', { onsubmit: (e) => { e.preventDefault(); send(); } },
+        sub(why || 'Changing things here needs a fresh code from your authenticator '
+          + 'app. It unlocks this session for ten minutes.'),
+        code, problem),
+      footer: h('div.btnrow',
+        button('Cancel', () => shut(), { kind: 'ghost', small: false }),
+        button('Unlock', send, { kind: 'primary', small: false, glyph: 'key' })),
+      onClose: () => resolve(done),
+    });
+  });
+}
+
+/* Send a change. If the session is locked, ask to unlock and send it once
+   more; the caller sees one call that either worked or threw. */
+export async function change(send) {
+  try {
+    return await send();
+  } catch (e) {
+    if (e?.status === 403 && e?.body?.error === 'locked') {
+      noteUnlock(null);
+      if (await askUnlock()) return send();
+    }
+    throw e;
+  }
+}
+
+/* The lock, as the page's header shows it: locked with a button, or
+   unlocked with the time left and a way to lock again. */
+export function lockBadge() {
+  const node = h('div.cf-lock', { role: 'status' });
+  let timer = null;
+  const paint = () => {
+    const left = unlockedFor();
+    clearInterval(timer);
+    if (!left) {
+      mount(node, icon('lock', 14), h('span', 'Locked'),
+        button('Unlock', async () => { await askUnlock(); }, { kind: 'ghost' }));
+      return;
+    }
+    const clock = h('span.tnum');
+    const tick = () => {
+      const now = unlockedFor();
+      if (!now) { paint(); return; }
+      clock.textContent = `${Math.floor(now / 60)}:${String(now % 60).padStart(2, '0')}`;
+    };
+    mount(node, icon('key', 14), h('span', 'Unlocked for '), clock,
+      button('Lock', async () => {
+        try { noteUnlock(await api.del('/api/config/unlock')); } catch { noteUnlock(null); }
+      }, { kind: 'ghost' }));
+    tick();
+    timer = setInterval(() => { if (node.isConnected) tick(); else clearInterval(timer); }, 1000);
+  };
+  node.stop = onUnlockChange(paint);
+  paint();
+  return node;
+}
+
+/* --- a form in a dialog ----------------------------------------
+
+   `fields` are nodes (use `field(label, input, help)`); `send(code)` does
+   the work and returns the answer; `done(answer)` is what the toast says,
+   or nothing for no toast. `after(answer)` runs once the dialog has closed.
+
+   `needsCode` is for the changes that take a code every time: the field is
+   always there and what was typed is passed to `send`. Every other change
+   needs the session unlocked, and a locked session is unlocked HERE, with
+   a code field in this same dialog, so what the owner has typed is still
+   in front of them whether the code or the change itself is turned down. */
+export function formDialog({
+  title, lead, fields = [], button: label = 'Save', danger, needsCode, wide,
+  send, done, after, repaint,
+}) {
+  let busy = false;
+  const code = codeField();
+  const unlockNote = h('p.cf-hint',
+    'Changes are locked. This code unlocks them for ten minutes.');
+  const problem = h('div');
+  const needsUnlock = () => !needsCode && !unlockedFor();
+  const askForCode = () => {
+    const wanted = needsCode || needsUnlock();
+    code.hidden = !wanted;
+    unlockNote.hidden = needsCode || !wanted;
+  };
+  askForCode();
+  const sendUnlocked = async () => {
+    if (needsUnlock()) {
+      noteUnlock(await api.post('/api/config/unlock', { code: code.input.value.trim() }));
+      code.input.value = '';
+      askForCode();
+    }
+    try {
+      return await send();
+    } catch (e) {
+      if (e?.status === 403 && e?.body?.error === 'locked') {
+        // The ten minutes ran out while the form was open.
+        noteUnlock(null);
+        askForCode();
+        code.input.focus();
+      }
+      throw e;
+    }
+  };
+  const go = async () => {
+    if (busy) return;
+    busy = true;
+    try {
+      const answer = needsCode
+        ? await send(code.input.value.trim())
+        : await sendUnlocked();
+      const words = done?.(answer);
+      if (words) toast(words, 'ok');
+      shut();
+      after?.(answer);
+      repaint?.();
+    } catch (e) {
+      if (e?.status === 401) { shut(); location.reload(); return; }
+      show(problem, e);
+    } finally { busy = false; }
+  };
+  const { close: shut } = modal({
+    title, wide,
+    body: h('form.adm-form', { onsubmit: (e) => { e.preventDefault(); go(); } },
+      lead ? sub(lead) : null, ...fields.filter(Boolean), unlockNote, code, problem,
+      // Enter in a field sends the form; the button below does the same.
+      h('button.cf-hidden-submit', { type: 'submit', tabindex: '-1', 'aria-hidden': 'true' })),
+    footer: h('div.btnrow',
+      button('Cancel', () => shut(), { kind: 'ghost', small: false }),
+      button(label, go, { kind: danger ? 'danger' : 'primary', small: false })),
+  });
+}
+
+/* Something shown once and never again: a made-up password, a new coupon
+   code. The owner copies it; closing the dialog is the end of it. */
+export function shownOnce({ title, lead, value, after }) {
+  const box = h('code.cf-once', value);
+  const sheet = modal({
+    title,
+    body: h('div.adm-form', sub(lead), box,
+      h('div.btnrow', button('Copy', async () => {
+        try { await navigator.clipboard.writeText(value); toast('Copied', 'ok'); } catch {
+          const range = document.createRange();
+          range.selectNodeContents(box);
+          const sel = getSelection();
+          sel.removeAllRanges();
+          sel.addRange(range);
+        }
+      }, { glyph: 'copy' }))),
+    footer: h('div.btnrow',
+      button('Done', () => sheet.close(), { kind: 'primary', small: false })),
+    onClose: after,
+  });
+}
+
+/* A change that cannot be taken back is asked about first. Resolves true
+   when the owner says yes. */
+export function sure({ title, message, button: confirmLabel = 'Remove', danger = true }) {
+  return confirmDialog({ title, message, confirmLabel, danger });
+}
+
+export { h, hl, mount, icon, api, toast, toastError, field, pill, ago, modal };

@@ -5975,6 +5975,11 @@ async def config_settings(request: Request) -> dict:
     _owner_only(request)
     return {"groups": list(bizsettings.GROUPS), "settings": bizsettings.describe(),
             "values": await bizsettings.everything(), "changed": await bizsettings.when(),
+            # What some of them amount to right now: whether mail can go out
+            # and from where, and whether anybody can ask for an account.
+            "mail": await mail.status(),
+            "signup": {"open": accounts.signup_open(), "switch": accounts.signup_switch(),
+                       "problem": accounts.links_problem()},
             "unlock": await _unlock_state(request)}
 
 
@@ -6241,7 +6246,9 @@ async def config_coupons(request: Request) -> dict:
     floor = await _floor()
     return {"coupons": await catalogue.coupons(floor_pct=floor, now=time.time()),
             "floor_pct": floor, "most_percent": catalogue.most_percent_off(floor),
-            "currencies": sorted(catalogue.CURRENCIES), "unlock": await _unlock_state(request)}
+            "currencies": sorted(catalogue.CURRENCIES),
+            "decimals": {code: places for code, (places, _) in catalogue.CURRENCIES.items()},
+            "unlock": await _unlock_state(request)}
 
 
 def _coupon_words(c: dict) -> str:
@@ -6623,17 +6630,20 @@ async def config_staff_remove(username: str, request: Request,
 
 @app.get("/api/config/log")
 async def config_log(request: Request, limit: int = 200, actor: str = "", action: str = "",
-                     door: str = "", since: float = 0.0, q: str = "") -> dict:
+                     door: str = "", since: float = 0.0, q: str = "",
+                     bare: bool = False) -> dict:
     """What was done at the addresses the business is run from, and at the
     customers': who changed a price, who was given room, who signed in.
-    The panel's own log stays at the panel."""
+    The panel's own log stays at the panel. `bare` also shows the guard's
+    note of each bare request beside the entry that says what it did."""
     if not request.state.user.get("owner"):
         raise HTTPException(status_code=403, detail="Only an owner can see that.")
     doors = (door,) if door in auth.BUSINESS_LOG else auth.BUSINESS_LOG
+    without = () if bare else auth.BARE_CONFIG_REQUESTS
     return {"items": await auth.audit_entries(limit=min(max(1, limit), 500), actor=actor,
                                               action=action, since=since, query=q,
-                                              doors=doors, with_door=True),
-            "actions": await auth.audit_actions(doors=auth.BUSINESS_LOG),
+                                              doors=doors, with_door=True, without=without),
+            "actions": await auth.audit_actions(doors=auth.BUSINESS_LOG, without=without),
             "doors": list(auth.BUSINESS_LOG)}
 
 

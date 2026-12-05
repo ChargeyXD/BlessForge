@@ -1,23 +1,27 @@
 /* ============================================================
    config — the owner's address.
 
-   Two things live here so far. How each machine's memory is
-   shared between your own servers and the ones that are sold
-   (app/pools.py), and the customers: who has an account, and the
-   room each has been given to make a server in
-   (app/allowances.py). Plans, prices, payment settings and staff
-   join them later; until billing exists, giving room by hand is
-   how a customer comes to have a server.
+   This file is the frame every section sits in (the list of
+   sections is at the bottom) and the two that came first: how
+   each machine's memory is shared between your own servers and
+   the ones that are sold (app/pools.py), and the customers: who
+   has an account and the room each has been given to make a
+   server in (app/allowances.py). The rest are under
+   views/config/, built from views/config/kit.js.
 
    The split decides whose memory is whose, and an allowance
    promises some of it away, so changing either asks for a new
    code from the authenticator app every time. A machine's size
    is never typed: its agent is asked.
+
+   No file here sets a colour, a size or a margin: the screens
+   say what a thing is and the stylesheet says how it looks.
    ============================================================ */
 
 import {
   h, hl, mount, icon, api, toast, toastError, modal, field, pill, bar, ago,
 } from '../core.js';
+import { lockBadge, noteUnlock } from './config/kit.js';
 
 const gb = (mb) => `${(Number(mb || 0) / 1024).toFixed(1).replace(/\.0$/, '')} GB`;
 const toMb = (value) => Math.round(Number(value) * 1024);
@@ -83,7 +87,7 @@ function splitForm(n, repaint) {
   const { close: shut } = modal({
     title: `${first ? 'Share out' : 'Change the split of'} ${n.name}`,
     body: h('div.adm-form',
-      h('p.muted', { style: { fontSize: '13px', marginBottom: '12px' } },
+      h('p.cf-sub',
         `This machine reports ${gb(total)} installed. Everything below comes out of that, `
         + 'and what is left over is what may be sold.'),
       field('Kept for the system (GB)', number('system', 0.5, 1),
@@ -143,7 +147,7 @@ function removeForm(n, repaint) {
   const { close: shut } = modal({
     title: `Remove the split of ${n.name}?`,
     body: h('div.adm-form',
-      h('p.muted', { style: { fontSize: '13px', marginBottom: '12px' } },
+      h('p.cf-sub',
         'The whole machine goes back to being for your own servers, as it was before '
         + 'it was shared out, and nothing on it can be sold until it is split again.'),
       codeField((value) => { code = value; }),
@@ -252,7 +256,7 @@ function machine(n, repaint) {
             + (promised ? `${gb(promised)} promised · ` : '')
             + `${gb(held.commercial.free_mb)} left`,
             n.commercial_mb && !held.commercial.free_mb ? 'warn' : '')),
-        n.commercial_mb ? h('div', { style: { marginTop: '14px' } },
+        n.commercial_mb ? h('div.cf-gap',
           bar(soldPct, soldPct >= 100 ? 'warn' : 'ok'),
           h('p.cfg-note',
             `${plural(held.commercial.servers, 'sold server')}. Sold memory is never `
@@ -273,12 +277,12 @@ function machine(n, repaint) {
         answering && !n.kernel && n.kernel_why ? h('p.cfg-note',
           `Linux is not holding the two apart here: ${n.kernel_why}.`) : null,
         wallLine(n, repaint))
-        : h('p', { style: { margin: '0' } },
+        : h('p.cf-nothing',
           answering
             ? `${gb(n.live_total_mb)} installed, and not shared out yet: all of it is `
               + 'for your own servers, and nothing on this machine can be sold.'
             : 'Not shared out yet. Its agent has to be online to do that.'),
-      h('div.btnrow', { style: { marginTop: '14px' } },
+      h('div.btnrow.cf-gap',
         h('button.btn.primary', {
           disabled: !answering,
           title: answering ? null : 'The machine has to be answering.',
@@ -301,7 +305,7 @@ function codedForm({ title, lead, fields = [], button, danger, send, done, repai
   const { close: shut } = modal({
     title,
     body: h('div.adm-form',
-      lead ? h('p.muted', { style: { fontSize: '13px', marginBottom: '12px' } }, lead) : null,
+      lead ? h('p.cf-sub', lead) : null,
       ...fields,
       codeField((value) => { code = value; }),
       problem),
@@ -467,7 +471,7 @@ async function customersTab(body, repaint) {
       h('th', 'Holds'), h('th', ''))),
     h('tbody', ...data.customers.map((c) => h('tr',
       h('td', h('b', c.email), c.display && c.display !== c.handle
-        ? h('div.muted', { style: { fontSize: '12.5px' } }, c.display) : null,
+        ? h('span.cf-under', c.display) : null,
       c.disabled ? pill('disabled', 'bad') : null),
       h('td', ago(c.created)),
       h('td', c.last_login ? ago(c.last_login) : 'never'),
@@ -477,7 +481,7 @@ async function customersTab(body, repaint) {
       h('td.act', h('button.btn.sm', {
         onclick: () => grantForm(c, data, pools.nodes || [], repaint),
       }, hl(), icon('plus', 14), h('span', 'Give room'))))))))
-    : h('p.muted', { style: { margin: '0' } },
+    : h('p.cf-nothing',
       'Nobody yet. Invite somebody above; they appear here once they have opened the '
       + 'link and chosen a password.');
 
@@ -486,7 +490,7 @@ async function customersTab(body, repaint) {
       h('th', 'Server'), h('th', 'Given'), h('th', ''))),
     h('tbody', ...data.allowances.map((a) => h('tr',
       h('td', a.email, a.note
-        ? h('div.muted', { style: { fontSize: '12.5px' } }, a.note) : null),
+        ? h('span.cf-under', a.note) : null),
       h('td', a.node_name),
       h('td.tnum', gb(a.memory_mb)),
       h('td', a.used ? (a.server_name || 'a server') : h('span.muted', 'not made yet')),
@@ -496,7 +500,7 @@ async function customersTab(body, repaint) {
           hl(), h('span', 'End its server'))
         : h('button.btn.sm.ghost', { onclick: () => takeBackForm(a, repaint) },
           hl(), h('span', 'Take back'))))))))
-    : h('p.muted', { style: { margin: '0' } },
+    : h('p.cf-nothing',
       'No room has been given to anybody yet.');
 
   mount(body,
@@ -549,12 +553,43 @@ async function memoryTab(body, repaint) {
           + 'shared out.')));
 }
 
-const TABS = [
-  ['memory', 'Memory', '#/', memoryTab],
-  ['customers', 'Customers', '#/customers', customersTab],
+/* --- the shell --------------------------------------------------
+
+   Every section of the owner's address, in the order the work goes:
+   the machines and who is on them, what is sold, what customers are
+   told, and the business's own keys, people and record. A section's
+   screen is loaded when it is opened. */
+
+const lazy = (file, name) => async (body, repaint) => {
+  const module = await import(`./config/${file}.js`);
+  return module[name](body, repaint);
+};
+
+const SECTIONS = [
+  ['Hosting', [
+    ['memory', 'Memory', memoryTab],
+    ['customers', 'Customers', customersTab],
+  ]],
+  ['Selling', [
+    ['plans', 'Plans and prices', lazy('catalogue', 'plansTab')],
+    ['coupons', 'Coupons', lazy('catalogue', 'couponsTab')],
+    ['selling', 'Selling', lazy('site', 'sellingTab')],
+  ]],
+  ['Customers are told', [
+    ['mail', 'Mail', lazy('site', 'mailTab')],
+    ['notices', 'Announcements', lazy('site', 'noticesTab')],
+    ['legal', 'Legal documents', lazy('site', 'legalTab')],
+  ]],
+  ['The business', [
+    ['keys', 'Keys', lazy('people', 'keysTab')],
+    ['staff', 'Staff', lazy('people', 'staffTab')],
+    ['log', 'The log', lazy('people', 'logTab')],
+  ]],
 ];
+const TABS = SECTIONS.flatMap(([, tabs]) => tabs);
 
 let listening = false;
+let badge = null;
 
 export async function configView(host, { who, signOut }) {
   const repaint = () => configView(host, { who, signOut });
@@ -564,21 +599,35 @@ export async function configView(host, { who, signOut }) {
   }
   const wanted = location.hash.replace(/^#\/?/, '').split('/')[0];
   const tab = TABS.find((t) => t[0] === wanted) || TABS[0];
-  const body = h('div');
-  mount(host, h('div.sp-wrap',
-    h('div.cfg-head',
-      h('nav.cfg-tabs', { 'aria-label': 'Sections', style: { margin: '0', border: '0' } },
-        ...TABS.map(([key, label, hash]) => h('a.cfg-tab', {
-          href: hash, 'aria-current': key === tab[0] ? 'page' : null,
-        }, label))),
-      h('div.btnrow',
-        h('span.muted', { style: { fontSize: '13px' } }, `Signed in as ${who}`),
+  const body = h('div.cf-main');
+  badge?.stop?.();
+  badge = lockBadge();
+  mount(host, h('div.sp-wrap.cf-shell',
+    h('header.cf-top',
+      h('h1.cf-title', 'Configuration'),
+      h('div.cf-top-side',
+        badge,
+        h('span.cf-who', `Signed in as ${who}`),
         h('button.btn.ghost.sm', { onclick: signOut }, hl(), h('span', 'Sign out')))),
+    h('nav.cf-nav', { 'aria-label': 'Sections' },
+      ...SECTIONS.map(([title, tabs]) => h('div.cf-nav-group',
+        h('span.cf-nav-title', title),
+        ...tabs.map(([key, label]) => h('a.cfg-tab', {
+          href: key === TABS[0][0] ? '#/' : `#/${key}`,
+          'aria-current': key === tab[0] ? 'page' : null,
+        }, label))))),
     body));
   try {
-    await tab[3](body, repaint);
+    // The lock is the session's, whatever section is open: ask once here so
+    // the badge is right on sections that do not report it themselves.
+    api.get('/api/config/unlock').then(noteUnlock).catch(() => {});
+    await tab[2](body, repaint);
   } catch (e) {
     if (e?.status === 401) { location.reload(); return; }
+    if (e?.status === 403 && e?.body?.error === 'two_factor_required') {
+      location.reload();
+      return;
+    }
     mount(body, h('div.empty', h('h3', 'That could not be shown'),
       h('p', e?.message || 'Something went wrong.')));
   }

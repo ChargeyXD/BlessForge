@@ -429,22 +429,50 @@ def coupon_state(row: Coupon, now: float) -> str:
     return "on"
 
 
-def _coupon_view(row: Coupon, *, now: float, floor_pct: int) -> dict[str, Any]:
+async def _on_offer(s) -> dict[str, list[int]]:
+    """Every price that can be bought right now, by currency."""
+    rows = (await s.execute(
+        select(PlanPrice.currency, PlanPrice.amount_minor)
+        .join(Plan, Plan.id == PlanPrice.plan_id)
+        .where(PlanPrice.active.is_(True), PlanPrice.retired_at.is_(None),
+               Plan.active.is_(True)))).all()
+    listed: dict[str, list[int]] = {}
+    for currency, amount in rows:
+        listed.setdefault(currency, []).append(int(amount))
+    return listed
+
+
+def _coupon_view(row: Coupon, *, now: float, floor_pct: int,
+                 listed: dict[str, list[int]] | None = None) -> dict[str, Any]:
+    """`listed` (see `_on_offer`) lets an amount coupon be judged too: what
+    it takes off depends on the prices it can come off."""
+    held = row.kind == "percent" and int(row.value) > most_percent_off(floor_pct)
+    no_price = False
+    if row.kind == "amount" and listed is not None:
+        prices = listed.get(row.currency or "", [])
+        no_price = not prices
+        held = bool(prices) and all(
+            after_discount(p, kind="amount", value=int(row.value),
+                           floor_pct=floor_pct)["held_back"] for p in prices)
     return {"id": row.id, "code": row.code, "kind": row.kind, "value": int(row.value),
             "currency": row.currency, "decimals": CURRENCIES.get(row.currency or "", (2, 0))[0],
             "max_redemptions": row.max_redemptions, "redeemed": int(row.redeemed or 0),
             "expires": db.epoch(row.expires_at), "active": bool(row.active),
             "note": row.note or "", "created": db.epoch(row.created_at),
             "state": coupon_state(row, now),
-            # The floor was raised since this was made: it takes off less
-            # than it says, wherever it is used.
-            "held_back": row.kind == "percent" and int(row.value) > most_percent_off(floor_pct)}
+            # The floor was raised, or the prices changed, since this was
+            # made: it takes off less than it says, wherever it is used.
+            "held_back": held,
+            # An amount with nothing on offer in its currency: there is no
+            # price it could come off.
+            "no_price": no_price}
 
 
 async def coupons(*, floor_pct: int, now: float) -> list[dict[str, Any]]:
     async with db.session() as s:
         rows = (await s.execute(select(Coupon).order_by(Coupon.id.desc()))).scalars().all()
-        return [_coupon_view(r, now=now, floor_pct=floor_pct) for r in rows]
+        listed = await _on_offer(s)
+        return [_coupon_view(r, now=now, floor_pct=floor_pct, listed=listed) for r in rows]
 
 
 def _limits(body: dict, *, now: float, redeemed: int = 0) -> dict[str, Any]:

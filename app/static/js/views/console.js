@@ -23,6 +23,7 @@ import {
   mascot, copyText, ago, duration, confirmDialog,
 } from '../core.js';
 import { session, refreshSession, logout, gateFrame } from '../auth.js';
+import { noticeBanner } from '../notices.js';
 
 let host = null;
 let options = { signup: false, reset: false, turnstile: null, brand: 'BlessForge' };
@@ -128,6 +129,7 @@ function personCheck() {
 
 function gate(form, carry) {
   const frame = gateFrame({ name: options.brand });
+  frame.say(noticeBanner(options.notices));
   mount(host, frame.node);
   form(frame, carry);
 }
@@ -488,6 +490,24 @@ function newPasswordForm(frame, token, info) {
 
 /* --- signed in: the frame around every screen ----------------- */
 
+/* What the owner wants said at the top of every page: maintenance, and
+   announcements. Asked again now and then, so a page left open hears of
+   maintenance without being reloaded. */
+let noticesAt = Date.now();
+
+function notices() {
+  const slot = h('div');
+  mount(slot, noticeBanner(options.notices));
+  if (Date.now() - noticesAt > 60000) {
+    noticesAt = Date.now();
+    api.get('/api/account/options').then((fresh) => {
+      options = { ...options, ...fresh };
+      if (slot.isConnected) mount(slot, noticeBanner(options.notices));
+    }).catch(() => {});
+  }
+  return slot;
+}
+
 async function shell(tab, view) {
   const who = session.user?.email || session.user?.display || '';
   const body = h('div.con-body');
@@ -503,6 +523,7 @@ async function shell(tab, view) {
         h('span.muted', { title: who }, who),
         h('button.btn.ghost.sm', { onclick: () => logout() },
           hl(), icon('logout', 14), h('span', 'Sign out')))),
+    notices(),
     body));
   try {
     await view(body);
@@ -516,7 +537,7 @@ async function shell(tab, view) {
     mount(body, h('div.empty', mascot('hurt', 110),
       h('h3', 'That could not be shown'),
       h('p', e?.message || 'Something went wrong on our side.'),
-      h('div.btnrow', { style: { justifyContent: 'center' } },
+      h('div.btnrow.cf-centre',
         h('button.btn.primary', { onclick: () => route() }, hl(), h('span', 'Try again')))));
   }
 }
@@ -787,7 +808,7 @@ function startOverForm(server, after) {
   const { close: shut } = modal({
     title: `Start ${server.name} over?`,
     body: h('div.adm-form',
-      h('div.note.bad', { style: { marginBottom: '14px' } },
+      h('div.note.bad.cf-below',
         'The server and everything in it is deleted: the world, the settings, every '
         + 'file. A new, empty one is made in its place, with the same address. '
         + 'This cannot be undone.'),
@@ -843,7 +864,7 @@ async function serverView(el, id) {
     mount(el, h('div.empty', mascot('shake', 110),
       h('h3', 'No such server'),
       h('p', 'There is no server of yours at that address.'),
-      h('div.btnrow', { style: { justifyContent: 'center' } },
+      h('div.btnrow.cf-centre',
         h('a.btn.primary', { href: '#/' }, hl(), h('span', 'Your servers')))));
     return;
   }
@@ -983,7 +1004,7 @@ async function accountView(el) {
             paintDevices();
           },
         }, hl(), h('span', 'Sign out'))))),
-      others.length > 1 ? h('div.btnrow', { style: { marginTop: '12px' } },
+      others.length > 1 ? h('div.btnrow.cf-gap',
         h('button.btn.ghost.sm', {
           onclick: async () => {
             try {

@@ -401,11 +401,30 @@ async def main_():
           "off instead",
           r and r[0] == 409 and r[1].get("error") == "in_use" and gone["code"] == made_up["code"]
           and r2 and r2[0] == 404, (r, r2))
+    as_made = {c["code"]: c for c in await catalogue.coupons(floor_pct=FLOOR, now=now)}
     raised = {c["code"]: c for c in await catalogue.coupons(floor_pct=70, now=now)}
     check("when the floor is raised later, a coupon made before says it is held back, and "
           "the sum holds the new floor",
-          raised["HALF-OFF"]["held_back"] and not raised["NINE"]["held_back"]
+          not as_made["HALF-OFF"]["held_back"] and raised["HALF-OFF"]["held_back"]
           and a(1000, kind="percent", value=50, floor_pct=70)["pay_minor"] == 700)
+    # NINE takes 900 off. At the floor it was made under, elm (2000) takes all of it; at
+    # 70 percent the most that comes off elm is 600, so every price holds some back.
+    check("...and so does an amount off, once no price on offer can take all of it",
+          not as_made["NINE"]["held_back"] and raised["NINE"]["held_back"]
+          and not as_made["NINE"]["no_price"] and not raised["NINE"]["no_price"],
+          (as_made["NINE"], raised["NINE"]))
+    on_offer = [p for p in (await catalogue.plans())
+                if p["active"] and any(x["currency"] == "usd" for x in p["prices"])]
+    for p in on_offer:
+        await catalogue.update_plan(p["id"], {"active": False})
+    bare = {c["code"]: c for c in await catalogue.coupons(floor_pct=FLOOR, now=now)}
+    for p in on_offer:
+        await catalogue.update_plan(p["id"], {"active": True})
+    check("an amount off with nothing left on offer in its currency says so, and a "
+          "percentage is not touched by that",
+          bare["NINE"]["no_price"] and not bare["NINE"]["held_back"]
+          and not bare["HALF-OFF"]["no_price"] and len(on_offer) >= 2,
+          (bare["NINE"], [p["code"] for p in on_offer]))
 
     # --- 6. room given by a plan ---------------------------------------------------------
     async with db.session() as s:
@@ -633,6 +652,12 @@ async def main_():
               and listed[body["coupon"]["code"]]["state"] == "off"
               and listed[body["coupon"]["code"]]["value"] == 60
               and body3["floor_pct"] == 30 and body3["most_percent"] == 70, (body, body2))
+        check("the list says how each currency is written, and of every coupon whether "
+              "the floor holds it back or it has no price to come off",
+              body3["decimals"] == {code: places
+                                    for code, (places, _) in catalogue.CURRENCIES.items()}
+              and all(isinstance(c["held_back"], bool) and isinstance(c["no_price"], bool)
+                      for c in body3["coupons"]) and len(body3["coupons"]) >= 2, body3)
         status, body = await call("DELETE", f"/api/config/coupons/{cid}", "config", me)
         status2, body2 = await call("DELETE", f"/api/config/coupons/{half['id']}", "config", me)
         check("an unused coupon is removed by route, a used one is not",

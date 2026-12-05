@@ -17,7 +17,7 @@
    ============================================================ */
 
 import { h, hl, mount, mascot, applyTheme, readTheme } from './core.js';
-import { session, refreshSession, loginScreen, logout } from './auth.js';
+import { session, refreshSession, loginScreen, logout, gateFrame } from './auth.js';
 
 const DOORS = {
   home: ['BlessForge hosting', 'The public site is being built. Nothing can be ordered here yet.'],
@@ -63,6 +63,23 @@ async function paint() {
     return;
   }
   const who = session.user.display || session.user.username;
+  if (session.twoFactorRequired) {
+    // The business addresses do nothing for an account without two-factor
+    // sign-in except let it be set up, so that is the whole page until it is.
+    const { twoFactorSetup } = await import('./twofactor.js');
+    const frame = gateFrame({ mode: 'change', name: title });
+    frame.fill({
+      line: `Signed in as ${who}. This address opens once two-factor sign-in is on.`,
+      form: twoFactorSetup({
+        intro: 'It takes a minute and an authenticator app on your phone.',
+        onDone: paint,
+      }),
+      footer: h('button.btn.ghost.sm', { onclick: async () => { await logout(); } },
+        hl(), h('span', 'Sign out')),
+    });
+    mount(main, frame.node);
+    return;
+  }
   if (session.door === 'config') {
     // The first of the owner's screens: the machines' memory. Loaded only
     // here, after signing in.
@@ -72,7 +89,7 @@ async function paint() {
   }
   mount(main, card(title, line,
     h('p.muted', `Signed in as ${who}, at this address only.`),
-    h('div.btnrow', { style: { justifyContent: 'center', marginTop: '14px' } },
+    h('div.btnrow.cf-centre.cf-gap',
       h('button.btn.ghost', {
         onclick: async () => { await logout(); },
       }, hl(), h('span', 'Sign out')))));

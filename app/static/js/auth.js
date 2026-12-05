@@ -25,6 +25,9 @@ export const session = {
   // A new install with no accounts: the panel asks for the setup code from
   // the server's log instead of a sign-in.
   setupRequired: false,
+  // Signed in at an address that does nothing until two-factor sign-in is
+  // on (config, dashboard, support): the page shows the setup and no more.
+  twoFactorRequired: false,
 };
 
 const listeners = new Set();
@@ -41,6 +44,7 @@ export async function refreshSession() {
     session.sessionDays = data.session_days || 30;
     session.door = data.door || 'panel';
     session.setupRequired = !!data.setup_required;
+    session.twoFactorRequired = !!data.two_factor_required;
   } catch {
     // An unreachable server is not the same as a rejected session, and
     // guessing "signed out" here would throw somebody back to the login
@@ -98,6 +102,7 @@ export function gateFrame({ mode = 'login', name = 'BlessForge' } = {}) {
   const fox = mascot('wave', 84, { cls: 'gate-fox' });
   const look = (which) => { fox.src = `/assets/mascot/${which}.gif`; };
   const sub = h('p.gate-sub');
+  const said = h('div.gate-said');
   const slot = h('div.gate-slot');
   const foot = h('p.gate-foot');
   mount(node,
@@ -110,9 +115,12 @@ export function gateFrame({ mode = 'login', name = 'BlessForge' } = {}) {
         h('span.g-shide.a'), h('span.g-shide.b'), h('span.g-shide.c')),
       h('div.gate-mark', { 'aria-hidden': 'true' }, fox),
       h('h1.gate-name', name),
-      sub, slot, foot));
+      sub, said, slot, foot));
   return {
     node, slot, look,
+    /* Something everyone at this door is told before they sign in:
+       maintenance, an announcement. Nothing, and the space closes. */
+    say(notice) { mount(said, notice || null); },
     fill({ line, form, footer } = {}) {
       if (line !== undefined) mount(sub, line);
       if (form !== undefined) mount(slot, form);
