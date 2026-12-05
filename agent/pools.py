@@ -251,9 +251,9 @@ class Pools:
                 say = "no limit" if has is None else f"{has // MIB} MB"
                 self.kernel_why = (
                     f"the {pool} pool's group holds {say} and the split says "
-                    f"{want // MIB} MB. It follows within a minute of a change; if it "
-                    "stays like this, look at `systemctl status blessforge-pools` on "
-                    "the machine")
+                    f"{want // MIB} MB. It follows a change within moments; if it "
+                    "stays like this for ten minutes, look at `systemctl status "
+                    "blessforge-pools` on the machine")
                 return False
         want_parent = cgroup_parent(HOUSE)
         outside = sum(1 for p in house_parents or [] if p != want_parent)

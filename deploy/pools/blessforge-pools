@@ -45,18 +45,20 @@ say() { printf 'blessforge-pools: %s\n' "$*" >&2; }
 die() { say "$*"; exit 1; }
 unreadable() { die "pools.env is not in the form the agent writes; nothing was changed"; }
 
-configured= house_mb= commercial_mb= no_swap= house_cpu_weight= commercial_cpu_weight= end=
+copy= again=
+trap 'rm -f "$copy" "$again"' EXIT
 
 # Sets the seven variables from the file, or stops.
 read_split() {
     file=$1
+    configured= house_mb= commercial_mb= no_swap= house_cpu_weight= commercial_cpu_weight= end=
     [ -L "$file" ] && die "pools.env is a link, not a file; nothing was changed"
     [ -f "$file" ] || die "pools.env is not a plain file; nothing was changed"
     # One read, of no more than the file can be, into a copy nobody else can
     # reach. Everything below looks at the copy: the file cannot be swapped
     # for another between two looks, and one with no end cannot hold this up.
+    [ -z "$copy" ] || rm -f "$copy"
     copy=$(mktemp) || die "no temporary file; nothing was changed"
-    trap 'rm -f "$copy"' EXIT
     head -c "$((MAX_BYTES + 1))" "$file" > "$copy" 2>/dev/null \
         || die "pools.env cannot be read; nothing was changed"
     size=$(wc -c < "$copy")
@@ -124,13 +126,8 @@ set_slice() {
     say "$1: MemoryMax=$2 MemorySwapMax=$3 CPUWeight=$4"
 }
 
-apply() {
-    file=$1
-    if [ ! -e "$file" ] && [ ! -L "$file" ]; then
-        say "no pools.env yet at the path this was installed with; nothing was changed"
-        exit 0
-    fi
-    read_split "$file"
+apply_once() {
+    read_split "$1"
     if [ "$configured" = 1 ]; then
         # A ceiling of nothing is 1 MB: systemd does not take a limit of 0.
         [ "$house_mb" -ge 1 ] || house_mb=1
@@ -146,6 +143,32 @@ apply() {
     "$SYSTEMCTL" start "$HOUSE" "$COMMERCIAL" || die "the pool slices could not be started"
     set_slice "$HOUSE" "$house_max" "$swap" "$house_cpu_weight"
     set_slice "$COMMERCIAL" "$commercial_max" "$swap" "$commercial_cpu_weight"
+}
+
+apply() {
+    file=$1
+    if [ ! -e "$file" ] && [ ! -L "$file" ]; then
+        say "no pools.env yet at the path this was installed with; nothing was changed"
+        exit 0
+    fi
+    # systemd does not start this again for a change that lands while it is
+    # running. So: once done, look whether the file still says what was
+    # applied, and go round again if not (a few times; the timer has the rest).
+    rounds=0
+    while :; do
+        apply_once "$file"
+        again=$(mktemp) || break
+        head -c "$((MAX_BYTES + 1))" "$file" > "$again" 2>/dev/null || true
+        if cmp -s "$copy" "$again"; then
+            break
+        fi
+        rm -f "$again"
+        rounds=$((rounds + 1))
+        if [ "$rounds" -ge 3 ]; then
+            say "pools.env keeps changing; what it says last is applied on the next run"
+            break
+        fi
+    done
 }
 
 show() {

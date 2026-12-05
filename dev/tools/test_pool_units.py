@@ -59,6 +59,16 @@ CALLS = TMP / "calls.log"
 FAKE = TMP / "systemctl"
 FAKE.write_text(f"""#!/bin/sh
 printf '%s\\n' "$*" >> {CALLS}
+# The agent changing its mind while the script is at work: once ...
+if [ "$1" = set-property ] && [ -e {TMP}/next.env ]; then
+    mv {TMP}/next.env {TMP}/state/pools.env
+fi
+# ... or every time it looks.
+if [ "$1" = start ] && [ -e {TMP}/churn ]; then
+    n=$(($(cat {TMP}/churn) + 1))
+    echo "$n" > {TMP}/churn
+    printf 'configured=1\\nhouse_mb=%s\\ncommercial_mb=4096\\nno_swap=1\\nhouse_cpu_weight=100\\ncommercial_cpu_weight=200\\nend=1\\n' "$n" > {TMP}/state/pools.env
+fi
 [ -e {TMP}/systemctl-fails ] && [ "$1" = set-property ] && exit 1
 exit 0
 """)
@@ -174,6 +184,21 @@ code, said, calls = apply(P.env_text({"configured": False}),
                           tree=cgroups("off", "max", "max", swap="max"))
 check("no split, and no ceilings in the kernel: nothing to do",
       code == 0 and calls == [START], calls)
+
+# systemd does not start the unit again for a change that lands while it runs.
+(TMP / "next.env").write_text(P.env_text({**SPLIT, "house_mb": 2048}))
+code, said, calls = apply(GOOD)
+check("a change that lands while it is at work is not lost: it looks again and applies "
+      "what the file says now",
+      code == 0 and len(calls) == 6 and "MemoryMax=3221225472" in calls[1]
+      and calls[3] == START and "blessforge-house.slice MemoryMax=2147483648" in calls[4],
+      f"{code} {said} {calls}")
+(TMP / "churn").write_text("100")
+code, said, calls = apply(GOOD)
+(TMP / "churn").unlink()
+check("a file that never stops changing does not keep it going round for ever",
+      code == 0 and calls.count(START) == 3 and "keeps changing" in said,
+      f"{code} {said} {calls}")
 
 # ------------------------------------------------------------------------------------------
 section("3. a file that is not exactly what the agent writes changes nothing")
@@ -314,6 +339,7 @@ check("`install.sh --show` prints everything it would install, and needs no root
       r.stderr)
 check("the units watch and read the agent's file, at the folder given (and nowhere else)",
       f"PathChanged=/srv/bf/agent/{P.ENV_FILE}\n" in printed
+      and printed.count(f"/srv/bf/agent/{P.ENV_FILE}") == 2
       and f"ExecStart=/usr/local/sbin/blessforge-pools apply /srv/bf/agent/{P.ENV_FILE}\n"
       in printed and "RequiresMountsFor=/srv/bf/agent\n" in printed, printed[-1500:])
 check("the unit that runs as root is locked down: no new privileges, the system read-only, "
@@ -321,6 +347,9 @@ check("the unit that runs as root is locked down: no new privileges, the system 
       all(f"{k}\n" in printed for k in (
           "NoNewPrivileges=yes", "ProtectSystem=strict", "ProtectHome=read-only",
           "PrivateNetwork=yes", "PrivateDevices=yes", "PrivateTmp=yes", "Type=oneshot")))
+check("a burst of changes cannot switch the watch off: the unit has no start limit of "
+      "its own (systemd's default refuses the sixth start in ten seconds, for good)",
+      "StartLimitIntervalSec=0\n" in printed and "PathModified" not in printed)
 check("with no --state it is the standard install's folder",
       "apply /DATA/AppData/blessforge/agent/pools.env" in show().stdout)
 bad_states = ["relative/path", "/", "/srv/bf agent", "/srv/bf;reboot", "/srv/$(id)",

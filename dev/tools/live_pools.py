@@ -189,6 +189,24 @@ async def main(state: pathlib.Path) -> int:
               and read(group("house") / "memory.max") == str(300 * MIB),
               f"{took} {sup.pools.kernel_why}")
         print(f"      took {took:.2f}s" if took is not None else "      never")
+        # Fifteen changes back to back. (systemd's default start limit refused
+        # the sixth start in ten seconds and switched the watch off for good.)
+        for mb in range(301, 316):
+            sup.pools.set({**split, "house_mb": mb})
+        sup.pools.set({**split, "house_mb": 300})
+        took = await until(sup.kernel_verify, 30)
+        await asyncio.sleep(1)
+        check("a burst of changes ends with the last one in the kernel, and the watch is "
+              "still alive",
+              took is not None and took < 20
+              and read(group("house") / "memory.max") == str(300 * MIB)
+              and sh("systemctl", "is-active", "blessforge-pools.path").stdout.strip()
+              == "active"
+              and sh("systemctl", "is-failed", "blessforge-pools.service").stdout.strip()
+              != "failed",
+              f"{took} {sup.pools.kernel_why} "
+              + sh("systemctl", "status", "blessforge-pools.path",
+                   "blessforge-pools.service").stdout[-800:])
         ran = sh("systemctl", "show", "blessforge-pools.service", "-p", "Result",
                  "-p", "ExecMainStatus").stdout.split()
         check("the unit that did it ran clean, under its lock-down",
@@ -282,6 +300,10 @@ async def main(state: pathlib.Path) -> int:
         # ----------------------------------------------------------------------------------
         section("5. a ceiling taken off behind the agent's back")
         if sh("sudo", "-n", "true").returncode == 0:
+            # One house server down, so there is a start past the pool to ask for.
+            if sup.servers[ids["h2"]].running is not None:
+                await sup.power(ids["h2"], "kill")
+            await until(lambda: sup.servers[ids["h2"]].running is None, 30)
             # Straight into the kernel, past systemd: what a careless root, or
             # another tool managing cgroups, would do.
             sh("sudo", "sh", "-c", f"echo max > {group('house')}/memory.max")
@@ -289,16 +311,22 @@ async def main(state: pathlib.Path) -> int:
                   "are held the moment they are not",
                   sup.kernel_verify() is False and "holds no limit" in sup.pools.kernel_why,
                   sup.pools.kernel_why)
-            e = await start(ids["h2"] if "h2" in gone else ids["h1"], confirm=True) \
-                if gone else None
-            check("...and `start anyway` is gone with it",
-                  not gone or (e is not None and e.extra["pool"]["may_confirm"] is False),
-                  repr(e))
-            sh("sudo", "systemctl", "start", "blessforge-pools.service")    # as the timer does
+            if sup.servers[ids["h1"]].running is None:      # the kernel stopped it in 4
+                await start(ids["h1"])
+            e = await start(ids["h2"], confirm=True)
+            check("...and `start anyway` is gone with it: the confirmed start is refused",
+                  e is not None and e.status == 409
+                  and e.extra["pool"]["may_confirm"] is False
+                  and sup.servers[ids["h2"]].running is None, repr(e))
+            ran = sh("sudo", "systemctl", "start", "blessforge-pools.service")  # as the timer does
             took = await until(sup.kernel_verify, 20)
             check("the unit's next run puts the ceiling back",
                   took is not None and read(group("house") / "memory.max") == str(300 * MIB),
-                  sh("/usr/local/sbin/blessforge-pools", "show").stdout)
+                  f"{ran.returncode} {ran.stderr} "
+                  + sh("/usr/local/sbin/blessforge-pools", "show").stdout)
+            e = await start(ids["h2"], confirm=True)
+            check("...and with it the confirmed start is allowed again",
+                  e is None and sup.servers[ids["h2"]].running is not None, repr(e))
         else:
             print("      (skipped: no sudo here)")
 

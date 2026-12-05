@@ -107,6 +107,10 @@ Wants=blessforge-house.slice blessforge-commercial.slice
 After=blessforge-house.slice blessforge-commercial.slice
 Before=docker.service
 RequiresMountsFor=$state
+# Run as often as the split changes. systemd's default (five starts in ten
+# seconds, then refuse) would switch the watch off for good after a few
+# quick changes; the path unit's own limit is what stops a runaway writer.
+StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot
@@ -139,7 +143,6 @@ Description=BlessForge: watch the agent's RAM split
 
 [Path]
 PathChanged=$state/pools.env
-PathModified=$state/pools.env
 Unit=blessforge-pools.service
 
 [Install]
