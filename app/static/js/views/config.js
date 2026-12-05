@@ -167,6 +167,61 @@ function removeForm(n, repaint) {
   });
 }
 
+/* The closed network a machine's sold servers run on (agent/soldnet.py),
+   as its agent knows it. The agent starts no sold server until it has
+   proven the wall from inside a container; this is where the owner reads
+   what it found, and why not. `n.network` is null from an agent that does
+   not say (one from before there was a closed network). */
+function wallOf(n) {
+  const net = n.network;
+  if (!net) return { tone: 'bad', ok: false, text: 'Its agent does not say whether sold '
+    + 'servers are walled in: it is from before that. Update the agent.' };
+  if (net.enforced === false) return { tone: 'info', ok: true, text: 'Development only: '
+    + 'this machine runs servers as plain processes, and nothing about them is isolated.' };
+  if (net.closed === true) return { tone: 'ok', ok: true, text: 'Sold servers here are '
+    + 'walled in: they cannot reach this machine, your network or each other'
+    + (net.checked ? ` (checked from inside ${ago(net.checked)}).` : '.') };
+  if (net.closed === false) return { tone: 'bad', ok: false, text: 'Sold servers will not '
+    + `start on this machine yet: ${net.why || 'their network is not closed'}.` };
+  return { tone: 'info', ok: null, text: 'Whether sold servers are walled in here has not '
+    + 'been checked yet.' };
+}
+
+function wallLine(n, repaint) {
+  const sells = n.commercial_mb > 0 || n.pools.commercial.servers > 0;
+  if (!sells || !n.answering) return null;
+  const wall = wallOf(n);
+  const outside = n.network?.outside || 0;
+  let busy = false;
+  const again = h('button.btn.ghost.sm', {
+    title: 'Have the machine check from inside a container, now. Takes a few seconds.',
+    onclick: async () => {
+      if (busy) return;
+      busy = true;
+      again.disabled = true;
+      try {
+        const res = await api.post(`/api/config/pools/${encodeURIComponent(n.node)}/network`);
+        const now = wallOf({ network: res.network });
+        toast(now.text, now.ok === false ? 'warn' : 'ok');
+        repaint();
+      } catch (e) {
+        if (e?.status === 401) { repaint(); return; }
+        toastError(e);
+        again.disabled = false;
+      } finally { busy = false; }
+    },
+  }, hl(), h('span', 'Check again'));
+  return h('div.cfg-wall',
+    h(`p.cfg-note${wall.ok === false ? '.cfg-refusal' : ''}`,
+      icon(wall.ok === false ? 'alert' : 'shield', 13), ' ', wall.text),
+    outside ? h('p.cfg-note.cfg-refusal',
+      `${plural(outside, 'sold server')} running here ${outside === 1 ? 'was' : 'were'} `
+      + 'started outside the wall. Restart '
+      + `${outside === 1 ? 'it' : 'them'} to bring ${outside === 1 ? 'it' : 'them'} inside.`)
+      : null,
+    n.network && n.network.enforced !== false ? again : null);
+}
+
 function machine(n, repaint) {
   const answering = !!n.live_total_mb;
   const held = n.pools;
@@ -216,7 +271,8 @@ function machine(n, repaint) {
         // The agent says, in a sentence, what is between this machine and its
         // kernel holding the pools (often: the installer was not run on it).
         answering && !n.kernel && n.kernel_why ? h('p.cfg-note',
-          `Linux is not holding the two apart here: ${n.kernel_why}.`) : null)
+          `Linux is not holding the two apart here: ${n.kernel_why}.`) : null,
+        wallLine(n, repaint))
         : h('p', { style: { margin: '0' } },
           answering
             ? `${gb(n.live_total_mb)} installed, and not shared out yet: all of it is `
@@ -283,6 +339,7 @@ function grantForm(customer, data, machines, repaint) {
   const v = { node: (sellable.find((n) => free(n) >= data.sizes.min_mb) || sellable[0]).node,
     gb: 4, note: '' };
   const room = h('p.cfg-sum.tnum');
+  const wall = h('p.cfg-note.cfg-refusal');
   const sums = () => {
     const n = sellable.find((x) => x.node === v.node);
     const left = free(n) - toMb(v.gb);
@@ -290,6 +347,11 @@ function grantForm(customer, data, machines, repaint) {
       ? `Left to sell on ${n.name} afterwards: ${gb(left)}`
       : `${n.name} has only ${gb(free(n))} left to sell.`;
     room.classList.toggle('over', left < 0);
+    // Room on a machine whose sold servers would not start is refused by
+    // the server too; said here before a code is spent on it.
+    const state = n.answering ? wallOf(n) : { ok: true };
+    wall.textContent = state.ok === false ? state.text : '';
+    wall.hidden = state.ok !== false;
   };
   codedForm({
     title: `Give ${customer.email} room for a server`,
@@ -306,6 +368,7 @@ function grantForm(customer, data, machines, repaint) {
         oninput: (e) => { v.gb = e.target.value; sums(); },
       }), 'The whole of what the server may use, as the customer will see it.'),
       room,
+      wall,
       field('Note (optional)', h('input.inp', {
         type: 'text', maxlength: 200, oninput: (e) => { v.note = e.target.value; },
       }), 'For you. The customer does not see it.'),

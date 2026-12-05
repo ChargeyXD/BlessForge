@@ -940,6 +940,19 @@ async def instance_action(server_id: str, action: str, request: Request,
         if isinstance(e.body, dict) and isinstance(e.body.get("pool"), dict) \
                 and "may_confirm" in e.body["pool"]:
             return _pool_answer(e.body["pool"], str(e))
+        # The machine will not start a sold server until it has proven the
+        # closed network from inside (agent/soldnet.py). The reason is the
+        # owner's to read -- on the record here -- and never the customer's:
+        # at the console this answer is reduced to "on our side".
+        if isinstance(e.body, dict) and isinstance(e.body.get("closed_network"), dict):
+            why = str(e.body["closed_network"].get("why") or "")[:300]
+            await auth.audit(actor=request.state.user["username"], action="server.start",
+                             server_id=server_id, ip=_client_ip(request), ok=False,
+                             detail=f"refused by its machine: sold servers cannot start "
+                                    f"there yet: {why}")
+            return JSONResponse({"detail": str(e),
+                                 "closed_network": {"closed": False, "why": why}},
+                                status_code=409)
         # Another server holds the port: say which, so the page can offer
         # "Switch to this server" rather than only an error.
         if isinstance(e.body, dict) and (e.body.get("conflict") or e.body.get("next_free")):
@@ -4602,7 +4615,8 @@ async def _plain_error(response: Response) -> Response:
         body = {}
     if status >= 500:
         out = {"detail": _OUR_SIDE, "error": "unavailable"}
-    elif any(k in body for k in ("pool", "overcommit", "conflict", "taken", "next_free")):
+    elif any(k in body for k in ("pool", "overcommit", "conflict", "taken", "next_free",
+                                 "closed_network")):
         out = {"detail": _NO_START, "error": "unavailable"}
     else:
         detail = body.get("detail")
@@ -5128,6 +5142,7 @@ async def console_make_server(allowance_id: int, request: Request,
         raise HTTPException(e.status, str(e))
     if room["server_id"]:
         raise HTTPException(409, "A server has already been made in this allowance.")
+    await _sold_ready(request, user, room["node"])
     await _build_limit(user)
     job = registry.create("provision", f"Create {want['name']}", server_name=want["name"])
     await registry.submit(job, "create_server", **dict(
@@ -5158,6 +5173,7 @@ async def console_start_over(server_id: str, request: Request,
         raise
     except Exception as e:
         raise _err(e)
+    await _sold_ready(request, user, room["node"])
     await _build_limit(user)
     job = registry.create("provision", f"Start {want['name']} over",
                           server_id=server_id, server_name=want["name"])
@@ -5165,6 +5181,27 @@ async def console_start_over(server_id: str, request: Request,
         **want, created_by=user["username"],
         allowance={k: room[k] for k in ("id", "user_id", "node", "memory_mb")}))
     return {"job_id": job.id}
+
+
+_NO_BUILD = ("Your server cannot be made just now. That is on our side, not yours: "
+             "please get in touch.")
+
+
+async def _sold_ready(request: Request, user: dict, node_id: str) -> None:
+    """Refuse to build for a customer on a machine whose closed network is
+    not proven (agent/soldnet.py). The machine's agent would refuse the
+    install and every start anyway; asked here first, the customer hears it
+    at once and in plain words, and the reason goes where the owner reads
+    it. A machine that cannot be asked is not refused here: the build then
+    fails, or does not, on what its agent says."""
+    net = await engine.sold_network(node_id)
+    if net is None or net.get("closed") or not net.get("enforced"):
+        return
+    await auth.audit(actor=user["username"], action="console.build",
+                     detail=f"refused: {node_id} cannot run sold servers yet: "
+                            f"{net.get('why')}", ip=_client_ip(request), ok=False,
+                     door=surfaces.CONSOLE)
+    raise HTTPException(409, _NO_BUILD)
 
 
 _ADDRESSY = re.compile(r"(?:[a-z][a-z0-9+.-]*://\S+)|(?:(?<![\w.])/(?:[\w.@+-]+/)+[\w.@+-]*)"
@@ -5620,6 +5657,13 @@ async def config_set_pools(node_id: str, request: Request,
     elif not live["supported"]:
         refusal = (409, "That machine's agent is from before RAM pools and would not "
                         "hold the split. Update the agent first.")
+    elif live.get("network") is None:
+        # A split is what makes a machine sellable, and an agent that does
+        # not know the closed network would put a sold server on the same
+        # network as everything else.
+        refusal = (409, "That machine's agent is from before the closed network for "
+                        "sold servers and would not keep them apart. Update the agent "
+                        "first.")
     if refusal:
         await auth.audit(actor=actor["username"], action="config.pools",
                          detail=f"{node_id}: refused: {refusal[1]}",
@@ -5640,6 +5684,20 @@ async def config_set_pools(node_id: str, request: Request,
                      detail=f"{node_id}: {pools.describe(change)}",
                      ip=_client_ip(request))
     return {"node": node_id, **change, "agent": await _tell_agent(node_id)}
+
+
+@app.post("/api/config/pools/{node_id}/network")
+async def config_check_network(node_id: str, request: Request) -> dict:
+    """Have a machine look at the closed network its sold servers run on,
+    now (a few seconds), and say what it found. Changes nothing: it is what
+    the owner presses after installing the firewall table on the machine."""
+    _owner_only(request)
+    net = await engine.sold_network(node_id, check=True)
+    if net is None:
+        raise HTTPException(status_code=503, detail=(
+            "That machine is not answering, or its agent is from before the closed "
+            "network for sold servers."))
+    return {"node": node_id, "network": net}
 
 
 @app.delete("/api/config/pools/{node_id}")
@@ -5711,6 +5769,18 @@ async def config_grant(request: Request, body: dict = Body(...)) -> Response:
     from app import pools
     actor = await _owner_with_code(request, body, "grant an allowance",
                                    action="config.allowance")
+    # Room on a machine whose sold servers would not start is a promise that
+    # cannot be kept: said here, to the owner, not later to the customer. A
+    # machine that cannot be asked right now is not refused -- its agent
+    # still decides at every start.
+    net = await engine.sold_network(str(body.get("node") or ""))
+    if net is not None and net.get("enforced") and not net.get("closed"):
+        detail = ("That machine cannot run sold servers yet: "
+                  f"{net.get('why') or 'its network for them is not closed'}. "
+                  "Nothing was granted.")
+        await auth.audit(actor=actor["username"], action="config.allowance",
+                         detail=f"refused: {detail}", ip=_client_ip(request), ok=False)
+        return JSONResponse({"detail": detail, "network": net}, status_code=409)
     try:
         made = await allowances.grant(
             customer_id=body.get("customer_id") or 0, node_id=str(body.get("node") or ""),

@@ -34,7 +34,7 @@ from typing import Any
 
 import httpx
 
-from agent import addons, downloads, files, pools
+from agent import addons, downloads, files, pools, soldnet
 from agent.config import AgentConfig
 from agent.containers import RuntimeError_, argv_of, limits_of
 
@@ -293,6 +293,9 @@ class Supervisor:
         # when Docker was last asked how it arranges cgroups.
         self.pools = pools.Pools(cfg.state_dir, cfg.cgroup_root)
         self._cgroups_asked = 0.0
+        # The closed network sold servers run on (agent/soldnet.py). None on
+        # the process runtime, which isolates nothing.
+        self.soldnet = getattr(runtime, "soldnet", None)
 
     # --- desired state -----------------------------------------------------------
 
@@ -718,9 +721,45 @@ class Supervisor:
             return
         raise RuntimeError_(pools.refusal(verdict), 409, pool=verdict)
 
+    def sells(self) -> bool:
+        """Whether this machine has, or may be given, a sold server: a
+        commercial pool is set for it, or a sold server is already here."""
+        split = self.pools.split or {}
+        return bool(split.get("configured") and int(split.get("commercial_mb") or 0) > 0) \
+            or any(_sold(s.spec) for s in self.servers.values())
+
+    def sold_network(self) -> dict:
+        """What is known about the closed network, for the panel: never
+        waits. A machine that sells is looked at in the background, so the
+        answer is there the next time this is asked."""
+        report = soldnet.peek(self.soldnet)
+        if self.soldnet is not None and self.sells():
+            self.soldnet.look_soon()
+        # Sold servers running somewhere else than on it: started before
+        # this agent knew the network, and open until they are restarted.
+        report["outside"] = sum(
+            1 for s in self.servers.values()
+            if s.running is not None and _sold(s.spec) and self.soldnet is not None
+            and getattr(s.running, "network", soldnet.NETWORK) != soldnet.NETWORK)
+        return report
+
+    async def _network_check(self, srv: Server) -> None:
+        """Refuse to start a sold server on a network that is not proven
+        closed (agent/soldnet.py). The runtime asks again where the
+        container is made; asked here first, the refusal comes before the
+        boot queue, with a line in the server's own console."""
+        if not _sold(srv.spec) or self.soldnet is None:
+            return
+        try:
+            await self.soldnet.require()
+        except RuntimeError_:
+            srv.console.feed("[BlessForge] " + soldnet.NOT_READY)
+            raise
+
     async def _checks(self, srv: Server) -> None:
         if srv.state == "installing":
             raise RuntimeError_("an install is running on this server", 409)
+        await self._network_check(srv)
         await self._pool_check(srv)
         if self.cfg.refuse_overcommit:
             total = _ram_mb()

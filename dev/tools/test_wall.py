@@ -25,6 +25,7 @@ test_agent_node.py.
 """
 import asyncio
 import json
+import re
 import os
 import sys
 import time
@@ -594,6 +595,19 @@ async def main_():
         check("a start the pool refuses is told as 'on our side': no sums of what is sold",
               status == 409 and set(body) == {"detail", "error"} and "GB" not in body["detail"]
               and "pool" not in json.dumps(body).lower().replace("unavailable", ""), body)
+        agent.power_error = EngineError(
+            "This server cannot be started just now: the machine it is on is not ready "
+            "for it. That is on our side, not yours.", 409,
+            {"closed_network": {"closed": False, "why": "the firewall table for sold "
+                                "servers is not loaded on this machine (run `sudo sh "
+                                "deploy/net/install.sh` on it once)"}})
+        status, body = await call("POST", f"/api/instances/{sa}/action/start_server",
+                                  "console", a, {})
+        check("a start refused because the machine's wall is not up is 'on our side' too: "
+              "the reason is the owner's, not the customer's",
+              status == 409 and set(body) == {"detail", "error"}
+              and not re.search(r"firewall|install|sudo|closed_network|table",
+                                json.dumps(body), re.I), body)
         agent.power_error = EngineError(
             "Port 25510 is in use by House-One, which is running.", 409,
             {"conflict": {"server": house, "name": "House-One", "port": 25510}})

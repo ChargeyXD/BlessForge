@@ -78,6 +78,10 @@ class AgentConfig:
     pids_limit: int = 512
     game_bind_ip: str = "0.0.0.0"        # the WireGuard side: the edge forwards to it
     game_network: str = "bridge"         # never "host"; see containers.assert_safe
+    # The resolvers a SOLD server looks names up through (agent/soldnet.py).
+    # Public addresses only: a sold server cannot reach this machine's own
+    # resolver or a router on its network, by design.
+    sold_dns: list[str] = field(default_factory=lambda: ["1.1.1.1", "9.9.9.9"])
     tmp_size_mb: int = 256
     stop_timeout: int = 60               # seconds between "stop" and a kill
     disk_quota: str = "watchdog"         # xfs | ext4 | watchdog | none
@@ -173,6 +177,13 @@ def load(path: Path | str | None = None) -> AgentConfig:
         hosts = getattr(cfg, name)
         if not isinstance(hosts, list) or not all(isinstance(h, str) and h for h in hosts):
             raise ValueError(f"{name} must be a list of host names")
+    from agent import soldnet
+    problem = soldnet.dns_problem(cfg.sold_dns)
+    if problem:
+        raise ValueError(problem)
+    if cfg.game_network == soldnet.NETWORK:
+        raise ValueError(f"game_network cannot be {soldnet.NETWORK}: that network is "
+                         "the agent's own, for sold servers")
     if cfg.runtime == "process" and not cfg.allow_unsafe_process_runtime:
         raise ValueError(
             "runtime = \"process\" runs servers with NO isolation and is for "

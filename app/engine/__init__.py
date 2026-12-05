@@ -496,7 +496,33 @@ async def node_live(node_id: str, timeout: float = 5) -> dict | None:
             "kernel": bool(report and report.get("kernel")),
             "kernel_why": (report or {}).get("kernel_why"),
             "agent": report, "running": running,
+            # The closed network sold servers run on (agent/soldnet.py), as
+            # the agent knows it now. None from an agent that has not got one.
+            "network": sysinfo["sold_network"]
+            if isinstance(sysinfo.get("sold_network"), dict) else None,
             "agent_version": sysinfo.get("agent_version")}
+
+
+async def sold_network(node_id: str, *, check: bool = False,
+                       timeout: float = 75) -> dict | None:
+    """What a node's agent says about the closed network its sold servers
+    run on: {"closed", "enforced", "why", "checked", "outside"}. It looks
+    first if what it knows is stale (a few seconds), and `check` makes it
+    look now whatever it knows. None if the machine cannot be asked, or its
+    agent is not one that says."""
+    _ensure()
+    drv = _drivers.get(node_id)
+    if drv is None or not hasattr(drv, "_call"):
+        return None
+    try:
+        if check:
+            got = await drv._call("POST", "/v1/sold-network/check", timeout=timeout)
+        else:
+            got = await drv._call("GET", "/v1/sold-network", params={"wait": "true"},
+                                  timeout=timeout)
+    except EngineError:
+        return None
+    return got if isinstance(got, dict) and "closed" in got else None
 
 
 async def push_pools(node_id: str, split: dict) -> dict | None:

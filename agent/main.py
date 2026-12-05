@@ -200,6 +200,9 @@ def create_app(cfg: AgentConfig | None = None) -> FastAPI:
             rt = {"error": str(e)}
         return {"node": c.node_id, "agent_version": VERSION,
                 "memory_mode": c.memory_mode, "pools": await _pools_report(),
+                # The closed network sold servers run on (agent/soldnet.py):
+                # what is known now. Asking never waits on the check itself.
+                "sold_network": sup().sold_network(),
                 "cpu_threads": os.cpu_count(), "cpu_cores": cores,
                 "cpu_model": _cpu_model(), "ram_bytes": mem,
                 "ram_available_bytes": available, "swap_bytes": swap,
@@ -295,6 +298,26 @@ def create_app(cfg: AgentConfig | None = None) -> FastAPI:
                     break
                 await asyncio.sleep(0.25)
         return {"changed": changed, **await _pools_report()}
+
+    @app.post("/v1/sold-network/check")
+    async def check_sold_network():
+        """Look at the closed network now (the two-container check, a few
+        seconds) and say what was found: for the owner who has just
+        installed its firewall table, and for the panel before it makes a
+        sold server here."""
+        s = sup()
+        if s.soldnet is not None:
+            await s.soldnet.state(force=True)
+        return s.sold_network()
+
+    @app.get("/v1/sold-network")
+    async def get_sold_network(wait: bool = False):
+        """What is known about the closed network. With wait, a check is
+        run first if what is known is stale."""
+        s = sup()
+        if wait and s.soldnet is not None:
+            await s.soldnet.state()
+        return s.sold_network()
 
     @app.post("/v1/servers/{uuid}/command")
     async def command(uuid: str, body: dict = Body(...)):

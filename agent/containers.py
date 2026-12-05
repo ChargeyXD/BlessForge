@@ -22,7 +22,11 @@ spec builder becomes a refused start rather than an escape:
     folder, at /server;
   * the game port published on the node's game address only, plus the
     ports its add-ons open (agent/addons.py) -- each on the same number on
-    both sides, never below 1024, and never more than a handful.
+    both sides, never below 1024, and never more than a handful;
+  * one of two networks and no other: the node's game network, or -- for
+    every sold server, without exception -- the closed one
+    (agent/soldnet.py), with public resolvers. And no sold server is
+    created at all until that network has been proven closed from inside.
 
 The agent restarts servers itself (RestartPolicy "no"), so a crash loop is
 something it can see and report rather than something Docker hides.
@@ -50,7 +54,7 @@ from typing import Awaitable, Callable
 
 import httpx
 
-from agent import clients, pools
+from agent import clients, pools, soldnet
 from agent.config import AgentConfig
 
 CONTAINER_PREFIX = "bf-"
@@ -62,6 +66,9 @@ SERVER_MOUNT = "/server"
 NATIVE_TMP = ".blessforge-tmp"
 # The game port on two protocols, and agent/addons.py's MAX_ADDON_PORTS.
 MAX_PUBLISHED = 2 + 8
+# Which pool a container's server draws on, on the container itself: what
+# assert_safe holds a sold server's network to.
+POOL_LABEL = "io.blessforge.pool"
 
 
 _PORT_TAKEN = re.compile(
@@ -158,6 +165,10 @@ def container_spec(server: dict, cfg: AgentConfig, folder: Path) -> dict:
         f"-Djava.io.tmpdir={SERVER_MOUNT}/{NATIVE_TMP}",
         *heapstat.jvm_options(server.get("java_major"), f"{SERVER_MOUNT}/{NATIVE_TMP}"),
     ])
+    # A sold server's network is not a setting: it follows from the pool it
+    # draws on, here, for every container made for it (agent/soldnet.py).
+    pool = pools.pool_of(server)
+    sold = pool == pools.COMMERCIAL
     return {
         "Image": cfg.image_for(server.get("java_major")),
         "Entrypoint": ["/usr/local/bin/bf-entry"],
@@ -178,7 +189,8 @@ def container_spec(server: dict, cfg: AgentConfig, folder: Path) -> dict:
         "Tty": False,
         "ExposedPorts": ports,
         "Labels": {"io.blessforge.server": server["uuid"],
-                   "io.blessforge.node": cfg.node_id},
+                   "io.blessforge.node": cfg.node_id,
+                   POOL_LABEL: pool},
         "HostConfig": {
             "Binds": [f"{folder}:{SERVER_MOUNT}:rw"],
             **({"MemoryReservation": mem} if cfg.memory_mode == "soft"
@@ -194,7 +206,10 @@ def container_spec(server: dict, cfg: AgentConfig, folder: Path) -> dict:
             "ReadonlyRootfs": True,
             "Tmpfs": {"/tmp": f"rw,noexec,nosuid,nodev,size={cfg.tmp_size_mb}m"},
             "PortBindings": bindings,
-            "NetworkMode": cfg.game_network,
+            "NetworkMode": soldnet.NETWORK if sold else cfg.game_network,
+            # Public resolvers, not the machine's own: a home router is the
+            # usual one, and a sold server cannot reach a home router.
+            **({"Dns": list(cfg.sold_dns)} if sold else {}),
             "RestartPolicy": {"Name": "no"},
             "Privileged": False,
             "IpcMode": "private",
@@ -221,6 +236,20 @@ def installer_spec(server: dict, cfg: AgentConfig, folder: Path,
     spec = container_spec({**server, "execution_command": shlex.join(argv)},
                           cfg, folder)
     spec["Labels"]["io.blessforge.role"] = "installer"
+    spec["OpenStdin"] = spec["AttachStdin"] = False
+    spec["ExposedPorts"] = {}
+    spec["HostConfig"]["PortBindings"] = {}
+    return spec
+
+
+def probe_spec(cfg: AgentConfig, folder: Path, argv: list[str], uuid: str) -> dict:
+    """One of the two short-lived containers of the closed network's check
+    from inside (agent/soldnet.py): on that network exactly as a sold
+    server is, locked down the same, small, and publishing nothing."""
+    spec = container_spec({"uuid": uuid, "port": 1024, "pool": pools.COMMERCIAL,
+                           "memory_mb": 256, "limits": {"cpu_pct": 50},
+                           "execution_command": shlex.join(argv)}, cfg, folder)
+    spec["Labels"]["io.blessforge.role"] = "probe"
     spec["OpenStdin"] = spec["AttachStdin"] = False
     spec["ExposedPorts"] = {}
     spec["HostConfig"]["PortBindings"] = {}
@@ -270,6 +299,27 @@ def assert_safe(spec: dict, cfg: AgentConfig, folder: Path) -> None:
             raise UnsafeSpec(f"the host's {label}")
         if isinstance(mode, str) and mode.startswith("container:"):
             raise UnsafeSpec(f"another container's {label}")
+    # One of two networks, by name. A sold server is on the closed one and
+    # looks names up through public resolvers; nothing else chooses its own.
+    network = hc.get("NetworkMode")
+    if network not in (cfg.game_network, soldnet.NETWORK):
+        raise UnsafeSpec(f"network {network!r}")
+    # Anything not marked as the house's counts as sold: a label left off
+    # must never be a way out of the closed network.
+    sold = (spec.get("Labels") or {}).get(POOL_LABEL) != pools.HOUSE
+    if sold and network != soldnet.NETWORK:
+        raise UnsafeSpec("a server that is not the house's, outside the closed network")
+    if sold:
+        problem = soldnet.dns_problem(hc.get("Dns"))
+        if problem:
+            raise UnsafeSpec(problem)
+    elif network == soldnet.NETWORK:
+        raise UnsafeSpec("one of the house's servers on the sold servers' network")
+    elif hc.get("Dns"):
+        raise UnsafeSpec("resolvers of its own")
+    if (spec.get("NetworkingConfig") or hc.get("Links") or hc.get("ExtraHosts")
+            or hc.get("DnsOptions") or hc.get("DnsSearch")):
+        raise UnsafeSpec("network settings of its own")
     hard = bool(hc.get("Memory")) and hc.get("MemorySwap") == hc.get("Memory")
     # A reservation with no hard limit only where the node's owner asked for
     # it (memory_mode = "soft" in agent.toml), never by default.
@@ -417,6 +467,8 @@ class DockerRunning(Running):
         # The cgroup parent it was created under ("" for Docker's default):
         # which pool's kernel group it is in, if any (agent/pools.py).
         self.cgroup_parent = ""
+        # The Docker network it was started on (or found on, when adopted).
+        self.network = ""
         # Set when the agent lets go of a server that keeps running (its
         # own shutdown): the end of the console stream is then not an exit.
         self.detached = False
@@ -504,6 +556,9 @@ class DockerRuntime:
 
     def __init__(self, cfg: AgentConfig):
         self.cfg = cfg
+        # The closed network sold servers run on. It is asked here, where
+        # containers are made, so no path to a sold container goes round it.
+        self.soldnet = soldnet.SoldNet(cfg, self)
 
     def container(self, uuid: str) -> str:
         return CONTAINER_PREFIX + uuid
@@ -614,6 +669,8 @@ class DockerRuntime:
 
     async def start(self, server: dict, folder: Path, on_output: Output,
                     on_exit: Exited) -> Running:
+        if pools.pool_of(server) == pools.COMMERCIAL:
+            await self.soldnet.require()
         fresh_native_tmp(folder)
         name = self.container(server["uuid"])
         server = {**server, "addon_ports": list(server.get("addon_ports") or [])}
@@ -656,6 +713,7 @@ class DockerRuntime:
 
         running = self._follow(name, reader, writer, on_output, on_exit)
         running.cgroup_parent = spec["HostConfig"].get("CgroupParent") or ""
+        running.network = spec["HostConfig"].get("NetworkMode") or ""
         return running
 
     def _follow(self, name: str, reader, writer, on_output: Output,
@@ -749,6 +807,7 @@ class DockerRuntime:
             if not state.get("Running"):
                 raise RuntimeError_(f"{name} is not running", 409)
             parent = (found.get("HostConfig") or {}).get("CgroupParent") or ""
+            network = (found.get("HostConfig") or {}).get("NetworkMode") or ""
             logs = await c.get(f"/containers/{name}/logs",
                                params={"stdout": 1, "stderr": 1, "tail": tail})
         buf = bytearray(logs.content if logs.status_code == 200 else b"")
@@ -758,6 +817,7 @@ class DockerRuntime:
         reader, writer = await self._attach(name)
         running = self._follow(name, reader, writer, on_output, on_exit)
         running.cgroup_parent = parent
+        running.network = network
         return running, _docker_time(state.get("StartedAt"))
 
     async def _attach(self, name: str):
@@ -788,6 +848,10 @@ class DockerRuntime:
 
     async def run_installer(self, server: dict, folder: Path, argv: list[str],
                             timeout: int, on_output: Output) -> int:
+        if pools.pool_of(server) == pools.COMMERCIAL:
+            # An installer is code from the internet running for a customer:
+            # it gets the same network as the server it installs.
+            await self.soldnet.require()
         spec = installer_spec(server, self.cfg, folder, argv)
         fresh_native_tmp(folder)
         assert_safe(spec, self.cfg, folder)
@@ -815,6 +879,92 @@ class DockerRuntime:
         if code is None:
             raise RuntimeError_(f"the installer ran past {timeout}s and was stopped", 504)
         return int(code)
+
+    # --- the closed network (agent/soldnet.py) ---------------------------------------
+
+    async def sold_network(self, body: dict) -> dict:
+        """Docker's description of the sold servers' network, made first if
+        it is not there. One that is there is never changed: soldnet decides
+        whether it will do."""
+        name = body["Name"]
+        async with _docker_client(self.cfg, 30) as c:
+            r = await c.get(f"/networks/{name}")
+            if r.status_code == 404:
+                made = await c.post("/networks/create", json=body)
+                if made.status_code >= 400 and made.status_code != 409:
+                    raise RuntimeError_(f"Docker refused the network: {made.text[:300]}",
+                                        502)
+                r = await c.get(f"/networks/{name}")
+            if r.status_code >= 400:
+                raise RuntimeError_(
+                    f"Docker would not describe the network: {r.text[:200]}", 502)
+            return r.json() or {}
+
+    async def _sold_address(self, c, name: str) -> str:
+        """A running container's address on the sold servers' network."""
+        r = await c.get(f"/containers/{name}/json")
+        found = (r.json() or {}) if r.status_code == 200 else {}
+        if not (found.get("State") or {}).get("Running"):
+            raise RuntimeError_("the check's second container did not stay up", 502)
+        nets = (found.get("NetworkSettings") or {}).get("Networks") or {}
+        address = (nets.get(soldnet.NETWORK) or {}).get("IPAddress") or ""
+        if not address:
+            raise RuntimeError_("the check's second container has no address on "
+                                "the network", 502)
+        return address
+
+    async def run_probe(self, argv_for: Callable[[str], list[str]], folder: Path,
+                        wait: int) -> list[str]:
+        """The closed network's check from inside: a container that only
+        waits, and one that tries its connections -- the first one's address
+        among them -- and prints what happened. Its output, as lines. Both
+        are removed whatever happens."""
+        folder.mkdir(parents=True, exist_ok=True)
+        if hasattr(os, "chown"):
+            try:
+                os.chown(folder, self.cfg.container_uid, self.cfg.container_gid)
+            except OSError:
+                pass
+        fresh_native_tmp(folder)
+        probe = self.container(soldnet.PROBE_UUID)
+        peer = self.container(soldnet.PEER_UUID)
+        waiting = probe_spec(self.cfg, folder, ["sleep", str(wait + 30)],
+                             soldnet.PEER_UUID)
+        assert_safe(waiting, self.cfg, folder)
+        async with _docker_client(self.cfg, wait + 60) as c:
+            await self._ensure_image(c, waiting["Image"])
+            try:
+                await self._recreate(c, peer, waiting)
+                r = await c.post(f"/containers/{peer}/start")
+                if r.status_code >= 400:
+                    raise RuntimeError_(f"Docker could not start it: {r.text[:200]}", 502)
+                address = await self._sold_address(c, peer)
+                spec = probe_spec(self.cfg, folder, argv_for(address), soldnet.PROBE_UUID)
+                assert_safe(spec, self.cfg, folder)
+                await self._recreate(c, probe, spec)
+                r = await c.post(f"/containers/{probe}/start")
+                if r.status_code >= 400:
+                    raise RuntimeError_(f"Docker could not start it: {r.text[:200]}", 502)
+                try:
+                    await c.post(f"/containers/{probe}/wait", timeout=wait)
+                except httpx.TimeoutException:
+                    raise RuntimeError_(f"it ran past {wait}s and was stopped", 504)
+                logs = await c.get(f"/containers/{probe}/logs",
+                                   params={"stdout": 1, "stderr": 1, "tail": 50})
+                # The second container has to have been there, at the same
+                # address, to the end: a try at one that has gone times out
+                # too, and would look like a wall.
+                if await self._sold_address(c, peer) != address:
+                    raise RuntimeError_("the check's second container moved", 502)
+            finally:
+                for name in (probe, peer):
+                    try:
+                        await c.delete(f"/containers/{name}", params={"force": "true"})
+                    except Exception:       # noqa: BLE001 -- the next check clears it
+                        pass
+        buf = bytearray(logs.content if logs.status_code == 200 else b"")
+        text = b"".join(payload for _s, payload in demux(buf))
+        return text.decode("utf-8", "replace").splitlines()
 
 
 # --- a plain process (development only) ---------------------------------------------

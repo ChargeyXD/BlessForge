@@ -86,6 +86,10 @@ class FakeAgent:
         self.total_mb, self.supported, self.kernel, self.mode = total_mb, supported, kernel, mode
         self.calls, self.active, self.down, self.power_error = [], [], False, None
         self.split = None
+        # What it says about the closed network sold servers run on; None is
+        # an agent from before there was one.
+        self.network = {"closed": True, "enforced": True, "why": "checked", "checked": 1.0, "outside": 0}
+        self.checks = 0
 
     async def call(self, method, path, *, timeout=60, **kw):
         self.calls.append((method, path, kw.get("json")))
@@ -96,7 +100,13 @@ class FakeAgent:
                        "kernel_why": None if self.kernel else "counts only",
                        "active": list(self.active)} if self.supported else None)
             return {"ram_bytes": self.total_mb * 1048576, "memory_mode": self.mode,
-                    **({"pools": report} if report else {})}
+                    **({"pools": report} if report else {}),
+                    **({"sold_network": self.network} if self.network else {})}
+        if path.startswith("/v1/sold-network"):
+            if self.network is None:
+                raise EngineError("Not Found", 404)
+            self.checks += path.endswith("/check")
+            return dict(self.network)
         if path == "/v1/pools":
             self.split = kw.get("json")
             return {"changed": True, "kernel": self.kernel, "kernel_why": None}
@@ -616,6 +626,52 @@ async def main_():
         check("config is told, in the machine's own words, why its kernel is not holding "
               "the pools", n3.get("kernel") is False and n3.get("kernel_why") == "counts only",
               n3)
+
+        # --- the closed network sold servers run on -----------------------------------------
+        check("config is told what each machine's agent says about the closed network "
+              "its sold servers run on",
+              (n3.get("network") or {}).get("closed") is True and n3.get("answering") is True,
+              n3.get("network"))
+        agent3.network = {"closed": False, "enforced": True, "outside": 0, "checked": 2.0,
+                          "why": "the firewall table for sold servers is not loaded on "
+                                 "this machine (run `sudo sh deploy/net/install.sh` on it "
+                                 "once)"}
+        status, body = await call("GET", "/api/config/pools", "config", cfg)
+        n3 = next((n for n in body.get("nodes", []) if n["node"] == "n3"), {})
+        check("...and, when it is not closed, why, in the machine's own words",
+              n3["network"]["closed"] is False and "install.sh" in n3["network"]["why"], n3)
+        before = agent3.checks
+        status, body = await call("POST", "/api/config/pools/n3/network", "config", cfg)
+        check("the owner can have a machine look again, now",
+              status == 200 and body["network"]["closed"] is False
+              and agent3.checks == before + 1, body)
+        seen = [(await call("POST", "/api/config/pools/n3/network", d, c))[0]
+                for d, c in (("panel", panel), ("config", None), ("config", dep),
+                             ("console", None))]
+        check("...nobody else can, and not from any other address",
+              seen == [404, 401, 401, 404] and agent3.checks == before + 1, seen)
+        agent3.down = True
+        status, body = await call("POST", "/api/config/pools/n3/network", "config", cfg)
+        check("a machine that does not answer says so", status == 503, body)
+        agent3.down = False
+        agent3.network = None
+        status, body = await call("GET", "/api/config/pools", "config", cfg)
+        n3 = next((n for n in body.get("nodes", []) if n["node"] == "n3"), {})
+        check("an agent from before the closed network reports none",
+              n3.get("network") is None and n3.get("answering") is True, n3)
+        status, body = await put(cfg, code=await new_code(), house_mb=8 * GB)
+        async with db.session() as s:
+            row = await s.get(Node, "n3")
+        check("...and its memory cannot be shared out: it would put a sold server on the "
+              "same network as everything else. Update the agent first",
+              status == 409 and "closed network" in body.get("detail", "")
+              and row.house_reserve_ram_mb == 8 * GB, body)
+        check("...which is on the record",
+              any(not ok and "closed network" in d for ok, d in await audit_lines()))
+        status, body = await call("POST", "/api/config/pools/n3/network", "config", cfg)
+        check("...and asked to look, it is said to be too old or away", status == 503, body)
+        agent3.network = {"closed": True, "enforced": True, "why": "checked",
+                          "checked": 3.0, "outside": 0}
 
         # --- a session that guesses ----------------------------------------------------------
         async with db.session() as s:

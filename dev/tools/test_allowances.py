@@ -25,6 +25,7 @@ Offline. SQLite in a temp dir, or a real Postgres with TEST_DATABASE_URL:
     python dev/tools/test_allowances.py
 """
 import asyncio
+import json
 import os
 import pathlib
 import re
@@ -86,13 +87,20 @@ class FakeAgent:
         self.total_mb = total_mb
         self.calls, self.running, self.held = [], set(), []
         self.refuse_put = False
+        # What it says about the closed network sold servers run on.
+        self.network = {"closed": True, "enforced": True, "why": "checked", "checked": 1.0, "outside": 0}
 
     async def call(self, method, path, *, timeout=60, **kw):
         self.calls.append((method, path, kw.get("json")))
         if path == "/v1/system":
             return {"ram_bytes": self.total_mb * 1048576, "memory_mode": "hard",
                     "pools": {"supported": True, "kernel": False, "kernel_why": "counts",
-                              "active": sorted(self.running)}}
+                              "active": sorted(self.running)},
+                    **({"sold_network": self.network} if self.network else {})}
+        if path.startswith("/v1/sold-network"):
+            if self.network is None:
+                raise EngineError("Not Found", 404)
+            return dict(self.network)
         if path == "/v1/stats":
             return {"servers": {sid: {"running": True, "state": "running", "online": 0}
                                 for sid in self.running}}
@@ -460,6 +468,40 @@ async def main_():
                                   {"code": await new_code()})
         check("the owner takes an unused one back", status == 200
               and await sums() == (6 * GB, 4 * GB), body)
+
+        # A machine whose sold servers would not start is not promised to anybody.
+        open_net = {"closed": False, "enforced": True, "outside": 0, "checked": 5.0,
+                    "why": "the firewall table for sold servers is not loaded on this "
+                           "machine (run `sudo sh deploy/net/install.sh` on it once)"}
+        closed_net = dict(agent.network)
+        agent.network = open_net
+        status, body = await call("POST", "/api/config/allowances", "config", cfg,
+                                  {**grant_body, "code": await new_code()})
+        check("room is not granted on a machine whose network for sold servers is not "
+              "closed: the owner is told why, and the pool holds nothing more",
+              status == 409 and "install.sh" in body.get("detail", "")
+              and "Nothing was granted" in body["detail"]
+              and await sums() == (6 * GB, 4 * GB), body)
+        async with db.session() as s:
+            last = (await s.execute(select(AuditEntry).where(
+                AuditEntry.action == "config.allowance").order_by(
+                    AuditEntry.id.desc()))).scalars().first()
+        check("...on the record", last is not None and not last.ok
+              and "cannot run sold servers yet" in last.detail, last and last.detail)
+        granted = []
+        for says in ({**open_net, "enforced": False}, None, closed_net):
+            agent.network = says
+            status, body = await call("POST", "/api/config/allowances", "config", cfg,
+                                      {**grant_body, "code": await new_code()})
+            made_id = (body.get("allowance") or {}).get("id")
+            granted.append(status)
+            if made_id:
+                await call("DELETE", f"/api/config/allowances/{made_id}", "config", cfg,
+                           {"code": await new_code()})
+        check("a development machine (nothing enforced), one whose agent does not say, "
+              "and one that is closed are not refused here: the agent decides at each start",
+              granted == [200, 200, 200] and await sums() == (6 * GB, 4 * GB), granted)
+        agent.network = closed_net
         status, body = await call("DELETE", f"/api/config/allowances/{first['id']}", "config",
                                   cfg, {"code": await new_code()})
         check("...but not one with a server in it", status == 409
@@ -523,6 +565,28 @@ async def main_():
                             {"minecraft": ""})]
         check("a name, a kind of server and a Minecraft version are checked before "
               "anything is made", bad == [400] * 6 and len(agent.calls) == made_before, bad)
+        agent.network = {"closed": False, "enforced": True, "outside": 0, "checked": 6.0,
+                         "why": "the firewall table for sold servers is not loaded on this "
+                                "machine (run `sudo sh deploy/net/install.sh` on it once)"}
+        jobs_before = len(await registry.list())
+        status, body = await call("POST", f"/api/console/allowances/{bens['id']}/server",
+                                  "console", b, want)
+        text = json.dumps(body)
+        check("on a machine without the wall a customer's server is not made: no job, and "
+              "they hear whose side it is on -- not a word about firewalls or machines",
+              status == 409 and "on our side" in body.get("detail", "")
+              and not re.search(r"firewall|table|install|n1|machine|network|sudo", text, re.I)
+              and len(await registry.list()) == jobs_before, body)
+        async with db.session() as s:
+            last = (await s.execute(select(AuditEntry).where(
+                AuditEntry.action == "console.build").order_by(
+                    AuditEntry.id.desc()))).scalars().first()
+        check("...while the reason is on the record, at the console's door, for the owner",
+              last is not None and not last.ok and last.door == "console"
+              and "install.sh" in last.detail and last.actor == ben["username"],
+              last and (last.door, last.detail))
+        agent.network = {"closed": True, "enforced": True, "why": "checked",
+                         "checked": 7.0, "outside": 0}
         status, body = await call(
             "POST", f"/api/console/allowances/{bens['id']}/server", "console", b,
             {**want, "memory_mb": 64 * GB, "memory_gb": 64, "node": "n2", "port": 25510,

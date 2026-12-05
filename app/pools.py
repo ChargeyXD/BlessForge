@@ -314,6 +314,10 @@ async def overview(live: dict[str, dict] | None = None) -> list[dict]:
                         "live_total_mb": int(now.get("total_mb") or 0) or None,
                         "kernel": now.get("kernel"), "kernel_why": now.get("kernel_why"),
                         "memory_mode": now.get("memory_mode"),
+                        # The closed network sold servers run on, as the
+                        # machine's agent knows it (None: it does not say).
+                        "network": now.get("network"),
+                        "answering": bool(now),
                         "pools": held})
     return out
 

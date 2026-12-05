@@ -20,6 +20,12 @@ name: Tests
 # really take memory, and Linux made to choose who gives way
 # (dev/tools/live_pools.py). A stand-in cannot say whether systemd runs the
 # unit, whether Docker takes the container, or who the kernel stops.
+#
+# The fifth is sold servers on a real machine: deploy/net/install.sh run as
+# root, two customers' servers and one of the house's started by the agent's
+# own code, and each customer's container trying to reach the machine, the
+# other customer and the house from inside (dev/tools/live_soldnet.py). Only
+# a real kernel can say whether a packet was dropped.
 
 on:
   push:
@@ -252,6 +258,14 @@ jobs:
           sudo sh deploy/pools/install.sh --state "$STATE"
           systemctl is-active blessforge-pools.path blessforge-pools.timer
 
+      # This job starts sold servers, and the agent starts none until the
+      # network they run on is walled in (the "Sold servers, live" job is
+      # where that wall itself is tried).
+      - name: Wall in the sold servers' network, as a machine that sells has
+        run: |
+          command -v nft >/dev/null || { sudo apt-get update -q && sudo apt-get install -y -q nftables; }
+          sudo sh deploy/net/install.sh
+
       # Under the name the agent asks for, so nothing is pulled.
       - name: Build the server runtime image from this commit
         run: >-
@@ -278,6 +292,7 @@ jobs:
 
       - name: Taking it out again leaves nothing behind
         run: |
+          sudo sh deploy/net/install.sh --remove
           sudo sh deploy/pools/install.sh --remove
           test ! -e /usr/local/sbin/blessforge-pools
           test -z "$(ls /etc/systemd/system | grep blessforge || true)"
@@ -288,10 +303,113 @@ jobs:
       - name: What systemd and Docker said, if any of that failed
         if: failure()
         run: |
+          sudo systemctl status --no-pager blessforge-net.service blessforge-net.timer || true
+          sudo nft list table inet blessforge_sold || true
           sudo systemctl status --no-pager blessforge-pools.service blessforge-pools.path \
             blessforge-pools.timer blessforge-house.slice blessforge-commercial.slice || true
           sudo journalctl --no-pager -n 120 -u blessforge-pools.service -u blessforge-pools.path || true
           /usr/local/sbin/blessforge-pools show || true
           cat "$STATE/pools.env" || true
           docker ps -a || true
+          sudo dmesg | tail -40 || true
+
+  soldnet:
+    name: Sold servers, live (Docker, nftables)
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      BASE: /srv/bf-net
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            agent/requirements.txt
+            dev/requirements-test.txt
+
+      - name: Install dependencies
+        run: >-
+          pip install -r requirements.txt -r agent/requirements.txt
+          -r dev/requirements-test.txt
+
+      - name: What this machine is
+        run: |
+          command -v nft >/dev/null || { sudo apt-get update -q && sudo apt-get install -y -q nftables; }
+          docker version --format 'docker {{.Server.Version}}'
+          docker info 2>/dev/null | grep -iE 'firewall|cgroup|iptables' || true
+          nft --version
+          systemctl --version | head -1
+          uname -r
+          sudo nft list tables
+
+      - name: The installer shows what it would do, and changes nothing without root
+        run: |
+          sh deploy/net/install.sh --show | grep -E '^# ----|^(ExecStart|CapabilityBoundingSet|OnUnitActiveSec)='
+          if sh deploy/net/install.sh; then
+            echo "it installed without root"; exit 1
+          fi
+          test ! -e /usr/local/sbin/blessforge-net
+          if sudo nft list table inet blessforge_sold >/dev/null 2>&1; then
+            echo "a table was loaded without root"; exit 1
+          fi
+
+      # What else is in the kernel's firewall before, to compare with after.
+      - name: Install the firewall table (the one step that needs root)
+        run: |
+          sudo nft list tables | sort > /tmp/tables.before
+          sudo sh deploy/net/install.sh
+          sudo nft list tables | sort > /tmp/tables.after
+
+      - name: It added its own tables and touched no other
+        run: |
+          comm -13 /tmp/tables.before /tmp/tables.after | tee /tmp/tables.new
+          test -z "$(comm -23 /tmp/tables.before /tmp/tables.after)"
+          grep -qx 'table inet blessforge_sold' /tmp/tables.new
+          test -z "$(grep -v 'blessforge_sold$' /tmp/tables.new || true)"
+
+      - name: Installing again is the same as once
+        run: |
+          sudo sh deploy/net/install.sh
+          systemctl is-active blessforge-net.timer
+          systemctl is-enabled blessforge-net.service
+          sudo nft list table inet blessforge_sold | head -5
+
+      # Under the name the agent asks for, so nothing is pulled.
+      - name: Build the server runtime image from this commit
+        run: >-
+          docker build --build-arg JAVA=21
+          -t ghcr.io/chargeyxd/blessforge-runtime:java21 agent/images
+
+      - name: Two customers and the house - each customer's container tries to get out
+        run: |
+          sudo install -d -o "$(id -u)" -g "$(id -g)" "$BASE"
+          python dev/tools/live_soldnet.py --base "$BASE" --systemd
+
+      - name: Taking it out again leaves nothing behind
+        run: |
+          sudo sh deploy/net/install.sh --remove
+          test ! -e /usr/local/sbin/blessforge-net
+          test -z "$(ls /etc/systemd/system | grep blessforge-net || true)"
+          if systemctl is-active -q blessforge-net.timer; then echo "still running"; exit 1; fi
+          if sudo nft list tables | grep -q blessforge_sold; then
+            echo "a table is still loaded"; exit 1
+          fi
+
+      - name: What systemd, the firewall and Docker said, if any of that failed
+        if: failure()
+        run: |
+          sudo systemctl status --no-pager blessforge-net.service blessforge-net.timer || true
+          sudo journalctl --no-pager -n 80 -u blessforge-net.service -u blessforge-net.timer || true
+          sudo nft list ruleset || true
+          docker ps -a || true
+          docker network inspect blessforge-sold || true
           sudo dmesg | tail -40 || true

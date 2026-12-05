@@ -305,6 +305,7 @@ pat = lambda method, path: (method, policy._r(method, path, policy.ANY).pattern.
 CONFIG = [pat(m, p) for m, p in (
     ("GET", "/api/config/pools"), ("PUT", "/api/config/pools/{node_id}"),
     ("DELETE", "/api/config/pools/{node_id}"),
+    ("POST", "/api/config/pools/{node_id}/network"),
     ("GET", "/api/config/customers"), ("POST", "/api/config/customers/invite"),
     ("POST", "/api/config/allowances"), ("DELETE", "/api/config/allowances/{allowance_id}"),
     ("DELETE", "/api/config/allowances/{allowance_id}/server"))]

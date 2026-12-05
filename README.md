@@ -600,6 +600,7 @@ defaults that are right for a Linux node running Docker (`agent/config.py`).
 | `max_concurrent_installs` | `2` | Installs at once, apart from boots |
 | `memory_mode` | `"hard"` | `"soft"`: a reservation and no hard memory limit, Crafty-like. Self-hosted only, never on a node that hosts others: such a node cannot have a commercial pool, and no sold server starts on it |
 | `refuse_overcommit` | `false` | Refuse a start that commits more memory than the node has, instead of asking |
+| `sold_dns` | `["1.1.1.1", "9.9.9.9"]` | The name servers a sold server is given. Public IPv4 addresses only: the agent refuses to load with a private one, since a sold server cannot reach it |
 | `ping_host` | *(blank)* | Where player pings go. Blank: the game address, or this machine (`host.docker.internal` for an agent in a container) |
 
 ### Trying it on one box
@@ -874,6 +875,82 @@ a new password needs its "are you a person" check, and after too many wrong
 passwords passing it stands in for the wait. Only then, and only at the
 console address, are the pages allowed to load Cloudflare's script; once
 somebody has signed in the page is loaded afresh without it.
+
+### What a sold server can reach
+
+A customer runs their own code on your machine: a plugin, a mod, a jar they
+uploaded. The container already keeps that code away from the machine's files
+and from other servers' folders. This is the other half: what it can reach
+over the network.
+
+A sold server may **be reached by its players and reach the internet** (to
+download what it installs, to check a player's account). It may reach nothing
+else: not the machine it is on, on any of its addresses; not another server,
+yours or another customer's; not your home or office network, a VPN, or a
+cloud provider's metadata service (every private, link-local and reserved
+range); not IPv6; and not port 25 anywhere, so a rented server cannot be made
+to send mail. Your own servers are not changed by any of this.
+
+Two things make it so, and only one of them needs root:
+
+- **The agent** puts every sold server (and its installer) on a Docker
+  network of its own, `blessforge-sold`, with container-to-container traffic
+  off and name servers that are public (`sold_dns`). Which network a
+  container gets is decided by what the server is, never by a request, and
+  the same check that refuses a privileged container refuses a sold server
+  anywhere else. The agent makes that network itself and refuses a
+  look-alike with other settings.
+- **The owner** loads the firewall table that closes the rest, once on each
+  machine that will run sold servers:
+
+  ```
+  sh deploy/net/install.sh --show      # prints everything it would install; changes nothing
+  sudo sh deploy/net/install.sh
+  ```
+
+  It needs systemd and nftables (the `nft` command). It installs one script
+  and a systemd unit with a timer; `--remove` takes it all out. The script
+  takes no input at all: no file is read and nothing comes from the agent or
+  the panel, so the worst a compromised agent can do to it is nothing. The
+  rules are a table of their own (`inet blessforge_sold`) about one
+  interface, the sold network's bridge. Docker's rules and a firewall you
+  already run are not touched, and it holds whether Docker writes its rules
+  with iptables or nftables. The table is loaded before Docker at boot and
+  put back every minute, in case something flushes it.
+
+**The agent does not take anybody's word for it.** Before a sold server is
+installed or started it runs two throwaway containers on that network, as
+locked down as a server's, and has one try four connections: to an address
+the table refuses at once, to one it drops, to the machine itself, and to the
+other container. Only "refused, nothing, nothing, nothing" counts as closed.
+Anything else, including no table, half a table, a different firewall or a
+network that somebody changed, means **no sold server is installed or started
+on that machine**, by a customer, by the panel, or by the agent's own
+auto-start. A good answer is believed for five minutes and a bad one for
+twenty seconds.
+
+What each side is told:
+
+- **The customer**: that the server cannot be started just now and that it is
+  on your side, not theirs. Never why, and nothing about the machine.
+- **The owner**, at the config address (Memory): for each machine that sells,
+  "walled in, checked from inside *n* minutes ago", or the reason in a
+  sentence, with **Check again**. Room for a server cannot be granted on a
+  machine whose wall is not up, a machine's memory cannot be shared out by
+  an agent too old to check, and each refusal is in the audit log.
+
+What it does not do, so that nobody assumes it:
+
+- A sold server that is **already running** is not stopped when the table
+  goes missing. The timer puts the table back within a minute; until then
+  the config address says so, and nothing new starts.
+- A sold server cannot reach **its own public address** when that address is
+  a private one (a machine behind a home router). Players are not affected;
+  a plugin that calls its own server by its outside address is.
+- Customers still get **one port**, the game's. Voice chat, Bedrock and web
+  maps need ports of their own and are not open to them yet.
+- An agent on the development-only process runtime isolates nothing, and the
+  config address says that instead.
 
 ### Updating from 2.1 (Crafty)
 
@@ -1297,7 +1374,13 @@ to its rules, down to six orders racing for room for three;
 `test_pool_units.py` feeds the root-run pools script every wrong file it could
 be handed. CI also runs the pools on a real kernel (`dev/tools/live_pools.py`:
 the installer as root, the agent's own code, containers that really take
-memory, and Linux made to choose who gives way).
+memory, and Linux made to choose who gives way). And it runs two customers
+side by side for real (`dev/tools/live_soldnet.py`: the firewall installer as
+root, the agent's own code, and from inside each customer's container an
+attempt on the machine, on the other customer, on your own server and on
+private addresses, then the same with the table taken away).
+`test_soldnet.py` and `test_net_units.py` are the offline halves of that: the
+agent against a pretend Docker, and the root-run script in four shells.
 
 `TEST_DATABASE_URL=postgresql+asyncpg://...` runs the database-backed ones
 (`run_all_tests.py --database` picks them out) against a real Postgres — one that exists only for tests, because they empty

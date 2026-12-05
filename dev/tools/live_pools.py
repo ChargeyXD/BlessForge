@@ -23,6 +23,7 @@ Needs, already done by whoever runs it (the "RAM pools, live" job in
 .github/workflows/tests.yml):
 
     sudo sh deploy/pools/install.sh --state DIR     (DIR writable by this user)
+    sudo sh deploy/net/install.sh                   (it starts sold servers: agent/soldnet.py)
     docker build --build-arg JAVA=21 -t ghcr.io/chargeyxd/blessforge-runtime:java21 agent/images
 
     python3 dev/tools/live_pools.py --state DIR

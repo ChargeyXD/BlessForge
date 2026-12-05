@@ -863,6 +863,11 @@ body.statuspage #status,body.statuspage #door{position:relative;z-index:2}
 .cfg-sum.over{color:var(--danger)}
 .cfg-refusal{margin-top:10px;font-size:13px;color:var(--danger);font-weight:700}
 .cfg-refusal ul{margin:6px 0 0 18px;font-weight:400}
+.cfg-wall{margin-top:12px;padding-top:10px;border-top:2px solid var(--rule-2)}
+.cfg-wall .cfg-note{margin-top:0}
+.cfg-wall .cfg-note + .cfg-note{margin-top:6px}
+.cfg-wall .cfg-note svg{vertical-align:-2px}
+.cfg-wall .btn{margin-top:8px}
 .sp-wrap{max-width:1100px;margin:0 auto;padding:36px 20px 60px}
 .cfg-tabs{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 22px;border-bottom:var(--edge) solid var(--rule)}
 .cfg-tab{padding:9px 14px;font-weight:700;color:var(--mid);text-decoration:none;border:0;background:none;

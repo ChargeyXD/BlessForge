@@ -181,6 +181,7 @@ RULES: list[Rule] = [
     _r("GET", "/api/config/pools", ADMIN, doors=CONFIG_ONLY),
     _r("PUT", "/api/config/pools/{node_id}", ADMIN, doors=CONFIG_ONLY),
     _r("DELETE", "/api/config/pools/{node_id}", ADMIN, doors=CONFIG_ONLY),
+    _r("POST", "/api/config/pools/{node_id}/network", ADMIN, doors=CONFIG_ONLY),
     # Customers and their allowances. ADMIN is the floor: each route asks for
     # the owner, and the ones that change something for a fresh code.
     _r("GET", "/api/config/customers", ADMIN, doors=CONFIG_ONLY),
