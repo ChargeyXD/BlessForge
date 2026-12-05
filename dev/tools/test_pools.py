@@ -355,7 +355,7 @@ async def main_():
     check("...and a heap somebody typed does not move it either",
           row.limits["memory_mb"] == 6 * GB and row.limits["heap_mb"] == 7 * GB, row.limits)
     check("a server knows its machine when a node agent runs it",
-          await engine.node_of(sid) == "n2" and await engine.node_of("nope") is None)
+          await engine.node_of(sid) == "n2" and await engine.node_of(sold) == "n2")
     check("what a sold server could grow to is what is left unsold plus its own",
           await pools.ceiling(sold) == 6 * GB and await pools.ceiling("c2") == 4 * GB
           and await pools.ceiling(sid) == 6 * GB
