@@ -15,7 +15,7 @@
 #     in this file cannot put the config panel on the public one.
 #   * Keeping the private names off the internet: they answer only to the
 #     networks in BF_STAFF_NETWORKS and BF_PANEL_NETWORKS (your LAN and VPN by
-#     default). Everyone else gets the same empty answer an unknown name gets.
+#     default). Everyone else gets an empty 404, and never reaches BlessForge.
 #
 # The security headers, cookies and request checks are BlessForge's own
 # (app/surfaces.py) and are deliberately not repeated here: two copies of a
@@ -25,11 +25,12 @@
 # BlessForge believes them only from this proxy's address (TRUSTED_PROXIES in
 # docker-compose.yml). Do not add `trusted_proxies` here unless something you
 # run sits in front of Caddy.
-
 {
 	# No admin API: nothing here is reconfigured at runtime.
 	admin off
-	email {$BF_ACME_EMAIL}
+	# "email you@example.com" when BF_ACME_EMAIL is set, and nothing when it
+	# is not: Caddy refuses an `email` line with no address on it.
+	{$BF_ACME_LINE}
 }
 
 # One line for a test box with no public name: BF_TLS="tls internal" makes
@@ -42,7 +43,11 @@
 (common) {
 	import tls_mode
 	encode zstd gzip
-	header -Server
+	# Not a defence, only less to read: what is in front, and that it is a proxy.
+	header {
+		-Server
+		-Via
+	}
 	# An upload is a modpack archive; nothing else is large.
 	request_body {
 		max_size {$BF_MAX_UPLOAD:2GB}

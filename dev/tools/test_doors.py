@@ -285,6 +285,26 @@ async def run():
         check("...and not through the console's",
               await ask("GET", "/api/agent/servers", "console") == 404)
 
+        # A path that is no route anywhere must answer exactly as a route that
+        # lives at another door does, or the difference between the two reads
+        # the panel's route list out at the console.
+        owner_at = {d: sessions.get(("owner", d)) for d in ("config", "dash", "support")}
+        same = []
+        for door in ("home", "console", "config", "dash", "support"):
+            for cookie in (None, owner_at.get(door)):
+                same.append((door, bool(cookie),
+                             await ask("GET", "/api/no-such-thing", door, cookie),
+                             await ask("POST", "/api/no/such/thing", door, cookie),
+                             await ask("GET", "/api/admin/users", door, cookie)))
+        check("away from the panel, a path that exists nowhere and one that exists at "
+              "the panel get the same 404, signed in or not",
+              all(row[2:] == (404, 404, 404) for row in same),
+              str([row for row in same if row[2:] != (404, 404, 404)]))
+        check("the panel still says `sign in first` to a stranger asking for a path it has "
+              "no rule for, and `not found` once they have",
+              await ask("GET", "/api/no-such-thing", "panel") == 401
+              and await ask("GET", "/api/no-such-thing", "panel", sessions["member", "panel"]) == 404)
+
         # --- 7. requests a page of ours did not start --------------------------------
         cookie = sessions["member", "panel"]
         token = cookie.split("=", 1)[1]

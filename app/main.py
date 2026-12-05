@@ -4245,9 +4245,14 @@ async def _guarded(request: Request, call_next, door: str, method: str,
                  "error": "cross_site"}, status_code=403)
         return await call_next(request)
 
-    if permission == policy.DENY and policy.rule_for(method, path) is not None:
-        # A real route, at another door. Here it does not exist, signed in
-        # or not -- the console has no /api/admin to probe.
+    if permission == policy.DENY and (door != surfaces.PANEL
+                                      or policy.rule_for(method, path) is not None):
+        # Not at this door, signed in or not -- the console has no /api/admin
+        # to probe. And the answer is the same one whether the path is a real
+        # route at another door or no route anywhere: otherwise comparing the
+        # two answers would read the panel's route list out at the console.
+        # (The panel itself keeps "sign in first" for a path with no rule:
+        # every real route is there, so there is nothing to compare.)
         return JSONResponse({"detail": _NOT_FOUND}, status_code=404)
 
     token = _session_token(request, door)

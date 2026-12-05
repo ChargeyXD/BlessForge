@@ -22,6 +22,8 @@
 # Open https://panel.<your domain> and enter it to make the owner's account.
 # The home page and the console answer "not open yet" until that owner has
 # turned two-factor sign-in on.
+#
+# Then check it from the outside:   python3 deploy/doors/check.py --domain <your domain>
 
 name: blessforge
 
@@ -51,8 +53,9 @@ services:
       BLESSFORGE_SERVE: "private"
     networks:
       blessforge:
-        aliases: [private]
+      # Caddy knows this process as `private`, and Caddy is on `edge` only.
       edge:
+        aliases: [private]
     # Not on the host any more: Caddy is the only door.
     ports: !reset []
 
@@ -83,8 +86,10 @@ services:
     # Nothing of the house's on its disk: no download cache, no uploads, and
     # above all not /node, which holds the agent's token.
     volumes: !reset []
+    # Scratch space in memory, gone with the container. Owned by the app's
+    # user: a plain tmpfs here comes up root's, and the app could not write it.
     tmpfs:
-      - /data
+      - /data:uid=1000,gid=1000,mode=0700
       - /tmp
     ports: !reset []
     networks:
@@ -111,7 +116,8 @@ services:
     restart: unless-stopped
     environment:
       BF_DOMAIN: "${BF_DOMAIN}"
-      BF_ACME_EMAIL: "${BF_ACME_EMAIL:-}"
+      # A whole Caddyfile line, or nothing: see the Caddyfile's first block.
+      BF_ACME_LINE: "${BF_ACME_EMAIL:+email ${BF_ACME_EMAIL}}"
       BF_TLS: "${BF_TLS:-}"
       BF_PANEL_NETWORKS: "${BF_PANEL_NETWORKS:-private_ranges}"
       BF_STAFF_NETWORKS: "${BF_STAFF_NETWORKS:-private_ranges}"
@@ -134,10 +140,16 @@ networks:
   # Caddy and the two processes, and nothing else. A fixed range so Caddy's
   # address can be named in TRUSTED_PROXIES; the database and the queue stay
   # on the app's own network, where Caddy is not.
+  #
+  # ip_range is what keeps Caddy's address Caddy's: Docker hands the two
+  # processes addresses from .4 upward, and without it gives the first
+  # container to start the first free one -- .2 -- and Caddy then cannot start.
   edge:
     ipam:
       config:
         - subnet: 10.210.47.0/29
+          gateway: 10.210.47.1
+          ip_range: 10.210.47.4/30
 
 volumes:
   caddy_data:

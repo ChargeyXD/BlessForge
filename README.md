@@ -679,6 +679,24 @@ docker compose --env-file deploy/doors/.env \
     -f docker-compose.yml -f deploy/doors/docker-compose.yml up -d
 ```
 
+Then ask it whether the walls are standing. `deploy/doors/check.py` is one
+file with no dependencies; it walks the running install from the outside and
+says what held:
+
+```bash
+python3 deploy/doors/check.py --domain example.com             # from your LAN or VPN
+python3 deploy/doors/check.py --domain example.com --outside   # from anywhere else
+```
+
+Run the second one from a phone hotspot or a rented server before you trust
+"LAN and VPN only": rootless Docker and Docker Desktop hand Caddy every
+connection from one internal address, and the private names are then open to
+everyone. If `--outside` reaches them, run Caddy on the host network or on
+the machine itself. On a new install it can also walk the first run, from the
+setup code to an owner with two-factor on (`--new-install-code`; the top of
+the file says how). The same walk runs against a real Caddy and both
+processes on every push (`.github/workflows/tests.yml`).
+
 What that changes, and why (`app/surfaces.py` has the long version):
 
 - **One codebase, two processes.** `BLESSFORGE_SERVE=public` answers `home`

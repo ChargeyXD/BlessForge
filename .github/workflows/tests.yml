@@ -8,6 +8,12 @@ name: Tests
 # that start a real server and talk to it over HTTP, and the front-end
 # checks. Nothing here needs a secret, a node or the network beyond
 # installing the dependencies.
+#
+# The third job is the public install for real: the image built from this
+# commit, the compose overlay and the Caddyfile in deploy/doors, Postgres,
+# Redis and the node agent, walked from the outside by deploy/doors/check.py.
+# The suites cannot see a wrong network alias or a Caddyfile that does not
+# parse; this can.
 
 on:
   push:
@@ -107,3 +113,60 @@ jobs:
 
       - name: Run the database suites
         run: python dev/tools/run_all_tests.py --database
+
+  live:
+    name: Six addresses, live (Docker)
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      COMPOSE: >-
+        docker compose --env-file deploy/doors/.env
+        -f docker-compose.yml -f deploy/doors/docker-compose.yml
+      CHECK: python3 deploy/doors/check.py --domain bf.test --ip 127.0.0.1 --insecure
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # Under the name the compose file asks for, so nothing is pulled.
+      - name: Build the image from this commit
+        run: docker build -t ghcr.io/chargeyxd/blessforge:latest .
+
+      - name: The Caddyfile parses, with and without a certificate email
+        run: |
+          for line in "" "email ops@example.org"; do
+            docker run --rm -e BF_DOMAIN=bf.test -e "BF_ACME_LINE=$line" \
+              -v "$PWD/deploy/doors/Caddyfile:/etc/caddy/Caddyfile:ro" \
+              caddy:2 caddy validate --config /etc/caddy/Caddyfile
+          done
+
+      # Made-up names, Caddy's own certificates, a secret that dies with the job.
+      - name: Start a new six-address install
+        run: |
+          printf 'BF_DOMAIN=bf.test\nBF_TLS=tls internal\nBLESSFORGE_SECRET=%s\n' \
+            "$(openssl rand -hex 32)" > deploy/doors/.env
+          $COMPOSE up -d --wait --wait-timeout 300
+
+      - name: Walk the first run, from the setup code to an owner with two-factor
+        run: |
+          code=$(docker logs blessforge 2>&1 | grep -A3 "setup code" \
+                 | grep -oE "[a-z2-7]{5}(-[a-z2-7]{5}){3}" | head -1)
+          test -n "$code" || { echo "no setup code in the log"; exit 1; }
+          $CHECK --new-install-code "$code" --throwaway
+
+      - name: The same install again, now that it is open
+        run: $CHECK
+
+      # A range this machine is not in: the four private names must then
+      # answer nothing, and the public ones must not notice.
+      - name: The private names are shut to a network that is not listed
+        run: |
+          BF_PANEL_NETWORKS=192.0.2.0/24 BF_STAFF_NETWORKS=192.0.2.0/24 $COMPOSE up -d caddy
+          sleep 5
+          $CHECK --outside
+
+      - name: What the containers said, if any of that failed
+        if: failure()
+        run: $COMPOSE logs --no-color --tail 80
