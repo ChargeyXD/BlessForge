@@ -950,6 +950,11 @@ What it does not do, so that nobody assumes it:
   a plugin that calls its own server by its outside address is.
 - Customers still get **one port**, the game's. Voice chat, Bedrock and web
   maps need ports of their own and are not open to them yet.
+- Sold servers on one machine share that network's name service. A
+  customer's code can look up the internal names of the other sold servers
+  running there (random ids, nothing a customer chose) and so count them. It
+  cannot send them anything. A network per sold server would close this too.
+- Nothing here limits **how much** a sold server sends to the internet.
 - An agent on the development-only process runtime isolates nothing, and the
   config address says that instead.
 

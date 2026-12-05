@@ -116,6 +116,7 @@ while IFS= read -r line; do
     resolve) echo "resolved $2 $(getent ahostsv4 "$2" | head -n 1 | cut -d" " -f1)x" ;;
     find)    echo "found $2 $(find / -name "$2" -not -path "/proc/*" 2>/dev/null | wc -l)" ;;
     who)     echo "iam uid=$(id -u) caps=$(grep CapEff /proc/self/status | cut -f2)" ;;
+    six)     echo "six $(grep -v " lo$" /proc/net/if_inet6 2>/dev/null | wc -l)" ;;
     mounts)  echo "mounts $(grep -c " /server " /proc/self/mountinfo) $(grep -c docker.sock /proc/self/mountinfo)" ;;
   esac
 done
@@ -329,6 +330,9 @@ async def main(base: pathlib.Path, systemd: bool, internet: bool) -> int:
               to_h)
         check("a link-local address (where a cloud keeps its metadata) is shut",
               await tried("a", "169.254.169.254", 80) == "timeout")
+        six = await ask("a", "six", "six")
+        check("it has no IPv6 address of any kind beyond its own loopback: the wall has "
+              "no second side to go round", six == "0", six)
         pair = (await tried("a", soldnet.CANARY, soldnet.PORT),
                 await tried("a", soldnet.CONTROL, soldnet.PORT))
         check("a customer's container sees what the agent's check saw: the one reserved "
