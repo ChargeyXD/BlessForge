@@ -362,6 +362,17 @@ async def main():
               life.get("stop_command") == "stop" and life.get("stop_timeout") == 60
               and life.get("ignored_exits") == [0]
               and life.get("crash_restart_follows_autostart") is True, life)
+        check("...and almost out of memory, one of the house's servers is warned",
+              life.get("memory_guard") == "warn"
+              and life.get("memory_guard_default") == "warn", life)
+        r = await c.post(f"/api/instances/{sid}/lifecycle", json={"memory_guard": "restart"})
+        r2 = await c.post(f"/api/instances/{sid}/lifecycle", json={"memory_guard": None})
+        r3 = await c.post(f"/api/instances/{sid}/lifecycle", json={"memory_guard": "loud"})
+        check("...its owner can ask for the saved restart instead, put it back, and "
+              "nothing else is taken",
+              r.status_code == 200 and r.json().get("memory_guard") == "restart"
+              and r2.json().get("memory_guard") == "warn" and r3.status_code == 400,
+              (r.text[:200], r3.status_code))
         r = await c.post(f"/api/instances/{sid}/lifecycle", json={
             "stop_command": "/end", "stop_timeout": 240, "ignored_exits": "0, 3",
             "crash_restart": True})

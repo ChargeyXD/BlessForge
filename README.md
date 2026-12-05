@@ -869,6 +869,41 @@ never shown the machine's name, a folder on it, another server, or how much
 memory is left. Asking for somebody else's server gets the same "not found"
 as asking for one that does not exist.
 
+**A sold server's memory.** A sold server has the memory that was bought,
+not a megabyte more or less: that figure *is* its container's limit, with no
+swap beside it. Java's heap is a share of it and not an extra on top, because
+a JVM needs memory outside its heap (threads, metaspace, the JIT, native
+buffers, more with every mod), and a container whose heap is its whole limit
+is killed under load with no Java error at all. The machine's agent decides
+the share (`agent/memory.py`):
+
+- **The heap is fitted at every start**, to the largest that leaves Java its
+  room for the mods in the folder at that moment. It is set where the JVM
+  reads it: in the startup command, or in `user_jvm_args.txt` for Forge and
+  NeoForge. A larger heap is brought down, a smaller one somebody chose is
+  left alone, and a server moved to a bigger size gets the bigger heap at its
+  next start with nobody editing a flag. The first lines of the console say
+  how the memory is split.
+- **What Java takes outside the heap is bounded too**: its direct buffers to
+  the room that is left (`-XX:MaxDirectMemorySize`), and glibc to two malloc
+  arenas (every game container, yours as well).
+- **Before the limit, a warning; at the edge, a proper restart.** The agent
+  watches what each server holds that the kernel cannot take back, which is
+  not the figure with the file cache in it. With about 3% of the server left
+  the console says so. With about 1.5% left the players are told, the server
+  is stopped the way a person stops it, with its world saved, and started
+  again with a heap one step smaller.
+- **If the kernel kills it anyway** (memory taken in one gulp is gone before
+  anything can look), the server is started again by itself, its heap gives
+  one step back (down to half the server, and no further), and its console
+  and its customer's page say what happened in words they can act on. Three
+  kills in ten minutes and it stays down, as any crash loop does. Pressing
+  stop while it is down means it stays down.
+
+Your own servers keep the heap you typed and the container that follows it.
+Of the above they get the warning only, unless one asks for the saved restart
+as well (Rules, "When it is almost out of memory").
+
 Optional: [Cloudflare Turnstile](https://www.cloudflare.com/application-services/products/turnstile/).
 With `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET` set, asking for an account or
 a new password needs its "are you a person" check, and after too many wrong
@@ -1473,7 +1508,11 @@ same job ends with a customer's first day as one run
 two real processes, mail over SMTP, one customer who signs up and one who is
 invited, room given by the owner, and a real Paper server downloaded, booted
 on the closed network, pinged from outside and looked at from inside, from
-the other customer's console and from the panel.
+the other customer's console and from the panel. Before that the job does to
+a sold server what a heavy modpack does (`dev/tools/live_memory.py`): fills
+its file cache, takes its memory to within a few megabytes of the limit, then
+past it, and reads back what the JVM was really given, what the agent said
+and did, and who the kernel killed. `test_memory.py` is the offline half.
 
 `TEST_DATABASE_URL=postgresql+asyncpg://...` runs the database-backed ones
 (`run_all_tests.py --database` picks them out) against a real Postgres — one that exists only for tests, because they empty

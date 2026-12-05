@@ -29,6 +29,9 @@ name: Tests
 # a customer's whole first day as one piece (dev/tools/live_customer.py): a
 # new install, mail over SMTP, a sign-up, room given by the owner, and a real
 # Paper server downloaded, booted and looked at from inside and from outside.
+# Between the two it does to a sold server what a heavy modpack does
+# (dev/tools/live_memory.py): takes its memory to the edge, and over it. Only
+# a real kernel can say what Docker's memory reading holds and who is killed.
 
 on:
   push:
@@ -396,6 +399,9 @@ jobs:
         run: |
           sudo install -d -o "$(id -u)" -g "$(id -g)" "$BASE"
           python dev/tools/live_soldnet.py --base "$BASE" --systemd
+
+      - name: A sold server at the edge of its memory - warned, restarted, killed, back
+        run: python dev/tools/live_memory.py --base "$BASE/memory"
 
       # The panel and the agent as two real processes, from an empty database.
       - name: A customer's first day as one run - from sign-up to a real Paper server
