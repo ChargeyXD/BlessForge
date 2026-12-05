@@ -89,7 +89,7 @@ def options() -> dict[str, Any]:
     """What the console's sign-in screen needs to know before anybody has
     signed in. Nothing here is a secret."""
     return {"signup": signup_open(), "reset": links_problem() is None,
-            "turnstile": turnstile.site_key()}
+            "turnstile": turnstile.site_key(), "brand": brand()}
 
 
 def brand() -> str:

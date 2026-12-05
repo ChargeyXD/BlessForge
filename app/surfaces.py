@@ -440,9 +440,25 @@ _CSP = "; ".join([
 ])
 
 
+def _csp(door: str | None) -> str:
+    """The pages' policy at this door. One exception to "this address
+    only": with Turnstile set up, the console's pages may load Cloudflare's
+    widget (its script, and the frame it draws itself in), because that is
+    where a customer is asked whether they are a person. No other door
+    asks, so no other door allows it."""
+    if door != CONSOLE:
+        return _CSP
+    from app import turnstile
+    if not turnstile.enabled():
+        return _CSP
+    return "; ".join(
+        f"{part} {turnstile.ORIGIN}" if part.startswith("script-src ") else part
+        for part in _CSP.split("; ")) + f"; frame-src {turnstile.ORIGIN}"
+
+
 def security_headers(door: str | None, https: bool) -> dict[str, str]:
     out = {
-        "Content-Security-Policy": _CSP,
+        "Content-Security-Policy": _csp(door),
         "X-Content-Type-Options": "nosniff",
         "X-Frame-Options": "DENY",
         "Referrer-Policy": "same-origin",

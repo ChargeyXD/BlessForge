@@ -864,6 +864,65 @@ body.statuspage #status,body.statuspage #door{position:relative;z-index:2}
 .cfg-refusal{margin-top:10px;font-size:13px;color:var(--danger);font-weight:700}
 .cfg-refusal ul{margin:6px 0 0 18px;font-weight:400}
 .sp-wrap{max-width:1100px;margin:0 auto;padding:36px 20px 60px}
+.cfg-tabs{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 22px;border-bottom:var(--edge) solid var(--rule)}
+.cfg-tab{padding:9px 14px;font-weight:700;color:var(--mid);text-decoration:none;border:0;background:none;
+  cursor:pointer;border-bottom:3px solid transparent;margin-bottom:calc(var(--edge) * -1);font:inherit;font-weight:700}
+.cfg-tab:hover{color:var(--text);text-decoration:none}
+.cfg-tab[aria-current="page"]{color:var(--rose);border-bottom-color:var(--rose)}
+.cfg-table{width:100%;border-collapse:collapse;font-size:13.5px}
+.cfg-table th{text-align:left;font-family:var(--mono);font-size:10px;letter-spacing:.12em;text-transform:uppercase;
+  color:var(--faint);padding:6px 10px 8px 0;border-bottom:var(--edge) solid var(--rule);white-space:nowrap}
+.cfg-table td{padding:10px 10px 10px 0;border-bottom:1.5px solid var(--rule-2);vertical-align:middle}
+.cfg-table tr:last-child td{border-bottom:0}
+.cfg-table td.act{text-align:right;white-space:nowrap;padding-right:0}
+.cfg-table td.act .btn + .btn{margin-left:8px}
+.cfg-scroll{overflow-x:auto}
+.cfg-invite{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.cfg-invite .inp{flex:1;min-width:220px;max-width:380px}
+/* a customer's own address (views/console.js) */
+.con-top{display:flex;align-items:center;gap:14px 22px;flex-wrap:wrap;margin-bottom:26px;padding-bottom:14px;
+  border-bottom:var(--edge) solid var(--rule)}
+.con-brand{display:flex;align-items:center;gap:10px;color:var(--text);text-decoration:none}
+.con-brand:hover{text-decoration:none}
+.con-brand b{font-family:var(--brush);font-size:24px;font-weight:400;line-height:1}
+.con-nav{display:flex;gap:4px;flex:1}
+.con-tab{padding:8px 12px;font-weight:700;color:var(--mid);text-decoration:none;border-bottom:3px solid transparent}
+.con-tab:hover{color:var(--text);text-decoration:none}
+.con-tab[aria-current="page"]{color:var(--rose);border-bottom-color:var(--rose)}
+.con-who{display:flex;align-items:center;gap:12px;min-width:0}
+.con-who .muted{font-size:13px;max-width:26ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.con-grid{display:grid;gap:16px;grid-template-columns:repeat(auto-fill,minmax(300px,1fr))}
+.con-grid > .empty{grid-column:1 / -1}
+.con-line{margin:0 0 6px;font-size:14px;min-height:1.4em;overflow-wrap:anywhere}
+.con-server .btnrow,.con-room .btnrow{margin-top:12px;gap:10px}
+.con-room{border-style:dashed}
+.con-addr{display:inline-flex;align-items:center;gap:7px;border:0;background:none;padding:2px 0;color:var(--rose);
+  cursor:pointer;font:inherit;max-width:100%}
+.con-addr:hover .mono{text-decoration:underline}
+.con-addr .mono{font-family:var(--mono);font-size:13px;overflow-wrap:anywhere;text-align:left}
+.con-jobs{display:grid;gap:10px;margin-bottom:16px}
+.con-jobs:empty{display:none}
+.con-job{display:flex;align-items:center;gap:14px;padding:12px 14px;border:var(--edge) solid var(--rule);background:var(--card)}
+.con-job-words{display:flex;flex-direction:column;gap:4px;flex:1;min-width:0}
+.con-job-words .muted{font-size:12.5px}
+.con-back{display:inline-flex;align-items:center;gap:6px;margin-bottom:14px;font-weight:700;font-size:13px;text-decoration:none}
+.con-head{display:flex;gap:14px 24px;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;margin-bottom:16px}
+.con-head h2{margin:0 0 6px;display:flex;align-items:center;gap:12px;flex-wrap:wrap;overflow-wrap:anywhere}
+.con-head .btnrow{gap:10px}
+.con > .con-body > .kpis{margin-bottom:16px}
+.con > .con-body > .panel{margin-bottom:16px}
+.con-form{max-width:420px}
+.con-devices{list-style:none;margin:10px 0 0;padding:0}
+.con-devices li{display:flex;align-items:center;gap:12px;padding:10px 0;border-bottom:1.5px solid var(--rule-2)}
+.con-devices li:last-child{border-bottom:0}
+.con-devices li > div{flex:1;min-width:0}
+.con-devices li b{margin-right:8px}
+.con-devices .muted{font-size:12.5px;overflow-wrap:anywhere}
+.person-check{min-height:65px;font-size:12.5px;color:var(--faint)}
+@media (max-width:640px){
+  .con-nav{order:3;flex-basis:100%}
+  .con-who{margin-left:auto}
+}
 .stp-head{display:flex;align-items:flex-end;gap:20px;margin-bottom:26px}
 .stp-head > div{flex:1;min-width:0}
 .sp-title{font-size:clamp(36px,6vw,64px);margin:4px 0 8px;text-shadow:4px 4px 0 var(--sakura-soft)}

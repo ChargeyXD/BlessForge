@@ -824,6 +824,57 @@ one of *them*. A sold server is never started past its pool, and nothing the
 house does reaches its memory. Without the installer nothing is worse than
 before: the start is simply refused.
 
+### Customers, and the servers they are given
+
+A customer is somebody with an account at the **console** address. They are a
+different kind of account from yours and your friends': a customer cannot sign
+in at the panel, and none of you can sign in at the console.
+
+**How an account is made.** The owner invites an address from the config
+address (Customers), or, with `CUSTOMER_SIGNUP=true`, anybody may ask for one
+at the console. Either way the address is emailed a link that works once, for
+two days, and the password is chosen on the page it opens. No account and no
+password exist for an address until somebody who can read its mail has been
+there, and nobody else ever sets or sees the password. A forgotten password
+is the same: a link, good for one hour, and setting the new one signs every
+device out. The pages never say whether an address has an account. Wrong
+passwords make the next try wait (a minute at most) rather than lock a
+customer out, and each account can see and sign out the browsers it is
+signed in on.
+
+This needs mail. Any SMTP service will do: set `MAIL_FROM` and `SMTP_HOST`
+(and `SMTP_USER` / `SMTP_PASSWORD` if it wants them). Without it the console
+still signs existing customers in, and the config address says what is
+missing.
+
+**How a customer comes to have a server.** Until billing exists, by hand: at
+the config address the owner gives an account *room for one server*, of one
+size, on one machine, with a new two-factor code. That memory is taken out of
+what the machine has left to sell from that moment, whether or not the
+customer has made the server yet, so nothing is ever promised that could not
+all run at once. The customer then makes the server at the console: they
+choose its name, its kind (Paper, Fabric, ...) and its Minecraft version, and
+nothing else. Its size, its machine, its port and whose it is come from the
+room they were given. They can start, stop and restart it, read its console
+and type commands, and start it over from nothing in the same room. The owner
+can take unused room back, or end a server (both with a new code).
+
+**Who sees what.** A sold server answers its own customer, at the console
+address, and nobody else anywhere: not another customer, and not the panel,
+whose lists, searches, logs, jobs, status page and live feed do not contain
+it even for the owner. The owner sees that it exists (whose, how large, on
+which machine) at the config address, and can end it there. A customer is
+never shown the machine's name, a folder on it, another server, or how much
+memory is left. Asking for somebody else's server gets the same "not found"
+as asking for one that does not exist.
+
+Optional: [Cloudflare Turnstile](https://www.cloudflare.com/application-services/products/turnstile/).
+With `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET` set, asking for an account or
+a new password needs its "are you a person" check, and after too many wrong
+passwords passing it stands in for the wait. Only then, and only at the
+console address, are the pages allowed to load Cloudflare's script; once
+somebody has signed in the page is loaded afresh without it.
+
 ### Updating from 2.1 (Crafty)
 
 2.2 no longer drives Crafty: it runs servers through its own node agent. An
@@ -887,6 +938,13 @@ report says every server booted here.
 | `BLESSFORGE_SERVE` | `all` | Which doors this process answers: `all`, `public` (home, console), `private` (panel, config, dash, support) or a list |
 | `TRUSTED_PROXIES` | *(this machine; plus private ranges on a one-panel install)* | Addresses or networks whose `X-Forwarded-*` headers are believed. `none` believes nobody |
 | `BLESSFORGE_FIRST_RUN` | `code` with `BLESSFORGE_HOSTS`, else `default` | `default` ships `admin` / `password` with a forced change; `code` ships no account and prints a one-time setup code in the log |
+| `CUSTOMER_SIGNUP` | `false` | Whether anybody may ask for a customer account at the console address. Off, accounts are made by the owner's invitation only. Closed whatever it says while mail is not set up |
+| `MAIL_FROM` | *(empty)* | The sender of account mail: `Name <no-reply@example.com>` or a bare address. The name is what the console calls itself. With `SMTP_HOST`, "mail is set up" |
+| `SMTP_HOST` / `SMTP_PORT` | *(empty)* / `587` | The SMTP server (port `465` with `SMTP_TLS=tls`) |
+| `SMTP_TLS` | `starttls` | `starttls`, `tls` (encrypted from the first byte) or `none`. `none` is for a relay on the same machine: a name and password are never sent over it |
+| `SMTP_USER` / `SMTP_PASSWORD` | *(empty)* | If the server wants them. `SMTP_PASSWORD_FILE` is a file holding the password (a Docker secret) |
+| `TURNSTILE_SITE_KEY` / `TURNSTILE_SECRET` | *(empty)* | Cloudflare Turnstile for the console's sign-up, reset and sign-in forms. Both, or it is off |
+| `BLESSFORGE_LINK_SCHEME` | `https` | The scheme of links put in emails. `http` exists for a test rig on one machine |
 | `GAME_PORT_RANGE` | `25500-25600` | Game ports a node's edge forwards; the Port control warns outside it |
 | `CURSEFORGE_API_KEY` | — | Your CurseForge Core API key. Never commit it |
 | `CURSEFORGE_API_KEY_FILE` | — | Path to a file holding the key (a Docker secret); wins over the variable |

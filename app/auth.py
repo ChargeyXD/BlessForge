@@ -263,6 +263,9 @@ def public_user(user: dict[str, Any]) -> dict[str, Any]:
         "is_admin": user.get("role") == "admin",
         "is_owner": bool(user.get("owner")),
         "realm": user.get("realm") or "house",
+        # A customer signs in with their address, so their own console shows
+        # it back to them. A house account has a username instead.
+        "email": (user.get("email") or None) if user.get("realm") == "customer" else None,
         "two_factor": bool(user.get("two_factor")),
         # Per-server grants (app/access.py), so the front end can show a
         # server's controls to somebody whose role alone would hide them.

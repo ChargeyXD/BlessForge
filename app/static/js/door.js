@@ -9,8 +9,9 @@
    to see that a session at one address is not a session at the
    next, which is the point of having separate addresses.
 
-   The config address has its first screen: the machines' memory
-   (views/config.js).
+   The config address has its first screens: the machines' memory, and
+   customers and the room each has been given (views/config.js). The
+   console has all of its own (views/console.js).
 
    The panel address never serves this; it has the full shell.
    ============================================================ */
@@ -20,7 +21,7 @@ import { session, refreshSession, loginScreen, logout } from './auth.js';
 
 const DOORS = {
   home: ['BlessForge hosting', 'The public site is being built. Nothing can be ordered here yet.'],
-  console: ['Your servers', 'The customer console is being built.'],
+  console: ['Your servers', ''],
   config: ['Configuration', 'Memory, and later plans, prices and payment settings.'],
   dash: ['Dashboard', 'Every sold server, capacity and revenue will be shown here.'],
   support: ['Support', 'Tickets, and a customer\'s server with their consent, will be handled here.'],
@@ -43,6 +44,14 @@ async function paint() {
 
   if (session.door === 'home' || !DOORS[session.door]) {
     mount(main, card(title, line));
+    return;
+  }
+  if (session.door === 'console') {
+    // A customer's address has its own screens from the first one on: an
+    // email address instead of a username, asking for an account, and the
+    // pages an emailed link opens.
+    const { consoleDoor } = await import('./views/console.js');
+    await consoleDoor(main);
     return;
   }
   const changing = session.authenticated && session.user?.must_change_password;

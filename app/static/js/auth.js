@@ -89,9 +89,47 @@ export async function logout() {
    It is the first thing anybody sees of this app, so it carries
    the theme rather than being a centred box on a grey field.  */
 
+/* The gate itself, without a form: the sky, the torii, the fox and the
+   name over the door. The panel's sign-in fills it below; the console's
+   own screens (views/console.js) fill it with theirs. `fill` may be called
+   again to put another form on the same card. */
+export function gateFrame({ mode = 'login', name = 'BlessForge' } = {}) {
+  const node = h('div#gate', { 'data-mode': mode });
+  const fox = mascot('wave', 84, { cls: 'gate-fox' });
+  const look = (which) => { fox.src = `/assets/mascot/${which}.gif`; };
+  const sub = h('p.gate-sub');
+  const slot = h('div.gate-slot');
+  const foot = h('p.gate-foot');
+  mount(node,
+    h('div.gate-sky', { 'aria-hidden': 'true' }),
+    h('div.gate-card',
+      h('div.gate-torii', { 'aria-hidden': 'true' },
+        h('span.g-kasagi'), h('span.g-nuki'),
+        h('span.g-post.l'), h('span.g-post.r'),
+        h('span.g-rope'),
+        h('span.g-shide.a'), h('span.g-shide.b'), h('span.g-shide.c')),
+      h('div.gate-mark', { 'aria-hidden': 'true' }, fox),
+      h('h1.gate-name', name),
+      sub, slot, foot));
+  return {
+    node, slot, look,
+    fill({ line, form, footer } = {}) {
+      if (line !== undefined) mount(sub, line);
+      if (form !== undefined) mount(slot, form);
+      if (footer !== undefined) mount(foot, ...[].concat(footer ?? []));
+    },
+    shake() {
+      node.classList.remove('shaking');
+      void node.offsetWidth;                 // restart, not resume
+      node.classList.add('shaking');
+    },
+  };
+}
+
 export function loginScreen({ onSignedIn, mustChangeFor = null, setup = false } = {}) {
   const changing = !!mustChangeFor;
-  const node = h('div#gate', { 'data-mode': changing ? 'change' : setup ? 'setup' : 'login' });
+  const frame = gateFrame({ mode: changing ? 'change' : setup ? 'setup' : 'login' });
+  const { node } = frame;
 
   const err = h('div.gate-err', { role: 'alert', hidden: true });
   const user = h('input.inp', {
@@ -130,16 +168,13 @@ export function loginScreen({ onSignedIn, mustChangeFor = null, setup = false } 
   /* The mascot at the gate says what is happening without a word: waving
      while it waits, running while the password is checked, hurt when it
      was wrong, shaking its head when the account is locked. */
-  const fox = mascot('wave', 84, { cls: 'gate-fox' });
-  const look = (name) => { fox.src = `/assets/mascot/${name}.gif`; };
+  const { look } = frame;
 
   const fail = (message, locked = false) => {
     err.textContent = message;
     err.hidden = false;
     look(locked ? 'shake' : 'hurt');
-    node.classList.remove('shaking');
-    void node.offsetWidth;                 // restart, not resume
-    node.classList.add('shaking');
+    frame.shake();
   };
 
   const enter = (data) => {
@@ -290,7 +325,7 @@ export function loginScreen({ onSignedIn, mustChangeFor = null, setup = false } 
       err,
       submit);
   // The form's place on the card: the code step replaces it there.
-  const slot = h('div.gate-slot', form);
+  const { slot } = frame;
 
   if (changing) {
     pass.placeholder = 'Current password';
@@ -303,33 +338,22 @@ export function loginScreen({ onSignedIn, mustChangeFor = null, setup = false } 
     again.setAttribute('aria-label', 'Confirm the password');
   }
 
-  mount(node,
-    h('div.gate-sky', { 'aria-hidden': 'true' }),
-    h('div.gate-card',
-      h('div.gate-torii', { 'aria-hidden': 'true' },
-        h('span.g-kasagi'), h('span.g-nuki'),
-        h('span.g-post.l'), h('span.g-post.r'),
-        h('span.g-rope'),
-        h('span.g-shide.a'), h('span.g-shide.b'), h('span.g-shide.c')),
-      h('div.gate-mark', { 'aria-hidden': 'true' }, fox),
-      h('h1.gate-name', 'BlessForge'),
-      h('p.gate-sub',
-        changing
-          ? `Set a password for ${mustChangeFor}. This one cannot be skipped.`
-          : setup ? 'A new install. Make the owner account.' : 'Shrine of servers'),
-      slot,
-      changing
-        ? h('p.gate-foot',
-          'At least 10 characters. It cannot be the default.')
-        : setup ? h('p.gate-foot',
-          'The setup code was printed in the server log when BlessForge started. ',
-          h('br'),
-          'The password needs at least 10 characters.')
-        : h('p.gate-foot',
+  frame.fill({
+    line: changing
+      ? `Set a password for ${mustChangeFor}. This one cannot be skipped.`
+      : setup ? 'A new install. Make the owner account.' : 'Shrine of servers',
+    form,
+    footer: changing
+      ? ['At least 10 characters. It cannot be the default.']
+      : setup ? [
+        'The setup code was printed in the server log when BlessForge started. ',
+        h('br'),
+        'The password needs at least 10 characters.']
+        : [
           'No account? There is no sign-up — an admin makes accounts. ',
           h('br'),
-          'Forgotten it? An admin can set you a new one.')),
-  );
+          'Forgotten it? An admin can set you a new one.'],
+  });
 
   // Focus the first thing you would type in, once the screen exists.
   setTimeout(() => (changing ? pass : setup ? code : user).focus(), 60);

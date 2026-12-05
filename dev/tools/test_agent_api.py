@@ -308,11 +308,16 @@ async def main():
             deadline = time.time() + 5
             while time.time() < deadline and not any("ran: say polled" in ln for ln in got):
                 f = await asyncio.wait_for(frame(), 5)
+                frames.append(f)
                 if f["event"] == "reset":
                     break
                 got += f.get("lines") or []
             check("...then only the lines after the last one it sent, with the ring full",
                   any("ran: say polled" in ln for ln in got) and len(got) <= 3, got)
+            said = [f["running"] for f in frames if "running" in f]
+            check("whether it is running is said once, when it is news, and not repeated "
+                  "from memory on every frame of lines", said == [True],
+                  [{k: v for k, v in f.items() if k != "lines"} for f in frames])
         stats = (await c.get(f"/api/instances/{sid}/stats")).json()
         check("stats come from the node: running, with the player who joined",
               stats.get("running") and stats.get("online") == 1, stats)

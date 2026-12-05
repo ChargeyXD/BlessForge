@@ -1,17 +1,23 @@
 /* ============================================================
    config — the owner's address.
 
-   One thing lives here so far: how each machine's memory is
+   Two things live here so far. How each machine's memory is
    shared between your own servers and the ones that are sold
-   (app/pools.py). Plans, prices, payment settings and staff
-   join it later.
+   (app/pools.py), and the customers: who has an account, and the
+   room each has been given to make a server in
+   (app/allowances.py). Plans, prices, payment settings and staff
+   join them later; until billing exists, giving room by hand is
+   how a customer comes to have a server.
 
-   The split decides whose memory is whose, so changing it asks
-   for a new code from the authenticator app every time, and the
-   machine's size is never typed: its agent is asked.
+   The split decides whose memory is whose, and an allowance
+   promises some of it away, so changing either asks for a new
+   code from the authenticator app every time. A machine's size
+   is never typed: its agent is asked.
    ============================================================ */
 
-import { h, hl, mount, icon, api, toast, toastError, modal, field, pill, bar } from '../core.js';
+import {
+  h, hl, mount, icon, api, toast, toastError, modal, field, pill, bar, ago,
+} from '../core.js';
 
 const gb = (mb) => `${(Number(mb || 0) / 1024).toFixed(1).replace(/\.0$/, '')} GB`;
 const toMb = (value) => Math.round(Number(value) * 1024);
@@ -227,8 +233,239 @@ function machine(n, repaint) {
         }, hl(), h('span', 'Remove the split')) : null)));
 }
 
-export async function configView(host, { who, signOut }) {
-  const repaint = () => configView(host, { who, signOut });
+/* --- customers, and the room each has been given -------------- */
+
+/* One form for the three things that need a fresh code: it asks for the
+   code (and whatever else `fields` holds), sends, and says why not in
+   place. A 401 means the session ended while the form was open. */
+function codedForm({ title, lead, fields = [], button, danger, send, done, repaint }) {
+  let code = '';
+  let busy = false;
+  const problem = h('div');
+  const { close: shut } = modal({
+    title,
+    body: h('div.adm-form',
+      lead ? h('p.muted', { style: { fontSize: '13px', marginBottom: '12px' } }, lead) : null,
+      ...fields,
+      codeField((value) => { code = value; }),
+      problem),
+    footer: h('div.btnrow',
+      h('button.btn.ghost', { onclick: () => shut() }, h('span', 'Cancel')),
+      h(`button.btn.${danger ? 'danger' : 'primary'}`, {
+        onclick: async () => {
+          if (busy) return;
+          busy = true;
+          try {
+            const answer = await send(code);
+            toast(done(answer), 'ok');
+            shut();
+            repaint();
+          } catch (e) {
+            if (e?.status === 401) { shut(); repaint(); return; }
+            show(problem, e);
+          } finally { busy = false; }
+        },
+      }, hl(), h('span', button))),
+  });
+}
+
+function grantForm(customer, data, machines, repaint) {
+  const sellable = machines.filter((n) => n.commercial_mb > 0);
+  if (!sellable.length) {
+    modal({
+      title: 'Nothing to give yet',
+      body: h('p', 'No machine has memory set aside to sell. Share a machine\'s memory '
+        + 'out under Memory first; what is left to sell there is what can be given.'),
+    });
+    return;
+  }
+  const free = (n) => n.pools.commercial.free_mb;
+  const v = { node: (sellable.find((n) => free(n) >= data.sizes.min_mb) || sellable[0]).node,
+    gb: 4, note: '' };
+  const room = h('p.cfg-sum.tnum');
+  const sums = () => {
+    const n = sellable.find((x) => x.node === v.node);
+    const left = free(n) - toMb(v.gb);
+    room.textContent = left >= 0
+      ? `Left to sell on ${n.name} afterwards: ${gb(left)}`
+      : `${n.name} has only ${gb(free(n))} left to sell.`;
+    room.classList.toggle('over', left < 0);
+  };
+  codedForm({
+    title: `Give ${customer.email} room for a server`,
+    lead: 'Room for one server of this size on this machine. The memory is kept for '
+      + 'them from now on, whether or not they have made the server yet.',
+    fields: [
+      field('Machine', h('select.inp', {
+        onchange: (e) => { v.node = e.target.value; sums(); },
+      }, ...sellable.map((n) => h('option', { value: n.node, selected: n.node === v.node },
+        `${n.name} (${gb(free(n))} left to sell)`)))),
+      field('Memory (GB)', h('input.inp', {
+        type: 'number', step: '0.5', min: String(data.sizes.min_mb / 1024),
+        max: String(data.sizes.max_mb / 1024), value: String(v.gb),
+        oninput: (e) => { v.gb = e.target.value; sums(); },
+      }), 'The whole of what the server may use, as the customer will see it.'),
+      room,
+      field('Note (optional)', h('input.inp', {
+        type: 'text', maxlength: 200, oninput: (e) => { v.note = e.target.value; },
+      }), 'For you. The customer does not see it.'),
+    ],
+    button: 'Give the room',
+    send: (code) => api.post('/api/config/allowances', {
+      customer_id: customer.id, node: v.node, memory_mb: toMb(v.gb), note: v.note, code,
+    }),
+    done: (res) => `${customer.email} has room for a ${gb(res.allowance.memory_mb)} server`,
+    repaint,
+  });
+  sums();
+}
+
+function takeBackForm(a, repaint) {
+  codedForm({
+    title: `Take back ${gb(a.memory_mb)} from ${a.email}?`,
+    lead: `Nothing has been made in it. The memory goes back to what ${a.node_name} `
+      + 'has left to sell.',
+    button: 'Take it back', danger: true,
+    send: (code) => api.del(`/api/config/allowances/${a.id}`, { body: { code } }),
+    done: () => 'Taken back',
+    repaint,
+  });
+}
+
+function endServerForm(a, repaint) {
+  let typed = '';
+  codedForm({
+    title: `End ${a.server_name}?`,
+    lead: `${a.email}'s server is stopped and deleted, with its world and every file `
+      + 'in it. This cannot be undone. Their room stays, empty, until you take it back.',
+    fields: [
+      field(`Type ${a.server_name} to confirm`, h('input.inp', {
+        type: 'text', autocomplete: 'off', placeholder: a.server_name,
+        oninput: (e) => { typed = e.target.value; },
+      })),
+    ],
+    button: 'End the server', danger: true,
+    send: (code) => api.del(`/api/config/allowances/${a.id}/server`,
+      { body: { confirm: typed, code } }),
+    done: () => `${a.server_name} is gone`,
+    repaint,
+  });
+}
+
+function inviteRow(data, repaint) {
+  const cannot = data.signup.problem;
+  const address = h('input.inp', {
+    type: 'email', placeholder: 'their@address', autocomplete: 'off',
+    'aria-label': 'The address to invite', disabled: !!cannot,
+  });
+  const send = h('button.btn.primary', { type: 'submit', disabled: !!cannot },
+    hl(), icon('send', 14), h('span', 'Send the invitation'));
+  return h('form.cfg-invite', {
+    onsubmit: async (e) => {
+      e.preventDefault();
+      if (!address.value.trim()) { address.focus(); return; }
+      send.classList.add('busy');
+      try {
+        const sent = await api.post('/api/config/customers/invite',
+          { email: address.value.trim() });
+        toast(`A link to make an account is on its way to ${sent.email}. It works for `
+          + 'two days.', 'ok');
+        address.value = '';
+        repaint();
+      } catch (ex) {
+        toastError(ex, 'The invitation was not sent');
+      } finally { send.classList.remove('busy'); }
+    },
+  }, address, send);
+}
+
+function mailNote(mail) {
+  if (!mail.configured) return h('div.note.warn', mail.problem || 'Mail is not set up.');
+  if (mail.retrying) {
+    return h('div.note.warn',
+      `${plural(mail.retrying, 'mail')} could not be sent and will be tried again.`
+      + (mail.last_error ? ` The mail server said: ${mail.last_error}` : ''));
+  }
+  return null;
+}
+
+async function customersTab(body, repaint) {
+  const [data, pools] = await Promise.all([
+    api.get('/api/config/customers'),
+    api.get('/api/config/pools').catch(() => ({ nodes: [] })),
+  ]);
+  const signup = data.signup;
+  const door = signup.open ? 'Anyone can ask for an account at the console address.'
+    : signup.switch ? `New accounts are switched on, but closed for now: ${signup.problem}`
+      : 'New accounts are by invitation only (CUSTOMER_SIGNUP is off).';
+
+  const people = data.customers.length ? h('div.cfg-scroll', h('table.cfg-table',
+    h('thead', h('tr', h('th', 'Customer'), h('th', 'Joined'), h('th', 'Last signed in'),
+      h('th', 'Holds'), h('th', ''))),
+    h('tbody', ...data.customers.map((c) => h('tr',
+      h('td', h('b', c.email), c.display && c.display !== c.handle
+        ? h('div.muted', { style: { fontSize: '12.5px' } }, c.display) : null,
+      c.disabled ? pill('disabled', 'bad') : null),
+      h('td', ago(c.created)),
+      h('td', c.last_login ? ago(c.last_login) : 'never'),
+      h('td.tnum', c.allowances
+        ? `${plural(c.servers, 'server')} · room for ${c.allowances} (${gb(c.allowance_mb)})`
+        : 'nothing yet'),
+      h('td.act', h('button.btn.sm', {
+        onclick: () => grantForm(c, data, pools.nodes || [], repaint),
+      }, hl(), icon('plus', 14), h('span', 'Give room'))))))))
+    : h('p.muted', { style: { margin: '0' } },
+      'Nobody yet. Invite somebody above; they appear here once they have opened the '
+      + 'link and chosen a password.');
+
+  const rooms = data.allowances.length ? h('div.cfg-scroll', h('table.cfg-table',
+    h('thead', h('tr', h('th', 'Customer'), h('th', 'Machine'), h('th', 'Memory'),
+      h('th', 'Server'), h('th', 'Given'), h('th', ''))),
+    h('tbody', ...data.allowances.map((a) => h('tr',
+      h('td', a.email, a.note
+        ? h('div.muted', { style: { fontSize: '12.5px' } }, a.note) : null),
+      h('td', a.node_name),
+      h('td.tnum', gb(a.memory_mb)),
+      h('td', a.used ? (a.server_name || 'a server') : h('span.muted', 'not made yet')),
+      h('td', ago(a.created)),
+      h('td.act', a.used
+        ? h('button.btn.sm.danger', { onclick: () => endServerForm(a, repaint) },
+          hl(), h('span', 'End its server'))
+        : h('button.btn.sm.ghost', { onclick: () => takeBackForm(a, repaint) },
+          hl(), h('span', 'Take back'))))))))
+    : h('p.muted', { style: { margin: '0' } },
+      'No room has been given to anybody yet.');
+
+  mount(body,
+    h('div.cfg-head', h('div',
+      h('h2', 'Customers'),
+      h('p.muted', 'Who has an account at the console address, and the room each has '
+        + 'been given to make a server in. They never see your own servers, and the '
+        + 'panel never sees theirs.'))),
+    h('div.cfg-list',
+      mailNote(data.mail),
+      h('div.panel',
+        h('header', icon('send', 15), h('h3', 'Invite somebody')),
+        h('div.pad',
+          inviteRow(data, repaint),
+          h('p.cfg-note', signup.problem
+            ? `No link can be sent yet: ${signup.problem}`
+            : 'They are emailed a link, and choose their own password on the page it '
+              + 'opens. You never see or set it.'),
+          h('p.cfg-note', door))),
+      h('div.panel',
+        h('header', icon('users', 15), h('h3', 'Accounts'),
+          h('span.sp', String(data.customers.length))),
+        h('div.pad', people)),
+      h('div.panel',
+        h('header', icon('box', 15), h('h3', 'Room given'),
+          h('span.sp', String(data.allowances.length))),
+        h('div.pad', rooms))));
+}
+
+/* --- memory ---------------------------------------------------- */
+
+async function memoryTab(body, repaint) {
   let data;
   try {
     data = await api.get('/api/config/pools');
@@ -236,19 +473,50 @@ export async function configView(host, { who, signOut }) {
     toastError(e, 'Could not read the machines');
     data = { nodes: [] };
   }
-  mount(host, h('div.sp-wrap',
-    h('div.cfg-head',
-      h('div',
-        h('h2', 'Memory'),
-        h('p.muted',
-          'How each machine\'s memory is shared between your own servers and the ones '
-          + 'that are sold. Neither side can take the other\'s.')),
-      h('div.btnrow',
-        h('span.muted', { style: { fontSize: '13px' } }, `Signed in as ${who}`),
-        h('button.btn.ghost.sm', { onclick: signOut }, hl(), h('span', 'Sign out')))),
+  mount(body,
+    h('div.cfg-head', h('div',
+      h('h2', 'Memory'),
+      h('p.muted',
+        'How each machine\'s memory is shared between your own servers and the ones '
+        + 'that are sold. Neither side can take the other\'s.'))),
     data.nodes.length
       ? h('div.cfg-list', ...data.nodes.map((n) => machine(n, repaint)))
       : h('div.empty', h('h3', 'No machines yet'),
         h('p', 'Register a machine at the panel address first. It shows up here to be '
-          + 'shared out.'))));
+          + 'shared out.')));
+}
+
+const TABS = [
+  ['memory', 'Memory', '#/', memoryTab],
+  ['customers', 'Customers', '#/customers', customersTab],
+];
+
+let listening = false;
+
+export async function configView(host, { who, signOut }) {
+  const repaint = () => configView(host, { who, signOut });
+  if (!listening) {
+    listening = true;
+    window.addEventListener('hashchange', repaint);
+  }
+  const wanted = location.hash.replace(/^#\/?/, '').split('/')[0];
+  const tab = TABS.find((t) => t[0] === wanted) || TABS[0];
+  const body = h('div');
+  mount(host, h('div.sp-wrap',
+    h('div.cfg-head',
+      h('nav.cfg-tabs', { 'aria-label': 'Sections', style: { margin: '0', border: '0' } },
+        ...TABS.map(([key, label, hash]) => h('a.cfg-tab', {
+          href: hash, 'aria-current': key === tab[0] ? 'page' : null,
+        }, label))),
+      h('div.btnrow',
+        h('span.muted', { style: { fontSize: '13px' } }, `Signed in as ${who}`),
+        h('button.btn.ghost.sm', { onclick: signOut }, hl(), h('span', 'Sign out')))),
+    body));
+  try {
+    await tab[3](body, repaint);
+  } catch (e) {
+    if (e?.status === 401) { location.reload(); return; }
+    mount(body, h('div.empty', h('h3', 'That could not be shown'),
+      h('p', e?.message || 'Something went wrong.')));
+  }
 }

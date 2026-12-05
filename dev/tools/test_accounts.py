@@ -174,7 +174,8 @@ async def main_():
           accounts.signup_open() is False)
     config.CUSTOMER_SIGNUP = True
     check("...even with the switch on", accounts.signup_open() is False
-          and accounts.options() == {"signup": False, "reset": False, "turnstile": None})
+          and accounts.options() == {"signup": False, "reset": False, "turnstile": None,
+                                     "brand": "BlessForge"})
     r = await raised(accounts.request_signup("new@example.com", ip="198.51.100.1"))
     check("asking for an account is refused, and nothing is written",
           r and r[0] == 503 and not await rows(AccountToken) and not await rows(OutboundMail), r)
@@ -186,7 +187,8 @@ async def main_():
     config.MAIL_FROM = "Fox Hosting <no-reply@fox.example>"
     config.CUSTOMER_SIGNUP = False
     check("with mail but the switch off, new accounts are closed and resets are possible",
-          accounts.options() == {"signup": False, "reset": True, "turnstile": None})
+          accounts.options() == {"signup": False, "reset": True, "turnstile": None,
+                                 "brand": "Fox Hosting"})
     config.CUSTOMER_SIGNUP = True
     check("with both, they are open", accounts.signup_open() is True)
 
@@ -612,6 +614,10 @@ async def main_():
         sam.scope = {"all": True, "servers": ["srv-theirs"], "racks": ["r1"]}
     tok, _ = await auth.start_session(me, door="console")
     live = await auth.session_user(tok, "console")
+    check("a customer's own session carries their address; a house account's has none",
+          auth.public_user(live)["email"] == live["email"] and "@" in live["email"]
+          and auth.public_user(await auth.find_user("chief"))["email"] is None,
+          auth.public_user(live).get("email"))
     check("whatever a customer's row says, they hold nothing in general",
           auth.effective_permissions(live) == set() and not auth.may(live, "server.create"))
     check("...on their own server only what a customer can hold (no tuning, no deleting)",
@@ -644,7 +650,8 @@ async def main_():
 
         status, body, _ = await call("GET", "/api/account/options")
         check("the console says what it offers", status == 200
-              and body == {"signup": True, "reset": True, "turnstile": None}, body)
+              and body == {"signup": True, "reset": True, "turnstile": None,
+                           "brand": "Fox Hosting"}, body)
         seen = [(await call(m, p, d, None, {"email": "x@example.com", "token": "t" * 43,
                                               "password": PW}))[0]
                 for d in ("home", "panel", "config", "dash", "support")
@@ -723,6 +730,20 @@ async def main_():
         status, body, _ = await call("GET", "/api/account/options")
         check("with Turnstile set up the console hands out the site key (never the secret)",
               body["turnstile"] == "site-key" and "secret" not in repr(body))
+        page = await http.get("/", headers={"host": HOSTS["console"]})
+        policy_ = page.headers.get("content-security-policy", "")
+        check("...and only then may the console's pages load Cloudflare's widget",
+              "script-src 'self' https://challenges.cloudflare.com" in policy_
+              and "frame-src https://challenges.cloudflare.com" in policy_, policy_)
+        elsewhere = [(await http.get("/", headers={"host": HOSTS[d]}))
+                     .headers.get("content-security-policy", "")
+                     for d in ("home", "panel", "config", "dash", "support")]
+        check("...and no other address may",
+              all(e and "cloudflare" not in e for e in elsewhere), elsewhere)
+        check("an answer from the API stays inert there",
+              "cloudflare" not in (await http.get(
+                  "/api/account/options", headers={"host": HOSTS["console"]}))
+              .headers.get("content-security-policy", ""))
         status, body, _ = await call("POST", "/api/auth/login",
                                      body={"email": "kim@example.com", "password": PW})
         check("the wait now offers the challenge", status == 429 and body["challenge"] is True, body)

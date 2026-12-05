@@ -1875,7 +1875,12 @@ async def console_stream(server_id: str, request: Request,
     the in-memory engine, are still diffed.
 
     Whether the server is running is watched on its own clock beside the
-    lines, so output never waits behind it.
+    lines, so output never waits behind it. A frame says `running` only when
+    that has just changed: the watch looks every few seconds, and repeating
+    its last answer on every frame of lines told a browser "stopped" for
+    those seconds after a start -- over the top of the page that had just
+    started it. Output from a server last seen stopped makes the watch look
+    again at once.
     """
     if source not in ("auto", "buffer", "file"):
         raise HTTPException(400, "source must be auto, buffer or file")
@@ -1883,16 +1888,28 @@ async def console_stream(server_id: str, request: Request,
 
     async def stream():
         status = {"running": None, "changed": False}
+        look_now = asyncio.Event()
 
         async def watch_running():
             while True:
+                look_now.clear()
                 try:
                     running = bool((await engine.get_stats(server_id)).get("running"))
                 except Exception:
                     running = False
                 if running != status["running"]:
                     status.update(running=running, changed=True)
-                await asyncio.sleep(config.CONSOLE_STATS_EVERY)
+                try:
+                    await asyncio.wait_for(look_now.wait(), config.CONSOLE_STATS_EVERY)
+                except asyncio.TimeoutError:
+                    pass
+
+        def said() -> dict:
+            """`running`, for a frame, when it is news."""
+            if not status["changed"]:
+                return {}
+            status["changed"] = False
+            return {"running": status["running"]}
 
         watcher = asyncio.create_task(watch_running())
         cursor: int | None = None       # the newest numbered line sent
@@ -1932,14 +1949,14 @@ async def console_stream(server_id: str, request: Request,
 
                 if reset:
                     yield f"data: {json.dumps({'event': 'reset'})}\n\n"
+                if fresh and not reset and status["running"] is False:
+                    look_now.set()
                 if fresh or status["changed"]:
-                    status["changed"] = False
                     idle = 0
                     if fresh:
                         delay = config.CONSOLE_POLL_FAST
                     yield "data: " + json.dumps({
-                        "event": "lines", "lines": fresh,
-                        "running": status["running"], "source": used,
+                        "event": "lines", "lines": fresh, **said(), "source": used,
                     }) + "\n\n"
                 else:
                     idle += 1
@@ -1949,8 +1966,7 @@ async def console_stream(server_id: str, request: Request,
                     if idle * delay >= 15:
                         idle = 0
                         yield "data: " + json.dumps({
-                            "event": "idle", "running": status["running"],
-                            "source": used,
+                            "event": "idle", **said(), "source": used,
                         }) + "\n\n"
                 await asyncio.sleep(delay)
         except asyncio.CancelledError:
