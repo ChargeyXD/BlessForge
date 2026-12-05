@@ -352,13 +352,20 @@ def test_pieces():
                                 "host": "timeout", "peer": "timeout"} | over)
     check("a wall is exactly: the one address refused, its neighbour dropped, the machine "
           "silent, the other container silent", says()[0] is True)
+    check("...or the other container not even found: where the kernel filters the bridge "
+          "itself its hardware address is never learned, and the try ends as no route",
+          says(peer="unreachable")[0] is True)
     words = ("open", "refused", "timeout", "unreachable")
+    walls = {("refused", "timeout", "timeout", "timeout"),
+             ("refused", "timeout", "timeout", "unreachable")}
     others = [dict(canary=c, control=k, host=h, peer=p)
               for c in words for k in words for h in words for p in words
-              if (c, k, h, p) != ("refused", "timeout", "timeout", "timeout")]
+              if (c, k, h, p) not in walls]
     check(f"...and every one of the other {len(others)} answers is not, nor is no answer",
-          len(others) == 255 and not any(says(**o)[0] for o in others)
+          len(others) == 254 and not any(says(**o)[0] for o in others)
           and soldnet.verdict(None)[0] is False)
+    check("the machine itself is held to silence alone: no route to it is not the table",
+          says(host="unreachable")[0] is False)
     check("the reason says which: no table (a network that refuses everything, or drops "
           "everything, is not the table), the machine reachable, a neighbour reachable",
           "not loaded" in says(canary="timeout")[1]
@@ -366,7 +373,9 @@ def test_pieces():
           and "deploy/net/install.sh" in says(canary="unreachable")[1]
           and "this machine itself" in says(host="refused")[1]
           and "this machine itself" in says(host="open")[1]
-          and "another" in says(peer="refused")[1], says(peer="refused"))
+          and "another" in says(peer="refused")[1]
+          and "ended as: refused" in says(peer="refused")[1]
+          and "ended as: open" in says(host="open")[1], says(peer="refused"))
 
 
 # --- 2. the spec ----------------------------------------------------------------------------
@@ -599,6 +608,23 @@ async def test_state():
     await asyncio.sleep(0.05)
     check("...and one that goes wrong is an answer too, never an exception nobody reads",
           rt4.soldnet.peek()["closed"] is False)
+
+    # An agent that stops while a look is half done waits for it: the look
+    # removes its two containers at its end, and not if it is cut short.
+    rt5 = CannedRuntime(docker_cfg("state5"))
+    rt5.gate = asyncio.Event()
+    rt5.soldnet.look_soon()
+    await asyncio.sleep(0.02)
+    stopping = asyncio.create_task(rt5.soldnet.settle())
+    await asyncio.sleep(0.05)
+    held = not stopping.done() and rt5.probes == 1
+    rt5.gate.set()
+    await asyncio.wait_for(stopping, 5)
+    check("an agent that is stopping waits for a look that is under way, and has its answer",
+          held and rt5.soldnet.peek()["closed"] is True, (held, rt5.soldnet.peek()))
+    await asyncio.wait_for(rt5.soldnet.settle(), 1)
+    await asyncio.wait_for(CannedRuntime(docker_cfg("state6")).soldnet.settle(), 1)
+    check("...and with none under way, or none ever started, it does not wait at all", True)
 
 
 # --- 5. the real runtime, against Docker's API ------------------------------------------------

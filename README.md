@@ -922,7 +922,8 @@ Two things make it so, and only one of them needs root:
 installed or started it runs two throwaway containers on that network, as
 locked down as a server's, and has one try four connections: to an address
 the table refuses at once, to one it drops, to the machine itself, and to the
-other container. Only "refused, nothing, nothing, nothing" counts as closed.
+other container. Only "refused, nothing, nothing, nothing" counts as closed
+(for the other container, "not even found" is nothing too).
 Anything else, including no table, half a table, a different firewall or a
 network that somebody changed, means **no sold server is installed or started
 on that machine**, by a customer, by the panel, or by the agent's own

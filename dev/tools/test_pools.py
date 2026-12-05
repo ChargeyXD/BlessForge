@@ -670,6 +670,23 @@ async def main_():
               any(not ok and "closed network" in d for ok, d in await audit_lines()))
         status, body = await call("POST", "/api/config/pools/n3/network", "config", cfg)
         check("...and asked to look, it is said to be too old or away", status == 503, body)
+        # What an agent says is shown to the owner and written to the log:
+        # only the known words of it, each as what it is used as.
+        agent3.network = {"closed": "yes", "enforced": None, "why": "a\nb " + "x" * 900,
+                          "checked": "now", "outside": -4, "html": "<b>", "extra": {"k": 1}}
+        status, body = await call("GET", "/api/config/pools", "config", cfg)
+        n3 = next((n for n in body.get("nodes", []) if n["node"] == "n3"), {})
+        net = n3.get("network") or {}
+        check("an agent's report is reduced to the five things it may say: a closed that is "
+              "not exactly true is not closed, and nothing else rides along",
+              sorted(net) == ["checked", "closed", "enforced", "outside", "why"]
+              and net["closed"] is False and net["enforced"] is True
+              and net["checked"] is None and net["outside"] == 0
+              and len(net["why"]) == 300 and "\n" not in net["why"], net)
+        status, body = await call("POST", "/api/config/pools/n3/network", "config", cfg)
+        check("...the same when it is asked to look",
+              status == 200 and sorted(body["network"]) == sorted(net)
+              and body["network"]["closed"] is False, body)
         agent3.network = {"closed": True, "enforced": True, "why": "checked",
                           "checked": 3.0, "outside": 0}
 

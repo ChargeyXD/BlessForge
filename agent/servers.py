@@ -927,6 +927,10 @@ class Supervisor:
         """The agent is stopping. Docker servers are let go and keep running
         (the next agent re-adopts them); a process runtime's children would
         die with the agent, so those are stopped properly first."""
+        if self.soldnet is not None:
+            # A look at the closed network that is half done: let it finish
+            # and take its two containers away with it.
+            await self.soldnet.settle()
         for srv in list(self.servers.values()):
             running = srv.running
             if running is None:

@@ -314,11 +314,15 @@ async def main(base: pathlib.Path, systemd: bool, internet: bool) -> int:
         to_b = {"its address": await tried("a", ip["b"], ports["b"]),
                 "its published port, by the machine's address": await tried("a", mine, ports["b"]),
                 "its published port, by the gateway": await tried("a", gateway, ports["b"])}
+        # Directly, on the bridge they share: silence, or (where the kernel
+        # filters the bridge itself) not even found. Never an answer.
         check("the other customer's server cannot be reached: not directly, not through "
-              "its published port", set(to_b.values()) == {"timeout"}, to_b)
+              "its published port",
+              to_b["its address"] in soldnet.SHUT
+              and {v for k, v in to_b.items() if k != "its address"} == {"timeout"}, to_b)
+        back = (await tried("b", ip["a"], ports["a"]), await tried("b", mine, ports["a"]))
         check("...and the same the other way round",
-              await tried("b", ip["a"], ports["a"]) == "timeout"
-              and await tried("b", mine, ports["a"]) == "timeout")
+              back[0] in soldnet.SHUT and back[1] == "timeout", back)
         to_h = {"its address": await tried("a", ip["h"], ports["h"]),
                 "its published port": await tried("a", mine, ports["h"])}
         check("the house's server cannot be reached either", set(to_h.values()) == {"timeout"},
@@ -430,6 +434,13 @@ async def main(base: pathlib.Path, systemd: bool, internet: bool) -> int:
               f"{adopted} {where}")
         check("...and reports nothing outside the wall", again.sold_network()["outside"] == 0)
         sup = again
+        # That report set the new agent looking at the network. Stopping
+        # waits for the look, and the look takes its containers with it.
+        await sup.shutdown()
+        left = sh("docker", "ps", "-a", "--format", "{{.Names}}").stdout.split()
+        check("an agent that stops in the middle of a look leaves neither of its two "
+              "containers behind",
+              not [n for n in left if soldnet.PROBE_UUID in n or soldnet.PEER_UUID in n], left)
     finally:
         listener.close()
         for sid in ids.values():

@@ -498,9 +498,28 @@ async def node_live(node_id: str, timeout: float = 5) -> dict | None:
             "agent": report, "running": running,
             # The closed network sold servers run on (agent/soldnet.py), as
             # the agent knows it now. None from an agent that has not got one.
-            "network": sysinfo["sold_network"]
-            if isinstance(sysinfo.get("sold_network"), dict) else None,
+            "network": _network_report(sysinfo.get("sold_network")),
             "agent_version": sysinfo.get("agent_version")}
+
+
+def _network_report(got) -> dict | None:
+    """An agent's word on its closed network, reduced to what the panel
+    uses, each in the type it is used as. It is shown to the owner and
+    written to the audit log, so nothing else an agent might send rides
+    along, and "closed" is only ever the literal true: anything else an
+    agent says there is not closed."""
+    if not isinstance(got, dict) or "closed" not in got:
+        return None
+    closed = got.get("closed")
+    checked = got.get("checked")
+    outside = got.get("outside")
+    return {"closed": True if closed is True else (None if closed is None else False),
+            "enforced": got.get("enforced") is not False,
+            "why": " ".join(str(got.get("why") or "").split())[:300],
+            "checked": float(checked) if isinstance(checked, (int, float))
+            and not isinstance(checked, bool) else None,
+            "outside": outside if isinstance(outside, int)
+            and not isinstance(outside, bool) and outside > 0 else 0}
 
 
 async def sold_network(node_id: str, *, check: bool = False,
@@ -522,7 +541,7 @@ async def sold_network(node_id: str, *, check: bool = False,
                                   timeout=timeout)
     except EngineError:
         return None
-    return got if isinstance(got, dict) and "closed" in got else None
+    return _network_report(got)
 
 
 async def push_pools(node_id: str, split: dict) -> dict | None:

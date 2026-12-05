@@ -51,8 +51,12 @@ Three pieces hold that, and each is checked by the next:
      * to this machine, at the network's own gateway address. It has to
        time out: connected, or refused by the machine, means the machine
        could be reached;
-     * to the second container, on a port nothing listens on. It has to
-       time out too: a refusal would be the other container answering.
+     * to the second container, on a port nothing listens on. Nothing may
+       come back: a refusal would be the other container answering. Where
+       the kernel can filter the bridge itself (the table's second half)
+       not even the neighbour's hardware address is learned, and the try
+       ends as "no route" instead of silence; both are a closed door, and
+       the agent checks afterwards that the neighbour really was there.
 
    A good result is remembered for a few minutes; a bad one is asked again
    at the next start. No sold server is started on a machine where the
@@ -177,6 +181,14 @@ _SCRIPT = (
     'echo "bfprobe canary=$(cat "$d/a") control=$(cat "$d/b") '
     'host=$(cat "$d/c") peer=$(cat "$d/d")"')
 _WORDS = ("open", "refused", "timeout", "unreachable")
+# What a try at a NEIGHBOUR on the same bridge may end as. Silence, where
+# Docker's own rule or the inet table drops the packet; "no route", where
+# the bridge table drops the frames themselves and the neighbour's hardware
+# address is never learned (a real kernel with bridge filtering: found on
+# GitHub's machines, not in a sandbox without it). "refused" and "open" are
+# the neighbour answering. The machine itself is held to silence alone: the
+# table's own drop comes before anything that could answer for it.
+SHUT = ("timeout", "unreachable")
 _KEYS = ("canary", "control", "host", "peer")
 
 
@@ -208,10 +220,10 @@ def verdict(result: dict | None) -> tuple[bool, str]:
                        f"machine ({INSTALL_HINT})")
     if result["host"] != "timeout":
         return False, ("the firewall table is loaded, but a sold server could still "
-                       "reach this machine itself")
-    if result["peer"] != "timeout":
+                       f"reach this machine itself (its try ended as: {result['host']})")
+    if result["peer"] not in SHUT:
         return False, ("the firewall table is loaded, but one sold server could still "
-                       "reach another")
+                       f"reach another (its try ended as: {result['peer']})")
     return True, "checked from inside a container on it"
 
 
@@ -282,6 +294,19 @@ class SoldNet:
             await self.state()
         except Exception as e:      # noqa: BLE001 -- a background look never raises
             log.warning("could not check the sold-server network: %s", e)
+
+    async def settle(self) -> None:
+        """Wait for a background look that is under way (the agent is
+        stopping). A look removes its two containers at its end; one cut
+        short would leave them standing until the next agent's first look
+        clears them."""
+        task = self._task
+        if task is None or task.done():
+            return
+        try:
+            await asyncio.wait_for(asyncio.shield(task), PROBE_WAIT + 15)
+        except Exception:       # noqa: BLE001 -- stopping goes on regardless
+            pass
 
     async def state(self, force: bool = False) -> dict:
         """The network's state, probing if what is known is stale."""
