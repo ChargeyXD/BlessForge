@@ -16,6 +16,10 @@ Lifecycle rules worth knowing:
   * **The disk limit is enforced.** With project quotas (xfs/ext4) the
     kernel enforces it; with "watchdog" the folder is measured every minute
     and a server over its limit is warned in its own console, then stopped.
+  * **Memory is watched, not just limited.** A sold server starts with a
+    heap that fits what was bought (agent/memory.py), is warned when little
+    is left, is restarted the proper way when almost nothing is, and after
+    a kill comes back by itself with a smaller heap.
 """
 from __future__ import annotations
 
@@ -34,7 +38,7 @@ from typing import Any
 
 import httpx
 
-from agent import addons, downloads, files, pools, soldnet
+from agent import addons, downloads, files, memory, pools, soldnet
 from agent.config import AgentConfig
 from agent.containers import RuntimeError_, argv_of, limits_of
 
@@ -49,6 +53,9 @@ _BACKUP_POOL = ThreadPoolExecutor(2, thread_name_prefix="bf-backup")
 # How long a running server gets to finish `save-all flush` before the copy
 # goes ahead anyway (and says so).
 SAVE_WAIT = 180
+# How long players are given to read "restarting" before the memory guard
+# stops a server. Short: it acts when the kernel is an allocation away.
+GUARD_NOTICE = 5
 _SAVED = re.compile(r"Saved the game|Saved the world|All dimensions are saved|"
                     r"ThreadedAnvilChunkStorage.*All chunks are saved")
 
@@ -66,7 +73,10 @@ def lifecycle_of(spec: dict, default_timeout: int) -> dict:
         another code. A server that never came up has crashed, whatever its
         code -- a failed modded boot exits 0.
       * crash_restart -- start it again after a crash. Its own switch; unset,
-        it follows auto_start, as before.
+        it follows auto_start, as before -- except for a sold server, which
+        is started again unless its record says otherwise: a customer whose
+        server died at 3 am should find it running in the morning. The
+        crash loop rule still ends it after three in ten minutes.
     """
     lim = spec.get("limits") or {}
     command = str(lim.get("stop_command") or "stop").strip().lstrip("/")
@@ -88,7 +98,10 @@ def lifecycle_of(spec: dict, default_timeout: int) -> dict:
     restart = lim.get("crash_restart")
     return {"stop_command": command, "stop_timeout": max(10, min(1800, timeout)),
             "ignored_exits": sorted(codes),
-            "crash_restart": bool(spec.get("auto_start")) if restart is None else bool(restart)}
+            "crash_restart": (bool(spec.get("auto_start")) or _sold(spec))
+            if restart is None else bool(restart)}
+
+
 MAX_DOWNLOAD = 1024 * 1024 * 1024
 
 _UUID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{2,63}$")
@@ -121,6 +134,17 @@ def _sold(spec: dict) -> bool:
     from every other server here -- its port is its own, nobody is told its
     name, and nobody's "switch" stops it."""
     return pools.pool_of(spec) == pools.COMMERCIAL
+
+
+def count_mods(folder: Path) -> int:
+    """The jars in a server's mods folder, through the jail: what its heap
+    is sized for (agent/memory.py). None there, or no such folder: 0."""
+    try:
+        listed = files.list_dir(folder, memory.MODS_DIR)
+    except (files.JailError, OSError):
+        return 0
+    return sum(1 for name, e in listed.items()
+               if not e.get("dir") and not e.get("link") and name.lower().endswith(".jar"))
 
 
 def _port_range(value) -> list[int]:
@@ -251,6 +275,16 @@ class Server:
         # Set by the pool check when THIS start goes past the house pool: it
         # is then only made inside the house's kernel group (_launch).
         self.past_pool = False
+        # Memory (agent/memory.py). The heap this start was given and the
+        # mods it was sized for (a sold server's; None for the house's,
+        # whose heap is whatever its owner typed); what is left before its
+        # limit, reading by reading; and the last time memory stopped or
+        # restarted it -- kept across the restart, so it can still be said.
+        self.heap_mb: int | None = None
+        self.mods = 0
+        self.guard = memory.Guard()
+        self.memory_event: dict | None = None
+        self.memory_task: asyncio.Task | None = None
 
     def set_players(self, names: set[str], source: str) -> None:
         now = time.time()
@@ -296,12 +330,16 @@ class Supervisor:
         # The closed network sold servers run on (agent/soldnet.py). None on
         # the process runtime, which isolates nothing.
         self.soldnet = getattr(runtime, "soldnet", None)
+        # What each sold server's heap has given back after a kill
+        # (agent/memory.py).
+        self.trims = memory.Trims(cfg.state_dir)
 
     # --- desired state -----------------------------------------------------------
 
     def load(self) -> None:
         self.specs_dir.mkdir(parents=True, exist_ok=True)
         self.pools.load()
+        self.trims.load()
         for path in self.specs_dir.glob("*.json"):
             try:
                 spec = json.loads(path.read_text(encoding="utf-8"))
@@ -397,11 +435,15 @@ class Supervisor:
         waiting = self.queued.pop(uuid, None)
         if waiting is not None:
             waiting.cancel()
+        # Nothing this agent meant to do to it later may still happen: a
+        # restart after a crash would start a server that is gone.
+        self._call_off(srv)
         if srv.running is not None:
             srv.stopping = True
             await srv.running.kill()
         await self.runtime.remove(uuid)
         self.servers.pop(uuid, None)
+        self.trims.forget(uuid)
         try:
             (self.specs_dir / f"{uuid}.json").unlink()
         except FileNotFoundError:
@@ -828,8 +870,10 @@ class Supervisor:
             raise RuntimeError_(
                 "This machine's pool groups went away while this server was starting, "
                 "so it was not started past the house pool.", 409)
+        srv.guard.reset()
+        fitted = await self._fit_memory(srv)
         try:
-            srv.running = await self.runtime.start({**spec, "addon_ports": extra},
+            srv.running = await self.runtime.start({**spec, **fitted, "addon_ports": extra},
                                                    self.folder(srv.uuid),
                                                    on_output, on_exit)
         except RuntimeError_ as e:
@@ -856,6 +900,173 @@ class Supervisor:
         srv.started_at = time.time()
         srv.published = ports
         self.events.emit("status", srv.uuid, state="starting")
+
+    # --- memory (agent/memory.py) ------------------------------------------------
+
+    def _holds_memory(self, srv: Server) -> bool:
+        """Whether this server has a hard memory limit to live inside."""
+        return self.cfg.memory_mode == "hard"
+
+    async def _fit_memory(self, srv: Server) -> dict:
+        """A sold server's heap, set for this start to what fits the memory
+        that was bought: the startup command and its argument files are
+        corrected, and what Java may take outside the heap is bounded.
+        Returns what this start's container is made with instead of the
+        spec's own; nothing for one of the house's, whose heap is whatever
+        its owner typed (the container follows it there: app/heap.py)."""
+        srv.heap_mb = None
+        if not _sold(srv.spec) or not self._holds_memory(srv):
+            return {}
+        folder = self.folder(srv.uuid)
+        limit = limits_of(srv.spec)["memory_mb"]
+        command = srv.spec.get("execution_command") or ""
+
+        def read(path: str) -> str | None:
+            try:
+                return files.read_text(folder, path)
+            except (files.JailError, OSError):
+                return None
+
+        def write(path: str, text: str) -> None:
+            files.write_bytes(folder, path, text.encode())
+
+        trim, own = self.trims.of(srv.uuid, limit), self.trims.own(srv.uuid)
+
+        def work() -> tuple[int, dict]:
+            mods = count_mods(folder)
+            return mods, memory.fit(command, memory.target_mb(limit, mods, trim),
+                                    read, write, own)
+
+        try:
+            srv.mods, out = await asyncio.to_thread(work)
+            if out["chosen"]:
+                self.trims.chose(srv.uuid, limit, out["heap_mb"], out["was_mb"])
+            else:
+                self.trims.theirs(srv.uuid)
+        except Exception as e:      # noqa: BLE001 -- the limit still holds it
+            log.warning("could not fit the heap of %s: %s", srv.uuid, e)
+            srv.console.feed("[BlessForge] Could not check Java's heap against this "
+                             "server's memory; starting it as it is set.")
+            return {}
+        srv.heap_mb = heap = out["heap_mb"]
+        if out["changed"] and out["was_mb"] and out["was_mb"] != heap:
+            srv.console.feed(f"[BlessForge] Java's heap is now {heap} MB (it was set to "
+                             f"{out['was_mb']} MB). This server has {limit} MB in all, and "
+                             "Java needs the rest of it for itself.")
+        srv.console.feed(f"[BlessForge] Memory: {limit} MB in all, {heap} MB of it for the "
+                         "game (Java's heap).")
+        return {"execution_command": out["command"],
+                "java_options": [*out["options"], *memory.native_options(limit, heap)]}
+
+    def _watch_memory(self, srv: Server, reading: dict) -> None:
+        """One memory reading of a running server, given to its guard."""
+        hard = reading.get("mem_hard")
+        if hard is None or not self._holds_memory(srv):
+            return
+        limit = limits_of(srv.spec)["memory_mb"]
+        left = limit - int(hard) // 1048576
+        sold = _sold(srv.spec)
+        verdict = srv.guard.read(
+            left, limit, mode=memory.guard_mode(srv.spec, sold),
+            up_for=time.time() - (srv.started_at or time.time()),
+            settled=srv.state == "running" and not srv.stopping)
+        if verdict == memory.WARN:
+            srv.console.feed(
+                f"[BlessForge] This server is close to its memory limit: {max(0, left)} MB "
+                f"left of {limit} MB. "
+                + ("If it runs out it is restarted." if sold else
+                   "If it runs out the kernel stops it: lower the heap, or give it "
+                   "more room in Tune."))
+            self.events.emit("memory_tight", srv.uuid, left_mb=max(0, left), limit_mb=limit)
+        elif verdict == memory.RESTART:
+            if srv.memory_task is None or srv.memory_task.done():
+                srv.memory_task = asyncio.create_task(self._memory_restart(srv, left, limit))
+
+    async def _memory_restart(self, srv: Server, left: int, limit: int) -> None:
+        """The guard's restart: the players are told, the server is stopped
+        the way a person would stop it (its world saved), and started again
+        -- a sold server with a heap one step smaller, so that it is not
+        back at the same edge in an hour."""
+        async with srv.lock:
+            running = srv.running
+            if running is None or srv.state != "running" or srv.stopping:
+                return
+            srv.console.feed(
+                f"[BlessForge] Almost out of memory: {max(0, left)} MB left of {limit} MB. "
+                "Restarting it now, the proper way, with the world saved first -- "
+                "rather than letting the system stop it mid-save.")
+            try:
+                await running.send("say Restarting in a few seconds to free memory. "
+                                   "You can rejoin right after.")
+            except Exception:       # noqa: BLE001 -- the restart still happens
+                pass
+            await asyncio.sleep(GUARD_NOTICE)
+            if srv.running is not running or srv.stopping:
+                return              # it went by itself, or somebody stopped it
+            event = {"kind": "guard", "at": time.time(), "left_mb": max(0, left),
+                     "limit_mb": limit}
+            await self._stop(srv)
+            if srv.running is not None:
+                return              # it would not stop; the limit still holds it
+            if (srv.last_exit or {}).get("oom"):
+                # The kernel got there first, while it was saving: that is a
+                # kill, said and learned from as one (_killed_for_memory).
+                event = dict(srv.memory_event or event)
+            elif _sold(srv.spec):
+                event.update(self._learn(srv, limit))
+            srv.memory_event = event
+            self.events.emit("memory_restart", srv.uuid,
+                             **{k: v for k, v in event.items() if k not in ("kind", "at")})
+            try:
+                await self._start(srv)
+            except Exception as e:      # noqa: BLE001 -- nobody is waiting on it
+                srv.console.feed(f"[BlessForge] Not restarted: {e}")
+                self.events.emit("status", srv.uuid, state="offline", error=str(e))
+
+    def _learn(self, srv: Server, limit: int) -> dict:
+        """A sold server ran out, or all but: its heap gives a step back
+        from the next start on. What it had and what it gets, for the
+        console and the panel."""
+        target_before, target_after, floor = self.trims.more(srv.uuid, limit, srv.mods)
+        # What it really ran with: a smaller heap somebody chose stays
+        # theirs until the sum comes down past it.
+        before = srv.heap_mb or target_before
+        return {"heap_before_mb": before, "heap_after_mb": min(before, target_after),
+                "at_floor": floor}
+
+    def _killed_for_memory(self, srv: Server) -> None:
+        """The kernel stopped it for its limit: say so in words its owner
+        can act on, and (a sold server) take the lesson."""
+        limit = limits_of(srv.spec)["memory_mb"]
+        event = {"kind": "kill", "at": time.time(), "limit_mb": limit}
+        if not _sold(srv.spec) or not self._holds_memory(srv):
+            srv.memory_event = event
+            srv.console.feed(f"[BlessForge] The kernel killed the server: it used more than "
+                             f"its {limit} MB memory limit. Java needs room beyond its heap; "
+                             "lower the heap or raise the limit.")
+            return
+        learned = self._learn(srv, limit)
+        srv.memory_event = {**event, **learned}
+        before, after = learned["heap_before_mb"], learned["heap_after_mb"]
+        if after < before:
+            srv.console.feed(
+                f"[BlessForge] The server ran out of memory and the system stopped it: "
+                f"what it held came to more than its {limit} MB. Java's heap goes from "
+                f"{before} MB to {after} MB, which leaves Java more room for itself.")
+        elif learned["at_floor"]:
+            srv.console.feed(
+                f"[BlessForge] The server ran out of memory and the system stopped it: "
+                f"what it held came to more than its {limit} MB. Its heap is already as "
+                f"small as is useful ({after} MB), so the split is not the problem: what "
+                "this server runs needs more memory than it has. Fewer or lighter mods "
+                "and plugins, a shorter view distance, or a bigger server.")
+        else:
+            # A heap somebody set lower than the sum: it stays theirs until
+            # the sum comes down past it.
+            srv.console.feed(
+                f"[BlessForge] The server ran out of memory and the system stopped it: "
+                f"what it held came to more than its {limit} MB. Java's heap stays at the "
+                f"{after} MB it is set to.")
 
     def _handlers(self, srv: Server):
         """The on_output and on_exit a runtime calls for this server."""
@@ -932,6 +1143,7 @@ class Supervisor:
             # and take its two containers away with it.
             await self.soldnet.settle()
         for srv in list(self.servers.values()):
+            self._call_off(srv)
             running = srv.running
             if running is None:
                 continue
@@ -949,6 +1161,16 @@ class Supervisor:
             except Exception:       # noqa: BLE001
                 pass
 
+    def _call_off(self, srv: Server) -> None:
+        """Whatever this agent was going to do to the server by itself --
+        start it again after a crash, restart it for its memory -- is not
+        done after all."""
+        for name in ("restart_task", "memory_task"):
+            task = getattr(srv, name)
+            if task is not None and not task.done() and task is not asyncio.current_task():
+                task.cancel()
+                setattr(srv, name, None)
+
     async def _stop(self, srv: Server) -> None:
         waiting = self.queued.pop(srv.uuid, None)
         if waiting is not None:
@@ -958,6 +1180,14 @@ class Supervisor:
             self.events.emit("status", srv.uuid, state="offline")
             return
         if srv.running is None:
+            # Down after a crash and about to be started again by itself:
+            # somebody pressing stop means "stay down".
+            pending = srv.restart_task
+            if pending is not None and not pending.done():
+                self._call_off(srv)
+                if srv.state == "crashed":
+                    srv.console.feed("[BlessForge] It will not be restarted by itself: "
+                                     "it was stopped.")
             return
         srv.stopping = True
         srv.state = "stopping"
@@ -982,11 +1212,9 @@ class Supervisor:
         srv.clear_players()
         oom = bool((info or {}).get("oom"))
         srv.last_exit = {"code": code, "oom": oom, "at": time.time(), "asked": srv.stopping}
+        srv.guard.reset()
         if oom:
-            limit = limits_of(srv.spec)["memory_mb"]
-            srv.console.feed(f"[BlessForge] The kernel killed the server: it used more than "
-                             f"its {limit} MB memory limit. Java needs room beyond its heap; "
-                             "lower the heap or raise the limit.")
+            self._killed_for_memory(srv)
         if srv.stopping:
             srv.state = "offline"
             srv.console.feed(f"[BlessForge] Stopped (exit code {code})")
@@ -1011,9 +1239,13 @@ class Supervisor:
             srv.console.feed("[BlessForge] It has crashed "
                              f"{len(recent)} times in {CRASH_LOOP_WINDOW // 60} minutes; "
                              "it will not be restarted until someone starts it.")
-            self.events.emit("crash_loop", srv.uuid, exit_code=code, crashes=len(recent))
+            self.events.emit("crash_loop", srv.uuid, exit_code=code, code=code, oom=oom,
+                             crashes=len(recent))
             return
-        self.events.emit("crash", srv.uuid, exit_code=code, crashes=len(recent))
+        # `code` and `oom` are what the panel passes on to whoever is
+        # watching (app/agent_api.py); exit_code is the older name.
+        self.events.emit("crash", srv.uuid, exit_code=code, code=code, oom=oom,
+                         crashes=len(recent))
         if life["crash_restart"]:
             delay = CRASH_BACKOFF[min(len(recent) - 1, len(CRASH_BACKOFF) - 1)]
             srv.console.feed(f"[BlessForge] Restarting in {delay}s")
@@ -1160,6 +1392,10 @@ class Supervisor:
             if srv.running is running and got:
                 self.samples[srv.uuid] = {**got, **(heap or {}),
                                           "sampled_at": time.time()}
+                try:
+                    self._watch_memory(srv, got)
+                except Exception as e:      # noqa: BLE001 -- the reading still counts
+                    log.warning("memory guard, %s: %s", srv.uuid, e)
 
         running = [s for s in self.servers.values() if s.running is not None]
         await asyncio.gather(*(one(s) for s in running))
@@ -1202,6 +1438,14 @@ class Supervisor:
             out["mem_limit"] = limits_of(srv.spec)["memory_mb"] * 1024 * 1024
         if out.get("mem_percent") is None and out.get("mem"):
             out["mem_percent"] = round(out["mem"] / out["mem_limit"] * 100, 1)
+        if srv.running is not None and srv.heap_mb:
+            # The heap this start was really given (agent/memory.py): the
+            # ceiling "how full is the heap" is measured against.
+            out["heap_max"] = srv.heap_mb * 1024 * 1024
+        if srv.running is not None and srv.guard.left_mb is not None:
+            out["mem_left"] = max(0, srv.guard.left_mb) * 1024 * 1024
+        if srv.memory_event:
+            out["memory_event"] = srv.memory_event
         return out
 
     # --- world backups ---------------------------------------------------------------

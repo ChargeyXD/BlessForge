@@ -53,7 +53,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 from app import access  # noqa: E402 -- only for what a phone's code app does
-from agent import soldnet  # noqa: E402 -- names only
+from agent import memory, soldnet  # noqa: E402 -- names and sums only
 from agent.ping import ping  # noqa: E402
 
 DOORS = ("home", "console", "panel", "config", "dash", "support")
@@ -445,6 +445,23 @@ async def main(base: pathlib.Path, minecraft: str) -> int:
               and host.get("Memory") == 2 * GB * 1024 * 1024 and host.get("Privileged") is False
               and host.get("CapDrop") == ["ALL"] and not host.get("CapAdd"),
               {k: host.get(k) for k in ("NetworkMode", "Dns", "Memory", "CapDrop")})
+        made = spec.get("Config") or {}
+        env = dict(e.split("=", 1) for e in made.get("Env") or [] if "=" in e)
+        heap = memory.fit_heap_mb(2 * GB, 0)
+        check(f"inside those 2 GB Paper runs with the heap that fits ({heap} MB), set in its "
+              "own command where the JVM reads it, with a bound on Java's direct buffers "
+              "beside it -- and its console says how the memory is split",
+              f"-Xmx{heap}M" in (made.get("Cmd") or [])
+              and f"-XX:MaxDirectMemorySize={2 * GB - heap - memory.NATIVE_FLOOR_MB}m"
+              in (env.get("JAVA_TOOL_OPTIONS") or "").split()
+              and env.get("MALLOC_ARENA_MAX") == "2"
+              and f"Memory: {2 * GB} MB in all, {heap} MB of it for the game" in console_text(),
+              (made.get("Cmd"), env.get("JAVA_TOOL_OPTIONS")))
+        now = stats()
+        check("...and the customer's page is given that heap, to measure how full it is "
+              "against", now.get("heap_max") == heap * 1024 * 1024
+              and not now.get("memory_event"),
+              {k: now.get(k) for k in ("heap_max", "memory_event", "memory")})
         mine = console_a.call("GET", "/api/console/overview")[1].get("servers") or []
         port = (mine or [{}])[0].get("port") or 0
         answer = await until(lambda: ping("127.0.0.1", int(port)), 60, 3) if port else None

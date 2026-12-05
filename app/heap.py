@@ -42,6 +42,12 @@ Under a cap nothing grows the container on its own. An OOM kill there means
 the JVM needs more room around its heap than it was left, so repair lowers
 the heap a step (`shrink_for_oom`) -- the heap is BlessForge's number in
 that mode, and the cap is the person's.
+
+A sold server is always under a cap: its total is what was bought, to the
+megabyte, and nothing adds to it. What is written here for one is only the
+first answer. Its node sets the heap again at every start -- for the mods
+in its folder then, and for what its kills have taught -- and restarts it
+before the kernel has to (agent/memory.py).
 """
 from __future__ import annotations
 
@@ -249,10 +255,13 @@ def reading(server: dict, stats: dict) -> dict:
     used = stats.get("heap_used")
     if not stats.get("running") or used is None:
         return out
-    # The ceiling is -Xmx, which the record carries; a server whose heap was
-    # set by hand in a file BlessForge never wrote falls back to what the JVM
-    # had committed at that collection (with -Xms equal to -Xmx, the same).
-    top = int(limits.get("heap_mb") or 0) * 1024 * 1024 or stats.get("heap_committed")
+    # The ceiling is -Xmx. A sold server's is set by its node at every start
+    # (agent/memory.py), which then says what it was; otherwise the record
+    # carries it; a server whose heap was set by hand in a file BlessForge
+    # never wrote falls back to what the JVM had committed at that
+    # collection (with -Xms equal to -Xmx, the same).
+    top = (stats.get("heap_max") or int(limits.get("heap_mb") or 0) * 1024 * 1024
+           or stats.get("heap_committed"))
     out.update(heap_used=int(used), heap_at=stats.get("heap_at"), kind="heap")
     if top:
         top = max(int(top), int(used))

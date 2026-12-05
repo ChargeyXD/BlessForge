@@ -2803,18 +2803,31 @@ async def run_schedule_now(server_id: str, schedule_id: int, request: Request) -
     return await schedules.run_task(row, actor=request.state.user["username"])
 
 
-_LIFECYCLE_KEYS = ("stop_command", "stop_timeout", "ignored_exits", "crash_restart")
+_LIFECYCLE_KEYS = ("stop_command", "stop_timeout", "ignored_exits", "crash_restart",
+                   "memory_guard")
+# What a node does for a server that is almost out of memory
+# (agent/memory.py): save and restart it, only say so, or nothing.
+_MEMORY_GUARDS = ("restart", "warn", "off")
 
 
 def _lifecycle_view(server: dict) -> dict:
+    from app import heap as heaps
     lim = server.get("limits") or {}
     restart = lim.get("crash_restart")
+    # A sold server comes back after a crash and is restarted before it
+    # runs out, unless it says otherwise; one of the house's follows its
+    # auto-start and is only warned. The node decides the same way.
+    sold = heaps.sold(server)
+    guard_default = "restart" if sold else "warn"
+    guard = lim.get("memory_guard")
     return {"stop_command": lim.get("stop_command") or "stop",
             "stop_timeout": int(lim.get("stop_timeout") or config.AGENT_STOP_TIMEOUT),
             "ignored_exits": lim.get("ignored_exits", [0]),
-            "crash_restart": bool(server.get("auto_start")) if restart is None
+            "crash_restart": (bool(server.get("auto_start")) or sold) if restart is None
             else bool(restart),
-            "crash_restart_follows_autostart": restart is None}
+            "crash_restart_follows_autostart": restart is None,
+            "memory_guard": guard if guard in _MEMORY_GUARDS else guard_default,
+            "memory_guard_default": guard_default}
 
 
 @app.get("/api/instances/{server_id}/lifecycle")
@@ -2829,8 +2842,10 @@ async def get_lifecycle(server_id: str) -> dict:
 @app.post("/api/instances/{server_id}/lifecycle")
 async def set_lifecycle(server_id: str, body: dict = Body(...)) -> dict:
     """Stop command, seconds to save before a kill, exit codes that are a
-    clean stop, and restart-after-crash (null: follow auto-start). Take
-    effect at the next stop or exit; nothing needs restarting."""
+    clean stop, restart-after-crash (null: follow auto-start) and what is
+    done when it is almost out of memory (null: what its kind of server
+    gets). Take effect at the next stop, exit or reading; nothing needs
+    restarting."""
     fields: dict = {}
     if "stop_command" in body:
         cmd = str(body["stop_command"] or "stop").strip().lstrip("/")
@@ -2860,6 +2875,12 @@ async def set_lifecycle(server_id: str, body: dict = Body(...)) -> dict:
         if value is not None and not isinstance(value, bool):
             raise HTTPException(400, "crash_restart is true, false or null (follow auto-start)")
         fields["crash_restart"] = value
+    if "memory_guard" in body:
+        value = body["memory_guard"]
+        if value is not None and value not in _MEMORY_GUARDS:
+            raise HTTPException(400, "memory_guard is restart, warn, off or null "
+                                     "(what this kind of server gets)")
+        fields["memory_guard"] = value
     unknown = set(body) - set(_LIFECYCLE_KEYS)
     if unknown:
         raise HTTPException(400, f"unknown settings: {', '.join(sorted(unknown))}")
@@ -5122,16 +5143,22 @@ async def _own_state(server_id: str) -> dict:
     try:
         stats = await asyncio.wait_for(engine.get_stats(server_id), _FLEET_TIMEOUT)
     except Exception:       # noqa: BLE001 -- "unknown" is an answer, an error is not
-        return {"state": "unknown", "online": 0, "max": None, "started": None}
+        return {"state": "unknown", "online": 0, "max": None, "started": None, "why": None}
     if stats.get("node_down"):
-        return {"state": "unknown", "online": 0, "max": None, "started": None}
+        return {"state": "unknown", "online": 0, "max": None, "started": None, "why": None}
     if stats.get("running"):
         state = "starting" if stats.get("state") in ("starting", "queued") else "running"
     else:
         state = "crashed" if stats.get("crashed") else "stopped"
+    # Why it is down, where that is something its owner can act on: it ran
+    # out of the memory it has (agent/memory.py), which reads differently
+    # from "it crashed".
+    why = "memory" if state == "crashed" and (stats.get("last_exit") or {}).get("oom") \
+        else None
     return {"state": state, "online": int(stats.get("online") or 0) if state == "running" else 0,
             "max": stats.get("max") if state == "running" else None,
-            "started": stats.get("started") if stats.get("running") else None}
+            "started": stats.get("started") if stats.get("running") else None,
+            "why": why}
 
 
 @app.get("/api/console/overview")

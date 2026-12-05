@@ -34,7 +34,12 @@ LIVE: dict[str, dict] = {}
 # Events worth a line in the audit log -- the operator needs to be able to
 # find out afterwards that a server crash-looped at 3am.
 _AUDITED = {"crash", "crash_loop", "disk_full", "drift", "agent_started",
-            "port_changed", "events_dropped"}
+            "port_changed", "events_dropped",
+            # The memory guard (agent/memory.py): a server close to its limit,
+            # and one restarted before the kernel stopped it. Rare by design,
+            # and the first thing to look for when a plan is too small for
+            # what its customer runs.
+            "memory_tight", "memory_restart"}
 # What the fleet page is told the moment it happens (app/fleetbus.py), and
 # the numbers it shows live.
 _PUSHED = {"status", "crash", "crash_loop", "port_changed", "disk_full"}
@@ -112,7 +117,8 @@ async def agent_events(body: dict = Body(...),
             # doings are, which the panel's log does not show.
             await auth.audit(actor=f"node:{node.id}", action=f"agent.{kind}",
                              server_id=str(server or ""), detail=detail,
-                             ok=kind not in ("crash", "crash_loop", "disk_full"),
+                             ok=kind not in ("crash", "crash_loop", "disk_full",
+                                             "memory_restart"),
                              door=surfaces.CONSOLE if str(server or "") in sold else None)
     async with db.session() as s:
         row = await s.get(Node, node.id)

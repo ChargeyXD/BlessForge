@@ -114,6 +114,19 @@ def argv_of(command: str) -> list[str]:
     return argv
 
 
+# glibc malloc arenas per game server (MALLOC_ARENA_MAX in its container).
+MALLOC_ARENAS = 2
+# A JVM flag the agent hands a server from outside: a flag, nothing else.
+_JAVA_OPTION = re.compile(r"^-[A-Za-z][\w:.+=/-]*$")
+
+
+def java_options_of(server: dict) -> list[str]:
+    """The extra JVM flags for this start, each checked to be one flag: they
+    are joined into JAVA_TOOL_OPTIONS, where a space would start another."""
+    return [o for o in server.get("java_options") or []
+            if isinstance(o, str) and _JAVA_OPTION.match(o)]
+
+
 _CPUSET = re.compile(r"^\d{1,3}(-\d{1,3})?(,\d{1,3}(-\d{1,3})?)*$")
 
 
@@ -164,6 +177,10 @@ def container_spec(server: dict, cfg: AgentConfig, folder: Path) -> dict:
     tool_options = " ".join([
         f"-Djava.io.tmpdir={SERVER_MOUNT}/{NATIVE_TMP}",
         *heapstat.jvm_options(server.get("java_major"), f"{SERVER_MOUNT}/{NATIVE_TMP}"),
+        # What the supervisor adds for this start (agent/memory.py): the
+        # bound on a sold server's memory outside its heap. Flags only, and
+        # only ones the agent wrote itself.
+        *java_options_of(server),
     ])
     # A sold server's network is not a setting: it follows from the pool it
     # draws on, here, for every container made for it (agent/soldnet.py).
@@ -180,6 +197,11 @@ def container_spec(server: dict, cfg: AgentConfig, folder: Path) -> dict:
             f"SERVER_PORT={port}",
             "HOME=/server",
             "TZ=UTC",
+            # glibc gives every thread its own malloc arena (eight per core),
+            # and each keeps what it has freed. A JVM has hundreds of
+            # threads; on a big machine that is memory held outside the
+            # heap, counted against the container, and used by nothing.
+            f"MALLOC_ARENA_MAX={MALLOC_ARENAS}",
             # Before the command's own flags, so a pack that sets its own
             # temp folder (or its own GC log) still wins.
             f"JAVA_TOOL_OPTIONS={tool_options}",
@@ -458,6 +480,87 @@ def demux(buffer: bytearray) -> list[tuple[int, bytes]]:
     return out
 
 
+# The longest line of a server's output that is kept. A Minecraft log line is
+# a few hundred bytes; a line of 32 KiB is already not for reading.
+MAX_LINE = 32 * 1024
+CUT = " [... the rest of this line was not kept]"
+
+
+class Lines:
+    """A server's output, cut into lines for its console, with a bound.
+
+    What a server prints is its owner's to choose, and this process is
+    every server's on the machine. A line is kept up to MAX_LINE bytes and
+    the rest of it is dropped, up to its newline. Before, the bytes of an
+    unfinished line were held until its newline came -- so a server that
+    printed without ever ending a line grew this process without limit,
+    and searched all of it again at every read.
+    """
+
+    def __init__(self, limit: int = MAX_LINE):
+        self.limit = limit
+        self.pending = bytearray()
+        self.dropping = False       # past the bound, waiting for the newline
+
+    def _line(self, cut: bool) -> str:
+        text = bytes(self.pending).decode("utf-8", "replace").rstrip("\r")
+        self.pending.clear()
+        return text + CUT if cut else text
+
+    def feed(self, data: bytes) -> list[str]:
+        out: list[str] = []
+        start = 0
+        while True:
+            end = data.find(b"\n", start)
+            piece = data[start:] if end < 0 else data[start:end]
+            if not self.dropping:
+                room = self.limit - len(self.pending)
+                self.pending += piece[:room]
+                if len(piece) > room:
+                    # Said now, not at a newline that may never come.
+                    out.append(self._line(cut=True))
+                    self.dropping = True
+            if end < 0:
+                return out
+            if self.dropping:
+                self.dropping = False
+            else:
+                out.append(self._line(cut=False))
+            start = end + 1
+
+    def end(self) -> list[str]:
+        """The stream is over: a last line that never got its newline."""
+        if self.dropping or not self.pending:
+            self.pending.clear()
+            return []
+        return [self._line(cut=False)]
+
+
+def held_memory(mem: dict) -> dict:
+    """What a container holds that the kernel cannot take back, from
+    Docker's memory reading: {"mem_hard": bytes}, or nothing when the
+    reading does not say.
+
+    The usual figure (usage less the inactive file cache) still counts the
+    file cache in active use, which the kernel drops before it kills
+    anything. What decides whether a server is about to be killed is the
+    rest: its own pages. Both cgroup versions name the two file lists the
+    same way (v1 with a `total_` twin, which is the one that counts a
+    container's whole tree).
+    """
+    stats = mem.get("stats") or {}
+    usage = mem.get("usage")
+    if not isinstance(usage, int) or not stats:
+        return {}
+    files = 0
+    for key in ("active_file", "inactive_file"):
+        value = stats.get(f"total_{key}", stats.get(key))
+        if not isinstance(value, int):
+            return {}
+        files += value
+    return {"mem_hard": max(0, usage - files)}
+
+
 class DockerRunning(Running):
     def __init__(self, rt: "DockerRuntime", name: str, writer, reader_task):
         self.rt = rt
@@ -548,7 +651,8 @@ class DockerRunning(Running):
         mem = s.get("memory_stats") or {}
         used = mem.get("usage", 0) - (mem.get("stats") or {}).get("inactive_file", 0)
         limit = mem.get("limit") or 1
-        return {"cpu": pct, "mem": int(used), "mem_percent": round(used / limit * 100, 1)}
+        return {"cpu": pct, "mem": int(used), "mem_percent": round(used / limit * 100, 1),
+                **held_memory(mem)}
 
 
 class DockerRuntime:
@@ -724,7 +828,7 @@ class DockerRuntime:
 
         async def pump():
             buf = bytearray()
-            pending = b""
+            lines = Lines()
             try:
                 while True:
                     chunk = await reader.read(65536)
@@ -732,10 +836,10 @@ class DockerRuntime:
                         break
                     buf.extend(chunk)
                     for _stream, payload in demux(buf):
-                        pending += payload
-                        *lines, pending = pending.split(b"\n")
-                        for ln in lines:
-                            on_output(ln.decode("utf-8", "replace").rstrip("\r"))
+                        for ln in lines.feed(payload):
+                            on_output(ln)
+                for ln in lines.end():
+                    on_output(ln)
             finally:
                 if running.detached:
                     return
@@ -1059,11 +1163,17 @@ class ProcessRuntime:
 
         async def pump():
             assert proc.stdout is not None
+            # Not readline(): it raises on a line longer than its buffer,
+            # and this server's exit would then never be noticed.
+            lines = Lines()
             while True:
-                line = await proc.stdout.readline()
-                if not line:
+                chunk = await proc.stdout.read(65536)
+                if not chunk:
                     break
-                on_output(line.decode("utf-8", "replace").rstrip("\r\n"))
+                for ln in lines.feed(chunk):
+                    on_output(ln)
+            for ln in lines.end():
+                on_output(ln)
             await on_exit(await proc.wait())
 
         return ProcessRunning(proc, asyncio.create_task(pump()))

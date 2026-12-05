@@ -685,6 +685,9 @@ const STATE_WORDS = {
    glyph, and not everybody reads those. */
 function stateLine(server) {
   if (server.installing) return 'Being made. This takes a minute or two.';
+  if (server.state === 'crashed' && server.why === 'memory') {
+    return 'It ran out of memory and stopped';
+  }
   if (server.state !== 'running') return STATE_WORDS[server.state] || 'Stopped';
   return `Running · ${server.online || 0}${server.max ? ` of ${server.max}` : ''} `
     + `player${server.online === 1 && !server.max ? '' : 's'} online`;
@@ -849,6 +852,49 @@ function tile(label, value, sub) {
   return h('div.kpi', h('div.lbl', label), h('div.v.tnum', value), sub && h('div.sub', sub));
 }
 
+/* What memory last did to this server, for a day after it happened: it was
+   restarted just before it ran out, or it ran out and was stopped
+   (agent/memory.py). Said in terms of what its owner can do about it -- a
+   customer cannot change how the memory is split, and is never told to. */
+const MEMORY_NEWS_FOR = 24 * 3600;
+
+function memoryNote(stats, server) {
+  const event = stats?.memory_event;
+  if (!event || !event.at || Date.now() / 1000 - event.at > MEMORY_NEWS_FOR) return null;
+  const when = ago(event.at);
+  const killed = event.kind === 'kill';
+  const lowered = event.heap_after_mb && event.heap_before_mb
+    && event.heap_after_mb < event.heap_before_mb;
+  const words = [
+    killed
+      ? `It used more than its ${gb(event.limit_mb || server.memory_mb)} ${when} and was `
+        + `stopped. ${stats.running ? 'It was started again by itself.' : ''}`
+      : `It was almost out of memory ${when}, so it was saved and restarted before `
+        + 'anything could be lost.',
+    lowered
+      ? `Of its ${gb(event.limit_mb || server.memory_mb)}, the game now gets `
+        + `${gb(event.heap_after_mb)} (it had ${gb(event.heap_before_mb)}): the rest is `
+        + 'what Java itself needs, and it needed more.'
+      : '',
+    event.at_floor
+      ? 'What this server runs needs more memory than it has. Fewer or lighter mods and '
+        + 'plugins, a shorter view distance, or a bigger server would stop this happening.'
+      : '',
+  ].filter(Boolean).join(' ');
+  return h(`div.note.${killed ? 'bad' : 'warn'}`, { role: 'status' },
+    h('b', killed ? 'This server ran out of memory' : 'Restarted to free memory'), words);
+}
+
+/* The line under the memory figure: what the server has in all, how much
+   of that is the game's (Java's heap), and how full that is. */
+function memoryLine(stats, server) {
+  const heap = stats?.memory;
+  const parts = [`of ${gb(server.memory_mb)}`];
+  if (stats?.running && stats.heap_max) parts.push(`${gbOf(stats.heap_max)} for the game`);
+  if (heap?.heap_percent != null) parts.push(`heap ${Math.round(heap.heap_percent)}% full`);
+  return parts.join(' · ');
+}
+
 async function serverView(el, id) {
   let timer = null;
   let gone = false;
@@ -871,6 +917,7 @@ async function serverView(el, id) {
   const may = (what) => (server.may || []).includes(what);
 
   const head = h('div.con-head');
+  const news = h('div.con-news');
   const tiles = h('div.kpis');
   const paneBox = h('div.con-pane');
 
@@ -887,15 +934,14 @@ async function serverView(el, id) {
 
   function paintTiles(stats) {
     const running = !!stats?.running;
-    const heap = stats?.memory;
+    mount(news, memoryNote(stats, server));
     mount(tiles,
       tile('Players', running ? `${stats.online || 0}${stats.max ? ` / ${stats.max}` : ''}` : '—',
         running ? 'online now' : 'not running'),
       tile('CPU', running && stats.cpu != null ? `${Math.round(stats.cpu)}%` : '—',
         'of what this server may use'),
       tile('Memory', running && stats.mem != null ? gbOf(stats.mem) : '—',
-        heap?.heap_percent != null ? `of ${gb(server.memory_mb)} · heap ${Math.round(heap.heap_percent)}% full`
-          : `of ${gb(server.memory_mb)}`),
+        memoryLine(stats, server)),
       tile('Up for', running && stats.uptime_s ? duration(stats.uptime_s) : '—',
         server.created ? `made ${ago(server.created)}` : ''));
   }
@@ -927,7 +973,7 @@ async function serverView(el, id) {
 
   mount(el,
     h('a.con-back', { href: '#/' }, icon('arrowLeft', 14), h('span', 'Your servers')),
-    head, tiles,
+    head, news, tiles,
     h('div.panel',
       h('header', icon('terminal', 15), h('h3', 'Console')),
       h('div.pad', paneBox)),

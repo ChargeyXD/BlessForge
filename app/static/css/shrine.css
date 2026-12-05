@@ -915,6 +915,10 @@ body.statuspage #status,body.statuspage #door{position:relative;z-index:2}
 .con-head h2{margin:0 0 6px;display:flex;align-items:center;gap:12px;flex-wrap:wrap;overflow-wrap:anywhere}
 .con-head .btnrow{gap:10px}
 .con > .con-body > .kpis{margin-bottom:16px}
+/* What memory last did to the server, when it did something. Empty
+   most of the time, and then it takes no room. */
+.con-news{margin-bottom:16px}
+.con-news:empty{display:none}
 .con > .con-body > .panel{margin-bottom:16px}
 .con-form{max-width:420px}
 .con-devices{list-style:none;margin:10px 0 0;padding:0}

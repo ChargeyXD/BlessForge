@@ -470,8 +470,8 @@ async def apply(job: Job, server_id: str, action: dict, *, mc: str) -> bool:
             from app import perf
             await perf.apply(server_id, jvm_fixes=[{"set_heap_mb": action["heap_mb"]}],
                              yaml_ids=[], by_user=False)
-        elif action["do"] == "grow_container":
-            pass                # done when it was decided (_fit_memory)
+        elif action["do"] in ("grow_container", "node_fit"):
+            pass                # done when it was decided (_fit_memory), or by the node
         job.log_line(f"Repair: {action['do']} {action.get('file') or action.get('name') or ''}"
                      f" -- {action['why']}", "warn" if action.get("last_resort") else "info")
         return True
@@ -502,6 +502,25 @@ async def _fit_memory(server_id: str, mod_count: int,
     if not current:
         return [], [f"the server was killed for running out of memory in its {limit} MB "
                     "container and sets no heap of its own; set one in Tune"]
+    if heap.sold(server):
+        # A sold server's heap is its node's to set (agent/memory.py), and
+        # the node has already taken the lesson: the next start has a heap
+        # one step smaller. Nothing is written here; the boot is tried again.
+        try:
+            event = (await engine.get_stats(server_id)).get("memory_event") or {}
+        except Exception:       # noqa: BLE001 -- then it is simply tried again, once
+            event = {}
+        now = event.get("heap_after_mb")
+        if ("node_fit", str(now)) in tried or (
+                event.get("at_floor") and now == event.get("heap_before_mb")):
+            return [], [f"the server keeps running out of memory inside its {limit} MB, "
+                        "and its heap is already as small as is useful: what it runs "
+                        "needs more memory than it has"]
+        return [{"do": "node_fit", "file": None, "project_id": str(now),
+                 "why": f"it ran out of memory inside its {limit} MB. Its machine lowers "
+                        "Java's heap a step by itself"
+                        + (f" (to {now} MB)" if now else "")
+                        + ", leaving Java more room around it"}], []
     if heap.capped(server):
         # A person fixed the total, so it does not grow: the heap inside it
         # is BlessForge's to adjust, and the kill says Java needs more room
