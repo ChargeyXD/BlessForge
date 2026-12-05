@@ -189,6 +189,17 @@ RULES: list[Rule] = [
     _r("POST", "/api/config/allowances", ADMIN, doors=CONFIG_ONLY),
     _r("DELETE", "/api/config/allowances/{allowance_id}", ADMIN, doors=CONFIG_ONLY),
     _r("DELETE", "/api/config/allowances/{allowance_id}/server", ADMIN, doors=CONFIG_ONLY),
+    # A fresh code unlocks the session for ten minutes (app/unlock.py); the
+    # business's settings (app/settings.py) and the keys other services
+    # issue, sealed and never read back (app/vault.py).
+    _r("GET", "/api/config/unlock", ADMIN, doors=CONFIG_ONLY),
+    _r("POST", "/api/config/unlock", ADMIN, doors=CONFIG_ONLY),
+    _r("DELETE", "/api/config/unlock", ADMIN, doors=CONFIG_ONLY),
+    _r("GET", "/api/config/settings", ADMIN, doors=CONFIG_ONLY),
+    _r("PUT", "/api/config/settings", ADMIN, doors=CONFIG_ONLY),
+    _r("GET", "/api/config/keys", ADMIN, doors=CONFIG_ONLY),
+    _r("PUT", "/api/config/keys/{name}", ADMIN, doors=CONFIG_ONLY),
+    _r("DELETE", "/api/config/keys/{name}", ADMIN, doors=CONFIG_ONLY),
 
     # --- reading the fleet ---------------------------------------------
     _r("GET", "/api/health", ANY),

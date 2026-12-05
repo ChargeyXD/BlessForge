@@ -132,6 +132,10 @@ class Session(Base):
     # not a way in.
     door: Mapped[str] = mapped_column(String(16), nullable=False, default="panel",
                                       server_default="panel")
+    # Until when this session may change the business's settings without
+    # being asked for a code again (app/unlock.py). Set by a fresh
+    # two-factor code and by nothing else; NULL is "locked".
+    unlocked_until: Mapped[dt.datetime | None] = mapped_column(TS)
 
 
 class Customer(Base):
@@ -234,6 +238,13 @@ class Allowance(Base):
     revoked_at: Mapped[dt.datetime | None] = mapped_column(TS)
     server_id: Mapped[str | None] = mapped_column(
         String(36), ForeignKey("servers.uuid", ondelete="SET NULL"), unique=True)
+    # The plan this room was given by, and what that plan said THEN (CPU,
+    # disk, backups): a plan edited later does not reach back into room
+    # somebody already holds. Both NULL for room sized by hand.
+    plan_id: Mapped[int | None] = mapped_column(
+        BigID, ForeignKey("plans.id", name="fk_allowances_plan_id_plans",
+                          ondelete="SET NULL"))
+    plan_limits: Mapped[dict | None] = mapped_column(JSONType)
 
 
 # --- capacity -------------------------------------------------------------------
@@ -310,6 +321,11 @@ class Plan(Base):
     max_databases: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     max_ram_on_node: Mapped[int | None] = mapped_column(Integer)
     active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    # One line for the storefront, and where it sits in the list.
+    blurb: Mapped[str] = mapped_column(String(200), nullable=False, default="",
+                                       server_default="")
+    position: Mapped[int] = mapped_column(Integer, nullable=False, default=0,
+                                          server_default="0")
 
 
 class PlanPrice(Base):
@@ -324,6 +340,9 @@ class PlanPrice(Base):
     stripe_price_id: Mapped[str | None] = mapped_column(String(64), unique=True)
     active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     created_at: Mapped[dt.datetime] = _created()
+    # When it stopped being offered. The row stays: whoever bought at this
+    # price keeps it until they are moved (app/catalogue.py).
+    retired_at: Mapped[dt.datetime | None] = mapped_column(TS)
 
 
 class Subscription(Base):
@@ -586,6 +605,11 @@ class Coupon(Base):
     expires_at: Mapped[dt.datetime | None] = mapped_column(TS)
     stripe_promotion_code_id: Mapped[str | None] = mapped_column(String(64), unique=True)
     active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    redeemed: Mapped[int] = mapped_column(Integer, nullable=False, default=0,
+                                          server_default="0")
+    note: Mapped[str] = mapped_column(String(200), nullable=False, default="",
+                                      server_default="")
+    created_at: Mapped[dt.datetime] = _created()
 
 
 class Bundle(Base):
@@ -673,3 +697,52 @@ class Announcement(Base):
     text: Mapped[str] = mapped_column(Text, nullable=False)
     starts_at: Mapped[dt.datetime | None] = mapped_column(TS)
     ends_at: Mapped[dt.datetime | None] = mapped_column(TS)
+    tone: Mapped[str] = mapped_column(String(8), nullable=False, default="info",
+                                      server_default="info")
+    created_at: Mapped[dt.datetime] = _created()
+
+
+# --- what the owner sets at the config address -------------------------------------
+
+
+class Setting(Base):
+    """One of the business's settings (app/settings.py): a timing, the
+    discount floor, maintenance mode, a mail template. Only keys that
+    module declares are ever read or written, each checked for its type."""
+    __tablename__ = "settings"
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[dict] = mapped_column(JSONType, nullable=False, default=dict)
+    updated_at: Mapped[dt.datetime] = _created()
+    updated_by: Mapped[int | None] = mapped_column(
+        BigID, ForeignKey("users.id", ondelete="SET NULL"))
+
+
+class Secret(Base):
+    """A key somebody else issued (Stripe, the mail service, ...), sealed
+    with the app secret (app/vault.py). It is written and used, and never
+    read back out: the only thing shown again is `hint`, its last four
+    characters, so the owner can tell which key is in place."""
+    __tablename__ = "secrets"
+    name: Mapped[str] = mapped_column(String(64), primary_key=True)
+    sealed: Mapped[str] = mapped_column(Text, nullable=False)
+    hint: Mapped[str] = mapped_column(String(8), nullable=False, default="")
+    set_at: Mapped[dt.datetime] = _created()
+    set_by: Mapped[int | None] = mapped_column(
+        BigID, ForeignKey("users.id", ondelete="SET NULL"))
+
+
+class LegalVersion(Base):
+    """One published version of one legal document. Never edited and never
+    deleted once written: a consent (`consents`) names a document and a
+    version, and what was agreed to has to be exactly what is kept here."""
+    __tablename__ = "legal_versions"
+    __table_args__ = (UniqueConstraint("document", "version"),)
+    id: Mapped[int] = _pk()
+    document: Mapped[str] = mapped_column(String(16), nullable=False)
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    title: Mapped[str] = mapped_column(String(120), nullable=False)
+    body: Mapped[str] = mapped_column(Text, nullable=False)
+    note: Mapped[str] = mapped_column(String(200), nullable=False, default="")
+    published_at: Mapped[dt.datetime] = _created()
+    published_by: Mapped[int | None] = mapped_column(
+        BigID, ForeignKey("users.id", ondelete="SET NULL"))

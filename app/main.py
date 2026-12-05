@@ -50,11 +50,14 @@ from app import (
     plugins,
     properties,
     roulette,
+    settings as bizsettings,
     specs,
     surfaces,
     throttle,
     turnstile,
+    unlock,
     uploads,
+    vault,
     wall,
     watcher,
     whitelist,
@@ -5580,15 +5583,19 @@ async def admin_set_owner(username: str, request: Request,
 # --- the config address: the machine's RAM split (app/pools.py) -------------------
 
 async def _owner_with_code(request: Request, body: dict, what: str,
-                           action: str = "config.pools") -> dict:
+                           action: str = "config.pools", spend=None) -> dict:
     """The signed-in owner, after a fresh two-factor code from `body`.
 
     The config address only opens for an owner, and this asks again anyway:
     the rule is this route's, not the door's. The code must be a new one --
     the split decides whose memory is whose, and a session left open on a
     shared computer should not be enough to move it.
+
+    `spend(username, code)` is what uses the code up (access.fresh_code
+    unless given); it raises auth.AuthError as that does.
     """
     from app import access
+    spend = spend or access.fresh_code
     actor = request.state.user
     if not actor.get("owner"):
         await auth.audit(actor=actor["username"], action="denied.owner",
@@ -5597,7 +5604,7 @@ async def _owner_with_code(request: Request, body: dict, what: str,
     token = _session_token(request) or ""
     key = auth._token_key(token)
     try:
-        await access.fresh_code(actor["username"], str(body.get("code") or ""))
+        await spend(actor["username"], str(body.get("code") or ""))
     except auth.AuthError as e:
         await auth.audit(actor=actor["username"], action=action,
                          detail=f"{what}: {e}", ip=_client_ip(request), ok=False)
@@ -5851,6 +5858,182 @@ async def config_end_server(allowance_id: int, request: Request,
                             f"({room['server_name']}); its files were deleted",
                      ip=_client_ip(request))
     return JSONResponse({"ok": True})
+
+
+# --- unlocking, settings and keys (the owner, at config) --------------------------
+# app/unlock.py has the rule: a fresh code unlocks this one session for ten
+# minutes of edits to the catalogue and the settings. What moves money or
+# hands out access (keys, the Stripe mode, and everything above) still takes
+# a code of its own every time.
+
+@app.exception_handler(unlock.Locked)
+async def _locked(request: Request, exc: unlock.Locked) -> JSONResponse:
+    return JSONResponse({"detail": str(exc), "error": "locked", "window": unlock.WINDOW},
+                        status_code=403)
+
+
+async def _owner_unlocked(request: Request, what: str) -> dict:
+    """The signed-in owner, on a session a fresh code unlocked. Raises
+    unlock.Locked (a 403 the screen answers by asking for a code)."""
+    actor = request.state.user
+    if not actor.get("owner"):
+        await auth.audit(actor=actor["username"], action="denied.owner",
+                         detail=f"tried to {what}", ip=_client_ip(request), ok=False)
+        raise HTTPException(status_code=403, detail="Only an owner can do that.")
+    await unlock.require(_session_token(request) or "", what)
+    return actor
+
+
+async def _unlock_state(request: Request) -> dict:
+    end = await unlock.until(_session_token(request) or "")
+    return {"unlocked": end is not None, "until": end, "window": unlock.WINDOW,
+            "two_factor": bool(request.state.user.get("two_factor"))}
+
+
+@app.get("/api/config/unlock")
+async def config_unlock_state(request: Request) -> dict:
+    """Whether this session may edit the settings now, and until when."""
+    _owner_only(request)
+    return await _unlock_state(request)
+
+
+@app.post("/api/config/unlock")
+async def config_unlock(request: Request, body: dict = Body(...)) -> dict:
+    """Unlock this session for ten minutes with `code`, a fresh two-factor
+    code. Not longer by asking again early: a new code starts a new ten
+    minutes."""
+    token = _session_token(request) or ""
+    got: dict = {}
+
+    async def spend(username: str, code: str) -> None:
+        got["until"] = await unlock.open_(token, username, code)
+
+    actor = await _owner_with_code(request, body, "unlock the settings",
+                                   action="config.unlock", spend=spend)
+    await auth.audit(actor=actor["username"], action="config.unlock",
+                     detail=f"unlocked the settings for {unlock.WINDOW // 60} minutes",
+                     ip=_client_ip(request))
+    return {"unlocked": True, "until": got["until"], "window": unlock.WINDOW,
+            "two_factor": True}
+
+
+@app.delete("/api/config/unlock")
+async def config_lock(request: Request) -> dict:
+    """Lock this session again now."""
+    actor = _owner_only(request)
+    if await unlock.lock(_session_token(request) or ""):
+        await auth.audit(actor=actor["username"], action="config.unlock",
+                         detail="locked the settings again", ip=_client_ip(request))
+    return await _unlock_state(request)
+
+
+@app.get("/api/config/settings")
+async def config_settings(request: Request) -> dict:
+    """Every setting: what it is, what it holds, who last changed it."""
+    _owner_only(request)
+    return {"groups": list(bizsettings.GROUPS), "settings": bizsettings.describe(),
+            "values": await bizsettings.everything(), "changed": await bizsettings.when(),
+            "unlock": await _unlock_state(request)}
+
+
+@app.put("/api/config/settings")
+async def config_set_settings(request: Request, body: dict = Body(...)) -> Response:
+    """Change settings: `changes`, {key: value}, all of them or none.
+
+    On an unlocked session; or, if any of them is one that moves money (the
+    Stripe mode), with `code`, a fresh two-factor code, whatever the session.
+    """
+    actor = _owner_only(request)
+    changes = body.get("changes")
+    try:
+        if not isinstance(changes, dict) or not changes:
+            raise bizsettings.SettingError("Nothing to change.")
+        # Looked at before a code is spent on it: a typing mistake should
+        # not cost the owner half a minute's wait for the next code.
+        for key, value in changes.items():
+            bizsettings.clean(str(key), value)
+    except bizsettings.SettingError as e:
+        return JSONResponse({"detail": str(e), "key": e.key}, status_code=e.status)
+    names = ", ".join(sorted(map(str, changes)))
+    if bizsettings.needs_code(changes):
+        await _owner_with_code(request, body, f"change {names}", action="config.settings")
+    else:
+        await _owner_unlocked(request, f"change {names}")
+    try:
+        if changes.get("stripe.mode") == "live":
+            missing = [n for n in ("stripe.secret.live", "stripe.webhook.live")
+                       if not await vault.has(n)]
+            if missing:
+                raise bizsettings.SettingError(
+                    "Stripe cannot go live yet: " + " and ".join(
+                        vault.SLOTS[n].label.lower() for n in missing)
+                    + (" is" if len(missing) == 1 else " are") + " not in place.",
+                    409, "stripe.mode")
+        changed = await bizsettings.write(changes, by=actor["id"])
+    except bizsettings.SettingError as e:
+        await auth.audit(actor=actor["username"], action="config.settings",
+                         detail=f"{names}: refused: {e}", ip=_client_ip(request), ok=False)
+        return JSONResponse({"detail": str(e), "key": e.key}, status_code=e.status)
+    for c in changed:
+        await auth.audit(actor=actor["username"], action="config.settings",
+                         detail=f"{c['key']}: {json.dumps(c['old'])} to "
+                                f"{json.dumps(c['new'])}",
+                         before={c["key"]: c["old"]}, after={c["key"]: c["new"]},
+                         ip=_client_ip(request))
+    return JSONResponse({"changed": changed, "values": await bizsettings.everything(),
+                         "unlock": await _unlock_state(request)})
+
+
+@app.get("/api/config/keys")
+async def config_keys(request: Request) -> dict:
+    """Which keys are in place: when, by whom, and a hint. Never a key."""
+    _owner_only(request)
+    return {"keys": await vault.status()}
+
+
+@app.put("/api/config/keys/{name}")
+async def config_set_key(name: str, request: Request, body: dict = Body(...)) -> Response:
+    """Put a key in its slot: `value`, and `code`, a fresh two-factor code.
+    It is sealed and cannot be read back; to change it, set it again."""
+    actor = _owner_only(request)
+    try:
+        vault.check(name, body.get("value"))      # before a code is spent on it
+    except vault.VaultError as e:
+        return JSONResponse({"detail": str(e)}, status_code=e.status)
+    await _owner_with_code(request, body, f"set the key {name}", action="config.keys")
+    try:
+        done = await vault.put(name, body.get("value"), by=actor["id"])
+    except vault.VaultError as e:
+        await auth.audit(actor=actor["username"], action="config.keys",
+                         detail=f"{name}: refused: {e}", ip=_client_ip(request), ok=False)
+        return JSONResponse({"detail": str(e)}, status_code=e.status)
+    # The log says a key was set. It never says what, nor its hint.
+    await auth.audit(actor=actor["username"], action="config.keys",
+                     detail=f"{'replaced' if done['replaced'] else 'set'} the key {name}",
+                     ip=_client_ip(request))
+    return JSONResponse({"ok": True, "keys": await vault.status()})
+
+
+@app.delete("/api/config/keys/{name}")
+async def config_clear_key(name: str, request: Request, body: dict = Body(...)) -> Response:
+    """Take a key away, with `code`, a fresh two-factor code."""
+    actor = _owner_only(request)
+    if name not in vault.SLOTS:
+        raise HTTPException(status_code=404, detail="There is no such key.")
+    await _owner_with_code(request, body, f"remove the key {name}", action="config.keys")
+    if name in ("stripe.secret.live", "stripe.webhook.live") \
+            and await bizsettings.get("stripe.mode") == "live":
+        refusal = ("Stripe is live and needs that key. Switch Stripe to test first, or "
+                   "set a new key over this one.")
+        await auth.audit(actor=actor["username"], action="config.keys",
+                         detail=f"{name}: refused: {refusal}", ip=_client_ip(request),
+                         ok=False)
+        return JSONResponse({"detail": refusal}, status_code=409)
+    gone = await vault.clear(name)
+    if gone:
+        await auth.audit(actor=actor["username"], action="config.keys",
+                         detail=f"removed the key {name}", ip=_client_ip(request))
+    return JSONResponse({"ok": True, "removed": gone, "keys": await vault.status()})
 
 
 async def _tell_agent(node_id: str) -> dict:

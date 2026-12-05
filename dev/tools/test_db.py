@@ -302,31 +302,33 @@ async def main():
     import datetime as _dt
     import sqlalchemy as _sa
 
+    def row(table, **given):
+        """A row for a table as it stands right now, whatever columns that
+        is: every required column gets a plain value of its type."""
+        out = {}
+        for col in table.columns:
+            t = col.type
+            # A timestamp is always given: its server default is now(),
+            # which SQLite cannot evaluate (the app never relies on it).
+            if col.name in given or col.nullable \
+                    or (col.server_default is not None and not isinstance(t, _sa.DateTime)) \
+                    or (col.primary_key and col.autoincrement is not False
+                        and isinstance(t, _sa.Integer)):
+                continue
+            out[col.name] = (False if isinstance(t, _sa.Boolean)
+                             else 0 if isinstance(t, (_sa.Integer, _sa.Float))
+                             else _dt.datetime.now(_dt.timezone.utc) if isinstance(t, _sa.DateTime)
+                             else {} if isinstance(t, _sa.JSON) else "")
+        return {**out, **given}
+
     def _seed(connection):
-        """Rows in the tables as revision 0003 left them, whatever columns
-        that was: every required column gets a plain value of its type."""
+        """Rows in the tables as revision 0003 left them."""
         command.upgrade(db._alembic_config(connection), "0003")
         meta = _sa.MetaData()
-        meta.reflect(connection, only=["users", "sessions", "nodes", "audit_log"])
+        meta.reflect(connection, only=["users", "sessions", "nodes", "audit_log", "plans",
+                                       "plan_prices", "coupons", "announcements"])
         users, sessions = meta.tables["users"], meta.tables["sessions"]
         nodes, audit_log = meta.tables["nodes"], meta.tables["audit_log"]
-
-        def row(table, **given):
-            out = {}
-            for col in table.columns:
-                t = col.type
-                # A timestamp is always given: its server default is now(),
-                # which SQLite cannot evaluate (the app never relies on it).
-                if col.name in given or col.nullable \
-                        or (col.server_default is not None and not isinstance(t, _sa.DateTime)) \
-                        or (col.primary_key and col.autoincrement is not False
-                            and isinstance(t, _sa.Integer)):
-                    continue
-                out[col.name] = (False if isinstance(t, _sa.Boolean)
-                                 else 0 if isinstance(t, (_sa.Integer, _sa.Float))
-                                 else _dt.datetime.now(_dt.timezone.utc) if isinstance(t, _sa.DateTime)
-                                 else {} if isinstance(t, _sa.JSON) else "")
-            return {**out, **given}
 
         for name, role, disabled in (("gone", "admin", True), ("boss", "admin", False),
                                      ("later", "admin", False), ("friend", "member", False)):
@@ -344,23 +346,67 @@ async def main():
         # Something the log already holds, from before it knew about doors (0006).
         connection.execute(audit_log.insert().values(**row(
             audit_log, actor="boss", action="server.start")))
+        # A catalogue somebody filled in by hand before there was a screen
+        # for it (0007): the tables have been there since the first migration.
+        plans, prices = meta.tables["plans"], meta.tables["plan_prices"]
+        connection.execute(plans.insert().values(**row(
+            plans, code="old-plan", name="Old plan", ram_mb=2048, disk_gb=10)))
+        plan = connection.execute(_sa.select(plans.c.id)).scalar()
+        connection.execute(prices.insert().values(**row(
+            prices, plan_id=plan, currency="usd", term="month", amount_minor=123, active=True)))
+        connection.execute(meta.tables["coupons"].insert().values(**row(
+            meta.tables["coupons"], code="OLD", kind="percent", value=10, active=True)))
+        connection.execute(meta.tables["announcements"].insert().values(**row(
+            meta.tables["announcements"], scope="panel", text="An old notice")))
         return ({c.name for c in users.columns} | {f"nodes.{c.name}" for c in nodes.columns}
-                | {f"audit_log.{c.name}" for c in audit_log.columns})
+                | {f"audit_log.{c.name}" for c in audit_log.columns}
+                | {f"sessions.{c.name}" for c in sessions.columns}
+                | {f"plan_prices.{c.name}" for c in prices.columns})
+
+    def _room(connection):
+        """Room given to a customer as revision 0006 left it: sized by hand."""
+        command.upgrade(db._alembic_config(connection), "0006")
+        meta = _sa.MetaData()
+        meta.reflect(connection, only=["users", "allowances"])
+        users, allowances = meta.tables["users"], meta.tables["allowances"]
+        empty = {t for t in ("account_tokens", "outbound_mail", "throttles", "allowances")
+                 if connection.execute(_sa.text(f"SELECT count(*) FROM {t}")).scalar() == 0}
+        connection.execute(users.insert().values(**row(
+            users, username="c-old", role="customer", realm="customer",
+            email="old@example.com")))
+        who = connection.execute(_sa.select(users.c.id)
+                                 .where(users.c.username == "c-old")).scalar()
+        connection.execute(allowances.insert().values(**row(
+            allowances, user_id=who, node_id="old-box", memory_mb=2048, note="by hand")))
+        return {c.name for c in allowances.columns}, empty
 
     async with eng.begin() as conn:
         cols = await conn.run_sync(_seed)
     check("before the upgrade there is no owner column", "owner" not in cols, sorted(cols))
     async with eng.begin() as conn:
+        room_cols, made = await conn.run_sync(_room)
+    async with eng.begin() as conn:
         await conn.run_sync(_to("head"))
         rows = {r[0]: r for r in (await conn.execute(_t(
-            "SELECT username, owner, realm FROM users"))).all()}
+            "SELECT username, owner, realm FROM users WHERE realm = 'house'"))).all()}
+        unlocked = (await conn.execute(_t("SELECT unlocked_until FROM sessions"))).scalars().all()
+        old_plan = (await conn.execute(_t(
+            "SELECT code, blurb, position, ram_mb FROM plans"))).all()
+        old_price = (await conn.execute(_t(
+            "SELECT amount_minor, active, retired_at FROM plan_prices"))).all()
+        old_coupon = (await conn.execute(_t(
+            "SELECT code, redeemed, note, created_at FROM coupons"))).all()
+        old_notice = (await conn.execute(_t(
+            "SELECT text, tone, created_at FROM announcements"))).all()
+        old_room = (await conn.execute(_t(
+            "SELECT memory_mb, note, plan_id, plan_limits, revoked_at FROM allowances"))).all()
+        new_tables = {t for t in ("settings", "secrets", "legal_versions")
+                      if (await conn.execute(_t(f"SELECT count(*) FROM {t}"))).scalar() == 0}
         door = (await conn.execute(_t("SELECT door FROM sessions"))).scalar()
         box = (await conn.execute(_t(
             "SELECT pools_set_at, commercial_cpu_weight, house_reserve_ram_mb "
             "FROM nodes WHERE id = 'old-box'"))).one()
         logged = (await conn.execute(_t("SELECT door FROM audit_log"))).scalars().all()
-        made = {t for t in ("account_tokens", "outbound_mail", "throttles", "allowances")
-                if (await conn.execute(_t(f"SELECT count(*) FROM {t}"))).scalar() == 0}
     await eng.dispose()
     check("the upgrade makes the longest-standing working admin the owner",
           bool(rows["boss"][1]) and not rows["gone"][1] and not rows["later"][1]
@@ -404,6 +450,31 @@ async def main():
     from app import auth as _auth
     check("the panel's own log is what has no address, or the panel's",
           _auth.PANEL_LOG == ("", "panel"))
+
+    # --- 7. the upgrade that added the config panel (0007) ---------------------------
+    # Nothing that exists changes meaning: nobody is unlocked, a price that
+    # was on offer still is, room given by hand has no plan behind it.
+    check("before the upgrade a session cannot be unlocked and a price cannot be retired",
+          "sessions.unlocked_until" not in cols and "plan_prices.retired_at" not in cols
+          and "plan_id" not in room_cols)
+    check("the upgrade leaves every open session locked", unlocked == [None], unlocked)
+    check("...a plan that was there keeps its size, with no line of text and first place",
+          [tuple(r) for r in old_plan] == [("old-plan", "", 0, 2048)], old_plan)
+    check("...its price is still on offer, not retired",
+          len(old_price) == 1 and old_price[0][0] == 123 and bool(old_price[0][1])
+          and old_price[0][2] is None, old_price)
+    check("...a coupon that was there has been used no times, and has a date",
+          len(old_coupon) == 1 and tuple(old_coupon[0][:3]) == ("OLD", 0, "")
+          and old_coupon[0][3] is not None, old_coupon)
+    check("...a notice that was there is an ordinary one, and has a date",
+          len(old_notice) == 1 and tuple(old_notice[0][:2]) == ("An old notice", "info")
+          and old_notice[0][2] is not None, old_notice)
+    check("...room given by hand stays as it was, with no plan behind it",
+          len(old_room) == 1 and tuple(old_room[0][:2]) == (2048, "by hand")
+          and old_room[0][2] is None and old_room[0][3] is None and old_room[0][4] is None,
+          old_room)
+    check("...and adds the three tables the config panel needs, empty",
+          new_tables == {"settings", "secrets", "legal_versions"}, new_tables)
 
     passed = sum(out)
     print(f"\n{passed}/{len(out)} checks passed")

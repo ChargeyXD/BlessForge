@@ -308,9 +308,14 @@ CONFIG = [pat(m, p) for m, p in (
     ("POST", "/api/config/pools/{node_id}/network"),
     ("GET", "/api/config/customers"), ("POST", "/api/config/customers/invite"),
     ("POST", "/api/config/allowances"), ("DELETE", "/api/config/allowances/{allowance_id}"),
-    ("DELETE", "/api/config/allowances/{allowance_id}/server"))]
-check("the config address has the RAM split, the customers and their allowances, for an "
-      "admin, and nothing else",
+    ("DELETE", "/api/config/allowances/{allowance_id}/server"),
+    ("GET", "/api/config/unlock"), ("POST", "/api/config/unlock"),
+    ("DELETE", "/api/config/unlock"),
+    ("GET", "/api/config/settings"), ("PUT", "/api/config/settings"),
+    ("GET", "/api/config/keys"), ("PUT", "/api/config/keys/{name}"),
+    ("DELETE", "/api/config/keys/{name}"))]
+check("the config address has the RAM split, the customers and their allowances, the "
+      "unlock, the settings and the keys, for an admin, and nothing else",
       sorted((r.method, r.pattern.pattern) for r in at_config) == sorted(CONFIG)
       and all(r.permission == policy.ADMIN and not r.scoped for r in at_config),
       f"{[(r.method, r.pattern.pattern) for r in at_config]}")
