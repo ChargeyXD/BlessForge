@@ -25,7 +25,10 @@ name: Tests
 # root, two customers' servers and one of the house's started by the agent's
 # own code, and each customer's container trying to reach the machine, the
 # other customer and the house from inside (dev/tools/live_soldnet.py). Only
-# a real kernel can say whether a packet was dropped.
+# a real kernel can say whether a packet was dropped. The same job then runs
+# a customer's whole first day as one piece (dev/tools/live_customer.py): a
+# new install, mail over SMTP, a sign-up, room given by the owner, and a real
+# Paper server downloaded, booted and looked at from inside and from outside.
 
 on:
   push:
@@ -319,7 +322,7 @@ jobs:
       github.event_name != 'pull_request' ||
       github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 40
     env:
       BASE: /srv/bf-net
     steps:
@@ -393,6 +396,10 @@ jobs:
         run: |
           sudo install -d -o "$(id -u)" -g "$(id -g)" "$BASE"
           python dev/tools/live_soldnet.py --base "$BASE" --systemd
+
+      # The panel and the agent as two real processes, from an empty database.
+      - name: A customer's first day as one run - from sign-up to a real Paper server
+        run: python dev/tools/live_customer.py --base "$BASE/customer"
 
       - name: Taking it out again leaves nothing behind
         run: |

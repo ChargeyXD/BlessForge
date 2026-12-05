@@ -1386,7 +1386,13 @@ root, the agent's own code, and from inside each customer's container an
 attempt on the machine, on the other customer, on your own server and on
 private addresses, then the same with the table taken away).
 `test_soldnet.py` and `test_net_units.py` are the offline halves of that: the
-agent against a pretend Docker, and the root-run script in four shells.
+agent against a pretend Docker, and the root-run script in four shells. The
+same job ends with a customer's first day as one run
+(`dev/tools/live_customer.py`): a new install with the panel and the agent as
+two real processes, mail over SMTP, one customer who signs up and one who is
+invited, room given by the owner, and a real Paper server downloaded, booted
+on the closed network, pinged from outside and looked at from inside, from
+the other customer's console and from the panel.
 
 `TEST_DATABASE_URL=postgresql+asyncpg://...` runs the database-backed ones
 (`run_all_tests.py --database` picks them out) against a real Postgres — one that exists only for tests, because they empty
