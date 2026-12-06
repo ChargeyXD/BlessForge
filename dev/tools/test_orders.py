@@ -58,7 +58,7 @@ from sqlalchemy import select  # noqa: E402
 from _fakestripe import FakeStripe  # noqa: E402
 from app import (access, allowances, auth, catalogue, db, engine, legal, mail,  # noqa: E402
                  orders, paynotices, pools, settings, stripeapi, stripelink, surfaces,
-                 throttle, vault)
+                 taxes, throttle, vault)
 from app import main  # noqa: E402
 from app.db.models import (Allowance, AuditEntry, Consent, Coupon, Node, Order,  # noqa: E402
                            OutboundMail, Refund, StripeRef, Subscription, User,
@@ -968,6 +968,10 @@ async def main_() -> bool:
     await orders.cancel(nat, placed["order"]["number"])
 
     # --- 16. what a discount becomes at Stripe; tax; the ways to pay ----------------------------------------------
+    # Stripe Tax set up in the dashboard, and read (app/taxes.py): with tax
+    # collected, a mode takes no order before that (test_tax.py).
+    fake.tax_ready("test")
+    await taxes.read("test")
     await settings.write({"tax.collect": True, "orders.methods": "card, link"},
                          by=owner["id"])
     placed = await orders.place(lea, want(coupon="FIVER", first=480))
@@ -1032,18 +1036,17 @@ async def main_() -> bool:
     shop = await orders.offer(ben)
     ready = await orders.readiness()
     r = await refused(orders.place(ben, want(first=800)))
-    check("in this version live orders stay shut whatever the switch and the keys say "
-          "(nothing minds a renewal or a missed payment yet): the shop is closed to an "
-          "ordinary customer, the owner is told why, and Stripe's live side is asked "
-          "for nothing",
+    check("live orders stay shut until the business's tax country is set, whatever the "
+          "switch and the keys say: the shop is closed to an ordinary customer, the owner "
+          "is told why, and Stripe's live side is asked for nothing",
           not shop["open"] and r and r[1] == "closed"
-          and any("not switched on" in m for m in ready["live"]) and not ready["test"]
+          and any("registered in for tax is not set" in m for m in ready["live"])
+          and not ready["test"]
           and not asked("/v1/customers", mode="live")
           and not asked("/v1/checkout/sessions", mode="live"), (shop, r, ready))
     shop = await orders.offer(lea)
     check("...while a tester orders as before, in test mode", shop["open"] and shop["test"])
-    # What follows is how live will behave once that is lifted.
-    orders.LIVE_OPEN = True
+    await settings.write({"tax.country": "NL"}, by=owner["id"])
     shop = await orders.offer(ben)
     check("with live orders on and the shop switched to live, an ordinary customer can "
           "order, in live mode", shop["open"] and shop["test"] is False, shop)

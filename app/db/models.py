@@ -151,7 +151,13 @@ class Customer(Base):
     legal_name: Mapped[str] = mapped_column(String(200), nullable=False, default="")
     address: Mapped[dict] = mapped_column(JSONType, nullable=False, default=dict)
     country: Mapped[str] = mapped_column(String(2), nullable=False, default="NL")
+    # A business's tax number, as typed on Stripe's payment page, and what
+    # Stripe's check of it said (app/taxes.py): its kind (eu_vat, gb_vat...)
+    # and pending, verified, unverified or unavailable. Copied from Stripe,
+    # never typed here. An account with one counts as a business.
     vat_id: Mapped[str | None] = mapped_column(String(32))
+    vat_type: Mapped[str | None] = mapped_column(String(16))
+    vat_state: Mapped[str | None] = mapped_column(String(16))
     vat_verified_at: Mapped[dt.datetime | None] = mapped_column(TS)
     stripe_customer_id: Mapped[str | None] = mapped_column(String(64), unique=True)
     created_at: Mapped[dt.datetime] = _created()
@@ -516,6 +522,9 @@ class Order(Base):
         BigID, ForeignKey("coupons.id", ondelete="SET NULL"))
     coupon: Mapped[dict | None] = mapped_column(JSONType)
     country: Mapped[str] = mapped_column(String(2), nullable=False)
+    # The country of the billing address it was paid with, as Stripe's page
+    # collected it (app/taxes.py): what its tax was worked out from.
+    billing_country: Mapped[str | None] = mapped_column(String(2))
     region: Mapped[str | None] = mapped_column(
         String(32), ForeignKey("regions.code", ondelete="SET NULL"))
     node_id: Mapped[str | None] = mapped_column(
@@ -977,6 +986,11 @@ class InvoiceCopy(Base):
     total_minor: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
     paid_minor: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
     credited_minor: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    # Why its tax is what it is, when that is not the plain rate: Stripe's
+    # own word for it (reverse_charge, not_collecting...), several with
+    # commas between them. Empty: the plain rate, or no tax line at all.
+    tax_note: Mapped[str] = mapped_column(String(40), nullable=False, default="",
+                                          server_default="")
     issued_at: Mapped[dt.datetime | None] = mapped_column(TS)
     paid_at: Mapped[dt.datetime | None] = mapped_column(TS)
     created_at: Mapped[dt.datetime] = _created()

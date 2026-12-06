@@ -114,7 +114,7 @@ async def main_() -> bool:
     # --- 1. what is asked for ---------------------------------------------------------
     kinds = stripelink.EVENTS
     check("the kinds of notice asked for are a fixed list, each named once",
-          len(kinds) == len(set(kinds)) == 31
+          len(kinds) == len(set(kinds)) == 32
           and all(k == k.lower() and "." in k and " " not in k for k in kinds), len(kinds))
     check("...and not \"everything\": a kind nothing acts on is never sent",
           "*" not in kinds and not any(k.startswith(("payout.", "account.", "issuing"))
@@ -162,13 +162,15 @@ async def main_() -> bool:
     check("...and nowhere else: not in what connecting returns, not in the table",
           not any(m in json.dumps(done) for m in SECRETS)
           and not any(m in kept_rows for m in SECRETS))
-    check("what Stripe calls the account and the address is remembered, with the mode",
+    check("what Stripe calls the account and the address is remembered, with the mode, "
+          "beside Stripe Tax's setup as read (app/taxes.py)",
           await refs() == [("test", "account", "", acct),
+                           ("test", "tax", "", "tax_settings"),
                            ("test", "webhook_endpoint", "", made[0]["id"])], await refs())
     st = (await stripelink.state())["modes"]
     check("the state says so: key and secret in place, the account, the address",
           st[0]["key"] and st[0]["notice_secret"] and st[0]["account"]["name"] == "Fox Hosting"
-          and st[0]["endpoint"]["id"] == made[0]["id"] and st[0]["endpoint"]["kinds"] == 31
+          and st[0]["endpoint"]["id"] == made[0]["id"] and st[0]["endpoint"]["kinds"] == 32
           and st[1]["account"] is None and st[1]["endpoint"] is None, st)
 
     # --- 4. connecting again -----------------------------------------------------------
@@ -355,6 +357,7 @@ async def main_() -> bool:
           took["account"]["id"] == acct2 and took["endpoint"]["did"] == "registered"
           and len(hooks(other, "test")) == 1
           and await refs("test") == [("test", "account", "", acct2),
+                                     ("test", "tax", "", "tax_settings"),
                                      ("test", "webhook_endpoint", "",
                                       hooks(other, "test")[0]["id"])], await refs("test"))
     # Something was made in THAT account (a customer, say; orders arrive later).
@@ -442,7 +445,7 @@ async def main_() -> bool:
               and [m["mode"] for m in body["modes"]] == ["test", "live"]
               and body["modes"][0]["account"]["id"] == acct
               and body["modes"][1]["account"]["id"] == acct_live
-              and body["version"] == stripeapi.VERSION and body["kinds"] == 31, body)
+              and body["version"] == stripeapi.VERSION and body["kinds"] == 32, body)
         check("...and no key or signing secret is in it",
               not any(m in json.dumps(body) for m in SECRETS))
 
@@ -462,9 +465,10 @@ async def main_() -> bool:
         check("...an unlocked session is not enough either",
               status == 200 and s2 == 403 and len(fake.requests) == asked, (status, s2))
         status, body = await call("POST", "/api/config/payments/test/check", "config", me, {})
-        check("unlocked, the owner can have Stripe asked again whose key it is",
+        check("unlocked, the owner can have Stripe asked again whose key it is (and how "
+              "its tax is set up: the settings and the registrations)",
               status == 200 and body["account"]["id"] == acct
-              and len(fake.requests) == asked + 1, (status, body))
+              and len(fake.requests) == asked + 3, (status, body))
 
         await vault.clear("stripe.webhook.test")
         code = await new_code()

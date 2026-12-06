@@ -112,8 +112,14 @@ class _World:
         self.replays: dict[str, tuple[str, int, dict[str, Any]]] = {}
         self.events: list[dict[str, Any]] = []
         # customers, products, prices, coupons, sessions, subscriptions,
-        # invoices, credit_notes: each {id: object}
+        # invoices, credit_notes, tax_ids, registrations: each {id: object}
         self.things: dict[str, dict[str, dict[str, Any]]] = {}
+        # Stripe Tax's settings, as a new account has them: no head office,
+        # so not ready (https://docs.stripe.com/tax/settings-api).
+        self.tax: dict[str, Any] = {
+            "object": "tax.settings", "defaults": {"tax_code": None, "tax_behavior": None},
+            "head_office": None, "livemode": live, "status": "pending",
+            "status_details": {"pending": {"missing_fields": ["head_office"]}}}
 
     def of(self, kind: str) -> dict[str, dict[str, Any]]:
         return self.things.setdefault(kind, {})
@@ -411,10 +417,158 @@ class FakeStripe:
                     if isinstance(asked.get("metadata"), dict):
                         found["metadata"].update(asked["metadata"])
                     return self._ok(self._endpoint_view(found))
+        if parts[:1] == ["tax"]:
+            return self._tax(world, key, method, parts[1:], asked)
         if parts[:1] and parts[0] in self._SHOP:
             return self._shop(world, key, method, parts, asked)
         return self._error(404, f"Unrecognized request URL ({method}: {path}).",
                            kind="invalid_request_error")
+
+    # --- Stripe Tax ------------------------------------------------------------------
+    #
+    # As https://docs.stripe.com/tax/settings-api and .../registrations-api
+    # describe them: the settings are "active" once there is a head office
+    # (a preset tax code and behaviour are only needed when a price has
+    # none); a registration needs a head office first, is listed with a
+    # `status` filter, and is expired by setting `expires_at`.
+
+    def _tax(self, world: _World, key: str, method: str, rest: list[str],
+             asked: dict[str, Any]) -> httpx.Response:
+        refused = self._may(key, "tax:" + ("write" if method != "GET" else "read"))
+        if refused:
+            return refused
+        if rest == ["settings"] and method == "GET":
+            return self._ok(dict(world.tax))
+        if rest == ["settings"] and method == "POST":
+            head = asked.get("head_office") if isinstance(asked.get("head_office"), dict) \
+                else None
+            if head is not None:
+                country = str((head.get("address") or {}).get("country") or "")
+                if len(country) != 2:
+                    return self._error(400, "Invalid head_office address.",
+                                       param="head_office[address][country]")
+                world.tax["head_office"] = {"address": {"country": country}}
+            defaults = asked.get("defaults") if isinstance(asked.get("defaults"), dict) else {}
+            for name in ("tax_code", "tax_behavior"):
+                if name in defaults:
+                    world.tax["defaults"][name] = defaults[name]
+            self._tax_status(world)
+            return self._ok(dict(world.tax))
+        regs = world.of("registrations")
+        if rest == ["registrations"] and method == "GET":
+            now = self.clock()
+            for reg in regs.values():
+                reg["status"] = self._reg_status(reg, now)
+            want = asked.get("status", "all")
+            rows = [r for r in regs.values() if want == "all" or r["status"] == want]
+            after = asked.get("starting_after")
+            if after:
+                at = next((i for i, r in enumerate(rows) if r["id"] == after), None)
+                rows = rows[at + 1:] if at is not None else []
+            limit = max(1, min(int(asked.get("limit", 10)), 100))
+            return self._ok({"object": "list", "data": rows[:limit],
+                             "has_more": len(rows) > limit, "url": "/v1/tax/registrations"})
+        if rest == ["registrations"] and method == "POST":
+            if not world.tax["head_office"]:
+                return self._error(400, "You must set a head office address before adding "
+                                        "a tax registration.", param="country")
+            country = str(asked.get("country") or "")
+            options = asked.get("country_options") if isinstance(
+                asked.get("country_options"), dict) else {}
+            if len(country) != 2 or country.lower() not in options:
+                return self._error(400, "Missing country_options for the country.",
+                                   param="country_options")
+            start = asked.get("active_from")
+            start = int(self.clock()) if start == "now" else self._whole(start)
+            reg = self._made(world, "registrations", "taxreg_", {
+                "object": "tax.registration", "country": country,
+                "country_options": options, "active_from": start, "expires_at": None,
+                "status": "active"})
+            reg["status"] = self._reg_status(reg, self.clock())
+            return self._ok(reg)
+        if len(rest) == 2 and rest[0] == "registrations" and method == "POST":
+            reg = regs.get(rest[1])
+            if reg is None:
+                return self._missing("tax registration", rest[1])
+            if "expires_at" in asked:
+                end = asked["expires_at"]
+                reg["expires_at"] = int(self.clock()) if end == "now" else self._whole(end)
+            reg["status"] = self._reg_status(reg, self.clock())
+            return self._ok(reg)
+        return self._error(404, "Unrecognized request URL.", kind="invalid_request_error")
+
+    @staticmethod
+    def _tax_status(world: _World) -> None:
+        if world.tax["head_office"]:
+            world.tax.update(status="active", status_details={"active": {}})
+        else:
+            world.tax.update(status="pending",
+                             status_details={"pending": {"missing_fields": ["head_office"]}})
+
+    @staticmethod
+    def _reg_status(reg: dict[str, Any], now: float) -> str:
+        if reg.get("expires_at") is not None and reg["expires_at"] <= now:
+            return "expired"
+        return "scheduled" if (reg.get("active_from") or 0) > now else "active"
+
+    def tax_ready(self, mode: str, home: str = "NL",
+                  registrations: tuple[tuple[str, str], ...] = (("NL", "oss_union"),),
+                  *, scheme: str = "") -> dict[str, Any]:
+        """Set Stripe Tax up as the owner would in the dashboard: a head office
+        in `home` and these registrations (country, type). Returns the notice
+        Stripe sends for it (`tax.settings.updated`), not yet delivered."""
+        world = self.worlds[mode]
+        world.tax["head_office"] = {"address": {"country": home}}
+        self._tax_status(world)
+        world.of("registrations").clear()
+        for country, kind in registrations:
+            options: dict[str, Any] = {"type": kind}
+            if kind == "standard" and scheme:
+                options["standard"] = {"place_of_supply_scheme": scheme}
+            self._made(world, "registrations", "taxreg_", {
+                "object": "tax.registration", "country": country,
+                "country_options": {country.lower(): options},
+                "active_from": int(self.clock()) - 60, "expires_at": None,
+                "status": "active"})
+        return self.event(mode, "tax.settings.updated", dict(world.tax))
+
+    # --- a customer's details, as Stripe's page and dashboard change them -----------
+
+    def customer_changed(self, mode: str, customer: str, *, country: str | None = None,
+                         name: str | None = None) -> dict[str, Any]:
+        """The customer's billing address or name changed at Stripe (on a
+        payment page with customer_update auto, or in the dashboard).
+        Returns the `customer.updated` notice, not yet delivered."""
+        them = self.worlds[mode].of("customers")[customer]
+        if country is not None:
+            them["address"] = {"country": country, "line1": "1 Some Street",
+                               "postal_code": "1000", "city": "Somewhere"}
+        if name is not None:
+            them["name"] = name
+        return self.event(mode, "customer.updated", dict(them))
+
+    def tax_id(self, mode: str, customer: str, value: str, *, kind: str = "eu_vat",
+               status: str = "pending") -> dict[str, Any]:
+        """A business tax number added to the customer (typed on the payment
+        page). Returns the `customer.tax_id.created` notice."""
+        world = self.worlds[mode]
+        made = self._made(world, "tax_ids", "txi_", {
+            "object": "tax_id", "customer": customer, "type": kind, "value": value,
+            "country": value[:2], "verification": {"status": status,
+                                                   "verified_address": None,
+                                                   "verified_name": None}})
+        return self.event(mode, "customer.tax_id.created", dict(made))
+
+    def tax_id_checked(self, mode: str, tax_id: str, status: str) -> dict[str, Any]:
+        """Stripe's check of a tax number came back. Returns the
+        `customer.tax_id.updated` notice."""
+        found = self.worlds[mode].of("tax_ids")[tax_id]
+        found["verification"]["status"] = status
+        return self.event(mode, "customer.tax_id.updated", dict(found))
+
+    def tax_id_removed(self, mode: str, tax_id: str) -> dict[str, Any]:
+        found = self.worlds[mode].of("tax_ids").pop(tax_id)
+        return self.event(mode, "customer.tax_id.deleted", {**found, "deleted": True})
 
     # A webhook endpoint, as https://docs.stripe.com/api/webhook_endpoints
     # describes one: `secret` is in the answer to the create and nowhere else.
@@ -592,6 +746,14 @@ class FakeStripe:
         if head == "customers" and len(parts) == 2 and method == "GET":
             found = world.of("customers").get(parts[1])
             return self._ok(found) if found else self._missing("customer", parts[1])
+
+        if head == "customers" and len(parts) == 3 and parts[2] == "tax_ids" \
+                and method == "GET":
+            if parts[1] not in world.of("customers"):
+                return self._missing("customer", parts[1])
+            rows = [dict(t) for t in world.of("tax_ids").values() if t["customer"] == parts[1]]
+            return self._ok({"object": "list", "data": rows, "has_more": False,
+                             "url": f"/v1/customers/{parts[1]}/tax_ids"})
 
         if head == "coupons" and len(parts) == 2 and method == "GET":
             found = world.of("coupons").get(parts[1])
@@ -1254,12 +1416,18 @@ class FakeStripe:
         return found[-1]
 
     def pay(self, mode: str, session_id: str, *, tax: int = 0, paid: bool = True,
-            delivered: bool = False) -> dict[str, Any]:
+            delivered: bool = False, billing: str | None = None, name: str | None = None,
+            vat: str | None = None, reason: str | None = None) -> dict[str, Any]:
         """The customer pays on Stripe's page. Makes the subscription and
         its first invoice, completes the page and returns the notice Stripe
         would send (`checkout.session.completed`). `tax` is what Stripe's
-        tax engine worked out; `paid` False is a way to pay whose money has
-        not arrived yet when the page is done."""
+        tax engine worked out, and `reason` its taxability reason (such as
+        reverse_charge); `paid` False is a way to pay whose money has not
+        arrived yet when the page is done. `billing` is the country of the
+        billing address typed there, `name` the name, `vat` a business's tax
+        number: they go on the page's customer_details and, as
+        customer_update auto does, on the customer (no notice is made for
+        that here: see `customer_changed` and `tax_id`)."""
         world = self.worlds[mode]
         self._tick(world)
         page = world.of("sessions")[session_id]
@@ -1277,7 +1445,27 @@ class FakeStripe:
         until = now + days * 86400 * every["interval_count"]
         invoice = self._invoice(world, customer=page["customer"], currency=page["currency"],
                                 total=total, paid=paid, reason="subscription_create",
-                                tax=tax)
+                                tax=tax, why=reason,
+                                behavior="inclusive" if inclusive else "exclusive")
+        if billing is not None or name is not None or vat is not None:
+            page["customer_details"] = {
+                "address": {"country": billing, "line1": "1 Some Street",
+                            "postal_code": "1000", "city": "Somewhere"} if billing else None,
+                "name": name, "email": None, "tax_exempt": "none",
+                "tax_ids": [{"type": "eu_vat", "value": vat}] if vat else []}
+            them = world.of("customers").get(page["customer"] or "")
+            if them is not None:
+                if billing:
+                    them["address"] = dict(page["customer_details"]["address"])
+                if name:
+                    them["name"] = name
+                if vat and not any(t["customer"] == them["id"] and t["value"] == vat
+                                   for t in world.of("tax_ids").values()):
+                    self._made(world, "tax_ids", "txi_", {
+                        "object": "tax_id", "customer": them["id"], "type": "eu_vat",
+                        "value": vat, "country": vat[:2],
+                        "verification": {"status": "pending", "verified_address": None,
+                                         "verified_name": None}})
         card = self.card(mode, page["customer"]) if page["customer"] else None
         sub = self._made(world, "subscriptions", "sub_", {
             "object": "subscription", "customer": page["customer"],
@@ -1306,13 +1494,18 @@ class FakeStripe:
     # --- a subscription's later life ---------------------------------------------------
 
     def _invoice(self, world: _World, *, customer: str, currency: str, total: int,
-                 paid: bool, reason: str, tax: int = 0) -> dict[str, Any]:
+                 paid: bool, reason: str, tax: int = 0, why: str | None = None,
+                 behavior: str = "exclusive") -> dict[str, Any]:
         now = int(self.clock())
         made = self._made(world, "invoices", "in_", {
             "object": "invoice", "customer": customer, "currency": currency,
             "status": "paid" if paid else "open", "total": total, "amount_due": total,
             "total_excluding_tax": total - tax,
-            "total_taxes": [{"amount": tax, "tax_behavior": "exclusive"}] if tax else [],
+            "total_taxes": [{"amount": tax, "tax_behavior": behavior,
+                             "taxability_reason": why or "standard_rated",
+                             "taxable_amount": total - tax if behavior == "exclusive"
+                             else total, "type": "tax_rate_details"}]
+            if tax or why else [],
             "amount_paid": total if paid else 0, "amount_remaining": 0 if paid else total,
             "amount_refunded": 0, "post_payment_credit_notes_amount": 0,
             "pre_payment_credit_notes_amount": 0, "billing_reason": reason,

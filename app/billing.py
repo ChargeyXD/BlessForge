@@ -121,7 +121,7 @@ from sqlalchemy import func, or_, select, text
 from sqlalchemy.orm import aliased
 
 from app import (accounts, allowances, auth, catalogue, db, mail, paynotices, settings,
-                 stripeapi, stripelink, surfaces, throttle)
+                 stripeapi, stripelink, surfaces, taxes, throttle)
 from app.db.models import (Allowance, Customer, InvoiceCopy, Order, PlanChange, Server,
                            Subscription, User, now as _utcnow)
 from app.stripeapi import StripeError
@@ -484,6 +484,7 @@ async def _copy(mode: str, invoice: dict[str, Any], sub_id: int, cust_id: int | 
         reason=str(invoice.get("billing_reason") or "")[:40],
         currency=str(invoice.get("currency") or "").upper()[:3],
         before_tax_minor=before, tax_minor=max(0, total - before), total_minor=total,
+        tax_note=taxes.note_of(invoice),
         paid_minor=_amount(invoice.get("amount_paid")),
         credited_minor=_amount(invoice.get("post_payment_credit_notes_amount"))
         + _amount(invoice.get("pre_payment_credit_notes_amount")),
@@ -1218,6 +1219,7 @@ async def sweep(now: float | None = None) -> dict[str, int]:
     from app import planchange, refunds
     await planchange.sweep(stamp)
     await refunds.sweep(stamp)
+    await taxes.sweep(stamp)
     return out
 
 
@@ -1647,10 +1649,14 @@ async def _card_notice(notice: paynotices.Notice) -> str:
     if chosen != detail.get("default_pm"):
         await stripelink.remember(mode, "customer", notice.object_id, cust_id,
                                   detail={**detail, "default_pm": chosen or None})
+    # Who they are for tax (their billing country, a business's number),
+    # which Stripe's payment page may just have changed (app/taxes.py).
+    tax = await taxes.copy_customer(mode, notice.object_id, cust_id, them)
     for sub_id, _theirs in ids:
         await settle(sub_id, take_down=False)
     return f"customer {cust_id}: {len(ids)} looked at" + (
-        f", {moved} now paid with the card chosen in the portal" if moved else "")
+        f", {moved} now paid with the card chosen in the portal" if moved else "") + (
+        f"; {tax.split(': ', 1)[-1]}")
 
 
 # --- invoices ----------------------------------------------------------------------------
@@ -1663,6 +1669,7 @@ def _invoice_view(copy: InvoiceCopy, number: str | None) -> dict[str, Any]:
             "decimals": catalogue.CURRENCIES.get(copy.currency.lower(), (2, 0))[0],
             "before_tax_minor": int(copy.before_tax_minor),
             "tax_minor": int(copy.tax_minor), "total_minor": int(copy.total_minor),
+            "tax_note": copy.tax_note or "",
             "paid_minor": int(copy.paid_minor), "credited_minor": int(copy.credited_minor),
             "issued": db.epoch(copy.issued_at), "paid": db.epoch(copy.paid_at)}
 

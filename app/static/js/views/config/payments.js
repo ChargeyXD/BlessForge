@@ -57,6 +57,29 @@ function addressFacts(m) {
         : state('not registered', 'ghost'));
 }
 
+/* How Stripe Tax is set up in this mode, as last read (app/taxes.py): on or
+   not, where its head office is, and the countries it has registrations
+   for. Changed only in Stripe; read again at Connect, at "Ask Stripe
+   again", when Stripe says it changed, and once a day. */
+function taxFacts(m) {
+  const t = m.tax;
+  if (!t) return state(m.account ? 'not read yet' : 'read once connected', 'ghost');
+  if (t.error === 'forbidden') return state('this key may not read it', 'warn');
+  if (t.error) return h('span.cf-states', state('not available', 'warn'),
+    t.said ? h('span.cf-under', t.said) : null);
+  const regs = t.registrations || [];
+  const kinds = { oss_union: 'one-stop shop', oss_non_union: 'one-stop shop, non-EU',
+    ioss: 'import one-stop shop', standard: '', simplified: 'simplified' };
+  return h('div.cf-two',
+    h('span.cf-states',
+      t.status === 'active' ? state('set up', 'ok') : state('not finished', 'warn'),
+      t.head_office ? h('span', `head office in ${t.head_office}`) : null,
+      state(regs.length ? `${plural(regs.length, 'registration')} active`
+        : 'no registration', regs.length ? 'info' : 'warn')),
+    regs.length ? h('span.cf-under', regs.map((r) => r.country
+      + (kinds[r.type] ? ` (${kinds[r.type]})` : '')).join(', ')) : null);
+}
+
 function connect(m, repaint) {
   formDialog({
     title: `Connect Stripe: ${NAMES[m.mode].toLowerCase()}`,
@@ -100,6 +123,7 @@ function modeCard(m, active, repaint) {
         h('a', { href: '#/keys' }, 'Set it under Keys'))],
     ['Account', accountFacts(m)],
     ['Payment notices', addressFacts(m)],
+    ['Stripe Tax', taxFacts(m)],
   ]),
   said[m.mode] ? note(said[m.mode], 'warn') : null);
 }

@@ -75,7 +75,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from app import (accounts, allowances, auth, billing, catalogue, db, mail, mailtext,
-                 paynotices, settings, stripeapi, surfaces, throttle)
+                 paynotices, settings, stripeapi, surfaces, taxes, throttle)
 from app.billing import BillingError
 from app.db.models import (Allowance, AuditEntry, Consent, Customer, Dispute, InvoiceCopy,
                            Order, Refund, Server, Session, Subscription, User, Withdrawal,
@@ -232,7 +232,7 @@ async def offer(s, sub: Subscription, order: Order | None, user: User | None,
             and not await _first_order_used(s, user.id, sub.mode):
         out["refund"] = {"until": paid_at + hours * HOUR, "amount_minor": left,
                          "currency": order.currency}
-    consumer = not (cust is not None and cust.vat_id)
+    consumer = not taxes.business(cust)
     done = (await s.execute(select(Withdrawal.id).where(
         Withdrawal.subscription_id == sub.id).limit(1))).first() is not None
     if consumer and not done and stamp <= paid_at + WITHDRAWAL_DAYS * DAY:

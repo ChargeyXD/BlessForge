@@ -27,6 +27,9 @@ FIELDS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "changed": ((), ("brand",)),
     "order": (("order",), ("brand", "order", "plan", "signin")),
     "order_failed": (("order",), ("brand", "order", "plan")),
+    # A payment from a billing address in a country that is not sold to
+    # (app/taxes.py): it says which country, since that is the whole reason.
+    "order_country": (("order", "country"), ("brand", "order", "plan", "country")),
     # A late payer (app/billing.py). A mail that names a date has to keep
     # it: the date is the whole point of the mail.
     "payment_failed": (("suspend", "delete", "signin"), _LATE),
@@ -73,6 +76,7 @@ LABELS = {
     "changed": "The notice that a password was changed",
     "order": "The confirmation that an order was paid",
     "order_failed": "A paid order that could not be set up and was refunded",
+    "order_country": "A paid order refunded: its billing address is in a country not sold to",
     "payment_failed": "A renewal payment failed: when the server stops, and how to pay",
     "payment_action": "The bank wants the customer to confirm a renewal payment",
     "suspended": "The server was suspended for a missed payment",
@@ -112,7 +116,8 @@ WORDS = {"brand": "the name mail is sent under", "link": "the one-time link",
          "name": "the name in a withdrawal statement",
          "contract": "the contract a withdrawal is from",
          "email": "where a withdrawal's confirmation goes",
-         "received": "the date and time a withdrawal statement arrived"}
+         "received": "the date and time a withdrawal statement arrived",
+         "country": "the country of the billing address a payment came with"}
 
 _FINISH = ("Open this link to choose your password and finish:\n\n{link}\n\n"
            "It works once, for two days.\n\n"
@@ -163,6 +168,15 @@ BUILTIN: dict[str, dict[str, str]] = {
                  "charged. A refund usually takes a few working days to show on a "
                  "statement.\n\n"
                  "This was on our side, not yours, and we have been told about it.\n")},
+    "order_country": {
+        "subject": "Your {brand} order {order} was refunded",
+        "body": ("Your payment for order {order} ({plan}) arrived, but the billing "
+                 "address you gave is in a country we do not sell to yet ({country}). We "
+                 "have not set up a server, and the payment has been refunded in full; "
+                 "nothing more will be charged. A refund usually takes a few working days "
+                 "to show on a statement.\n\n"
+                 "If {country} is not where you live, you are welcome to order again with "
+                 "your own billing address.\n")},
     "payment_failed": {
         "subject": "Your {brand} payment did not go through",
         "body": ("The payment for your server ({plan}, order {order}) did not go "

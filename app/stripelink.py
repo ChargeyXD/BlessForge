@@ -70,13 +70,15 @@ EVENTS: tuple[str, ...] = (
     # who the customer is, for the invoice
     "customer.updated", "customer.tax_id.created", "customer.tax_id.updated",
     "customer.tax_id.deleted",
+    # how Stripe Tax is set up (app/taxes.py)
+    "tax.settings.updated",
 )
 
 _connecting: dict[str, asyncio.Lock] = {}
 
 # Kinds of reference there is one of per mode; everything else is one per
 # thing of ours (a customer, a price) and means business has been done.
-_ONE_PER_MODE = ("account", "webhook_endpoint", "catchup", "portal")
+_ONE_PER_MODE = ("account", "webhook_endpoint", "catchup", "portal", "tax")
 
 
 class LinkError(Exception):
@@ -160,6 +162,7 @@ async def state() -> dict[str, Any]:
     for mode in MODES:
         account = await ref(mode, "account")
         endpoint = await ref(mode, "webhook_endpoint")
+        tax = await ref(mode, "tax")
         key_at = await vault.set_at(f"stripe.secret.{mode}")
         if account is not None:
             # Read with the key that was in place THEN. If the key has been
@@ -174,7 +177,9 @@ async def state() -> dict[str, Any]:
             "address": hook_url(mode),
             "account": account,
             "endpoint": None if endpoint is None else {
-                "id": endpoint["stripe_id"], **endpoint["detail"]}})
+                "id": endpoint["stripe_id"], **endpoint["detail"]},
+            # How Stripe Tax is set up there, as last read (app/taxes.py).
+            "tax": None if tax is None else tax["detail"]})
     return {"modes": modes, "version": stripeapi.VERSION, "kinds": len(EVENTS)}
 
 
@@ -227,7 +232,17 @@ async def check(mode: str) -> dict[str, Any]:
         await forget(mode, "webhook_endpoint")
     view = _account_view(account)
     await remember(mode, "account", acct, detail={**view, "key_at": key_at})
-    return {"account": {"id": acct, **view, "stale": False}, "note": ""}
+    note = ""
+    from app import taxes
+    try:
+        tax = await taxes.read(mode)
+    except stripeapi.StripeError as e:
+        note = f"Stripe Tax's settings could not be read just now ({e.kind}); they are " \
+               "read again within a day."
+    else:
+        if tax.get("error") == "forbidden":
+            note = "This key may not read Stripe Tax's settings."
+    return {"account": {"id": acct, **view, "stale": False}, "note": note}
 
 
 def _wanted(mode: str, url: str) -> dict[str, Any]:
@@ -266,6 +281,12 @@ async def _register(mode: str, *, by: int | None) -> dict[str, Any]:
     if found is not None and have_secret:
         how = _matches(found, url)
         if how == "same":
+            if known is not None and known["detail"].get("kinds") != len(EVENTS):
+                # Right at Stripe already (brought up to date there by hand):
+                # only our note of it was behind.
+                await remember(mode, "webhook_endpoint", found["id"],
+                               detail={**_endpoint_view(url), "registered_at":
+                                       known["detail"].get("registered_at") or time.time()})
             return {"ok": True, "did": "kept", "id": found["id"], "url": url}
         if how == "events":
             # Only the list of kinds moved on (a newer BlessForge): the

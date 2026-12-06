@@ -37,6 +37,9 @@ queues the confirmation, in one transaction. If the hold is gone by then
 the page is closed) room is looked for afresh; if there is none, the order
 is marked failed and a refund is recorded as due in that same transaction,
 and then made: the subscription is ended and the invoice credited in full.
+The same happens, with the room given back, to a payment whose billing
+address is in a country that is not sold to (app/taxes.py): Stripe's page
+cannot be told which countries to accept, so this is where it is checked.
 
 **Test and live never meet.** An order is in one of Stripe's two worlds
 from the moment it is written, and everything asked of Stripe for it is
@@ -60,7 +63,7 @@ from sqlalchemy import func, or_, select, text
 from sqlalchemy.exc import IntegrityError
 
 from app import (accounts, allowances, auth, billing, catalogue, db, legal, mail, paynotices,
-                 pools, settings, stripeapi, stripelink, surfaces, throttle, vault)
+                 pools, settings, stripeapi, stripelink, surfaces, taxes, throttle, vault)
 from app.db.models import (Allowance, Consent, Coupon, Customer, Node, Order, Plan,
                            PlanPrice, Refund, Region, Subscription, User, now as _utcnow)
 from app.stripeapi import StripeError
@@ -113,13 +116,6 @@ ORDER_ACCOUNT = throttle.Limit("order.account", free=12, window=3600)
 # "Go to the payment page" presses by one account: each asks Stripe for the
 # page with our key, and Stripe counts what we ask.
 PAGE_ACCOUNT = throttle.Limit("order.page", free=20, window=3600)
-
-# Live orders stay shut in this version, whatever the settings say. A first
-# payment is all that is built so far: nothing here acts yet on a renewal, a
-# missed payment or a cancellation, so real money would buy a subscription
-# that nobody is minding. The part that builds those turns this on. Testers
-# and Stripe's test mode are not affected.
-LIVE_OPEN = False
 
 _wake: asyncio.Event | None = None
 
@@ -198,6 +194,7 @@ async def _conf() -> dict[str, Any]:
         "methods": settings.listed(await settings.get("orders.methods")),
         "tax": bool(await settings.get("tax.collect")),
         "tax_inclusive": bool(await settings.get("tax.inclusive")),
+        "tax_country": str(await settings.get("tax.country") or ""),
         "live": await settings.get("stripe.mode") == "live",
     }
 
@@ -273,10 +270,6 @@ async def missing(mode: str, conf: dict[str, Any] | None = None) -> list[str]:
     in the owner's words. Empty: orders can be taken."""
     conf = conf or await _conf()
     out: list[str] = []
-    if mode == "live" and not LIVE_OPEN:
-        out.append("Live orders are not switched on in this version: what follows a "
-                   "first payment (renewals, missed payments, cancelling) is not "
-                   "built yet. Test mode works in full.")
     sell = await catalogue.selling()
     if sell["why"] == "maintenance":
         out.append("Maintenance mode is on.")
@@ -288,10 +281,15 @@ async def missing(mode: str, conf: dict[str, Any] | None = None) -> list[str]:
     if not await vault.has(f"stripe.secret.{mode}") \
             or await stripelink.ref(mode, "account") is None:
         out.append(f"Stripe is not connected in {mode} mode (Payments, Connect).")
-    elif await stripelink.ref(mode, "webhook_endpoint") is None \
+    elif (endpoint := await stripelink.ref(mode, "webhook_endpoint")) is None \
             or not await vault.has(f"stripe.webhook.{mode}"):
         out.append(f"Stripe has no address to send {mode} payment notices to "
                    "(Payments, Connect).")
+    elif endpoint["detail"].get("kinds") not in (None, len(stripelink.EVENTS)):
+        out.append(f"Stripe sends {mode} notices of fewer kinds than this version acts on: "
+                   "press Connect again (Payments). Nothing else changes.")
+    linked = await stripelink.ref(mode, "account") is not None
+    out.extend(await taxes.problems(mode, conf, linked=linked))
     published = await legal.current_versions()
     unpublished = [legal.DOCUMENTS[d] for d in AGREE if d not in published]
     if unpublished:
@@ -306,10 +304,13 @@ async def missing(mode: str, conf: dict[str, Any] | None = None) -> list[str]:
 
 
 async def readiness() -> dict[str, Any]:
-    """For the owner's screen: what stands between each mode and an order."""
+    """For the owner's screen: what stands between each mode and an order,
+    and (`notes`) what is worth knowing without standing in the way."""
     conf = await _conf()
     return {"mode": "live" if conf["live"] else "test",
-            "test": await missing("test", conf), "live": await missing("live", conf)}
+            "test": await missing("test", conf), "live": await missing("live", conf),
+            "notes": {"test": await taxes.notes("test", conf),
+                      "live": await taxes.notes("live", conf)}}
 
 
 async def _rooms(region: str | None = None) -> list[dict[str, Any]]:
@@ -500,7 +501,12 @@ def _view(order: Order, room: Allowance | None = None) -> dict[str, Any]:
         "server_id": room.server_id if room is not None and order.state == "paid"
         else None,
         # The kept server it was ordered to bring back (app/billing.py).
-        "bring_back": order.bring_back}
+        "bring_back": order.bring_back,
+        # The country of the billing address it was paid with, and, when the
+        # money went back because that country is not sold to, that country.
+        "country": order.country, "billing_country": order.billing_country,
+        "refused_country": order.billing_country
+        if (order.note or "").startswith(taxes.REFUSED) else None}
 
 
 async def _mine(s, user_id: int, number: Any) -> Order:
@@ -1086,8 +1092,11 @@ async def _paid(order_id: int, page: dict[str, Any], stamp: float) -> str:
     texts = await accounts._texts("order")
     signin = surfaces.origin(surfaces.CONSOLE) or ""
     totals = page.get("total_details") if isinstance(page.get("total_details"), dict) else {}
+    # Where the tax was worked out for, and whether it is a country sold to.
+    billing_country = taxes.billing_country(page)
+    countries = settings.listed(await settings.get("orders.countries"))
 
-    failed = False
+    failed = refuse = False
     async with db.session() as s:
         order = await _lock(s, Order, order_id)
         if order.state not in ("awaiting_payment", "expired"):
@@ -1095,13 +1104,25 @@ async def _paid(order_id: int, page: dict[str, Any], stamp: float) -> str:
         if str(page.get("currency") or "").lower() != order.currency:
             raise Mismatch(f"order {number}: paid in another currency than agreed")
         late = order.state == "expired"
+        order.billing_country = billing_country or None
+        refuse = taxes.refused(billing_country, order.country, countries)
         cust = (await s.execute(select(Customer).where(
             Customer.user_id == order.user_id))).scalar_one_or_none() \
             if order.user_id is not None else None
+        if cust is not None and billing_country:
+            # Where they are billed now; the rest of who they are for tax comes
+            # with Stripe's notice that the customer changed (app/taxes.py).
+            cust.country = billing_country
         user = await s.get(User, order.user_id) if order.user_id is not None else None
         coupon = await _lock(s, Coupon, order.coupon_id) if order.coupon_id else None
         room = await allowances.held(s, order.allowance_id)
-        if room is not None:
+        if refuse:
+            # Paid from a country that is not sold to: nothing is made, the
+            # room goes back, and the money with it (below).
+            if room is not None:
+                allowances.release(room)
+            room = None
+        elif room is not None:
             allowances.keep(room, note=f"order {order.number}")
         elif cust is not None and user is not None:
             # The hold is gone. That should not be: a hold is given back only
@@ -1169,13 +1190,17 @@ async def _paid(order_id: int, page: dict[str, Any], stamp: float) -> str:
             failed = True
             order.state, order.closed_at = "setup_failed", db.from_epoch(stamp)
             order.allowance_id = None
-            order.note = "paid, and no machine had room for it"
+            order.note = f"{taxes.REFUSED} ({billing_country})" if refuse \
+                else "paid, and no machine had room for it"
             s.add(Refund(mode=order.mode, order_id=order.id, reason="setup_failed",
                          currency=order.currency, state="due", attempts=0, note=""))
     mail.kick()
     if failed:
         await auth.audit(actor="stripe", action="orders.alert", ok=False,
-                         detail=f"order {number} was PAID and could not be set up: no "
+                         detail=f"order {number} was PAID with a billing address in "
+                                f"{billing_country}, a country not sold to: no server is "
+                                "made and it is being refunded in full." if refuse else
+                                f"order {number} was PAID and could not be set up: no "
                                 "machine had room. It is being refunded in full.",
                          door=surfaces.CONSOLE)
         await _refund(order_id)
@@ -1216,12 +1241,16 @@ async def _refund(order_id: int) -> str:
         refund, order = row
         refund_id, mode, number = refund.id, order.mode, order.number
         invoice_id, plan_name = order.stripe_invoice_id, str(order.plan.get("name") or "")
+        # Refused for where it was paid from, rather than for want of room.
+        country = order.billing_country if (order.note or "").startswith(taxes.REFUSED) \
+            else None
         sub = (await s.execute(select(Subscription).where(
             Subscription.order_id == order.id))).scalars().first()
         sub_id = sub.stripe_subscription_id if sub is not None else None
         user = await s.get(User, order.user_id) if order.user_id is not None else None
         email = user.email if user is not None else None
-    texts = await accounts._texts("order_failed")
+    kind = "order_country" if country else "order_failed"
+    texts = await accounts._texts(kind)
     try:
         if sub_id:
             path = f"/v1/subscriptions/{stripeapi.ident(sub_id)}"
@@ -1242,7 +1271,8 @@ async def _refund(order_id: int) -> str:
                     mode, "/v1/credit_notes",
                     {"invoice": invoice_id, "amount": amount, "refund_amount": amount,
                      "reason": "order_change",
-                     "memo": f"Order {number} could not be set up.",
+                     "memo": f"Order {number}: we do not sell to {country} yet."
+                     if country else f"Order {number} could not be set up.",
                      "metadata": {"blessforge_order": number}},
                     once=f"bf:{mode}:refund:{refund_id}")
                 note_id = str(made.get("id") or "")[:64] or None
@@ -1272,13 +1302,15 @@ async def _refund(order_id: int) -> str:
                 Subscription.order_id == order.id))).scalars().all():
             sub.status, sub.stripe_status = "cancelled", "canceled"
         if email:
-            subject, body_ = accounts._mail(texts, "order_failed", order=number,
-                                            plan=plan_name)
-            await mail.queue(s, to=email, subject=subject, body=body_, kind="order_failed")
+            subject, body_ = accounts._mail(texts, kind, order=number, plan=plan_name,
+                                            **({"country": country} if country else {}))
+            await mail.queue(s, to=email, subject=subject, body=body_, kind=kind)
     mail.kick()
     await auth.audit(actor="blessforge", action="orders.refund",
                      detail=f"order {number}: refunded in full ({amount} {currency})"
-                            " and its subscription ended, because it could not be set up",
+                            " and its subscription ended, because "
+                            + (f"it was paid from {country}, a country not sold to"
+                               if country else "it could not be set up"),
                      door=surfaces.CONSOLE)
     return "done"
 

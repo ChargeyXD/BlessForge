@@ -389,6 +389,7 @@ async def everything() -> list[dict[str, Any]]:
 
 async def customers() -> list[dict[str, Any]]:
     """Every customer account, for the owner: who they are and what they hold."""
+    from app import taxes
     async with db.session() as s:
         users = (await s.execute(select(User).where(User.realm == "customer")
                                  .order_by(User.created_at))).scalars().all()
@@ -411,7 +412,9 @@ async def customers() -> list[dict[str, Any]]:
              # Pays with Stripe's test cards; may not order, and why.
              "tester": bool(u.id in billing and billing[u.id].tester),
              "flagged": bool(u.id in billing and billing[u.id].flagged_at is not None),
-             "flag_note": billing[u.id].flag_note if u.id in billing else ""}
+             "flag_note": billing[u.id].flag_note if u.id in billing else "",
+             # Who they are for tax, as Stripe last said (app/taxes.py).
+             "tax": taxes.view(billing.get(u.id))}
             for u in users]
 
 

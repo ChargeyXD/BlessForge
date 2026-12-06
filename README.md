@@ -1008,13 +1008,13 @@ What it does not do, so that nobody assumes it:
 
 Everything that decides what is sold, to whom and for how much is set at the
 **config** address, by the owner and nobody else. None of it needs a restart
-or a deploy. (Taking money is being built. A customer can order room for a
-server and pay for it on Stripe's page, gets it the moment Stripe says the
-payment arrived, keeps it for as long as the renewals are paid, can cancel it,
-can change its plan, can take a first order back or withdraw from it, and the
-owner can refund and answer chargebacks. Not built yet: tax and the list of
-countries sold to. Until they are, orders in Stripe's live mode stay shut
-whatever the settings say, and the whole path works in test mode.)
+or a deploy. (Taking money is built up to the storefront. A customer can order
+room for a server and pay for it on Stripe's page, gets it the moment Stripe
+says the payment arrived, keeps it for as long as the renewals are paid, can
+cancel it, can change its plan, can take a first order back or withdraw from
+it; the owner can refund and answer chargebacks; tax is Stripe Tax's, checked
+here before anything is sold. Live mode takes orders once the business's tax
+country is set and, with tax collected, Stripe Tax is ready there.)
 
 **Two locks.** The config, dashboard and support addresses do nothing for an
 account without two-factor sign-in except offer to set it up, the owner's
@@ -1264,6 +1264,48 @@ ordering; it takes a fresh code.
 disputes, early fraud warnings) are part of the list BlessForge registers when
 it connects. An address connected before this version gets them after
 **Connect** is pressed again under Payments.
+
+**Tax and countries.** Stripe Tax works the tax out, on Stripe's payment
+page, from the billing address typed there; a business types its tax number
+there too and Stripe checks it. No rate or registration is decided in
+BlessForge. What it does:
+
+- **Before anything is sold with tax on** (Settings, Tax, "Collect tax at
+  checkout"), each mode checks with Stripe that Stripe Tax is set up there (a
+  head office), that the head office is in the country the business is set
+  as registered in, and that at least one registration is active. Until then
+  that mode takes no order, and the **Orders** and **Payments** pages say
+  what is missing. A country sold to that no registration covers is said
+  beside it, and stands in nobody's way. Stripe Tax's setup is read at
+  Connect, when Stripe says it changed, and once a day; the Payments page
+  shows it per mode.
+- **Live selling waits for the business's tax country** (Settings, Tax),
+  whether or not tax is collected; with collection off, live mode says that
+  no tax is charged.
+- **The billing country decides.** Stripe's page cannot be told which
+  countries to accept, so the billing country a payment came with is checked
+  here: one that is neither the country the customer said at the order nor
+  a country sold to is refunded in full before any server is made, its room
+  goes back, and the customer is told why by mail and on the order.
+- **A business's tax number** is copied from Stripe with what Stripe's check
+  said (being checked, valid, not valid, could not be checked) and shown on
+  the **Customers** page. One found not valid is told to the owner once:
+  Stripe Tax still treats a correctly written number as a business's. An
+  account with a tax number buys as a business and is not offered the
+  consumer's withdrawal. The street address stays at Stripe.
+- **Invoices say why.** Our copy of each invoice keeps Stripe's reason when
+  it is not the plain rate (a reverse charge, no tax collected there), and
+  the customer's invoice list shows it.
+- **Prices with tax in them** ("Prices shown already include tax"): what is
+  shown is what a customer pays. A business that pays no tax here (the EU's
+  reverse charge) then pays that same price, with no tax on it; with the
+  setting off, tax is added on the payment page and such a business pays the
+  price shown.
+
+*In Stripe:* switch Stripe Tax on, set the head office, add the registrations
+your accountant confirms, in each mode you sell in. The settings notice is
+part of the list BlessForge registers; an address connected before this
+version gets it after **Connect** is pressed again (the Orders page says so).
 
 **Test and live.** An account marked **tester** (Customers, Billing) always
 orders through Stripe's test mode: no money moves and the server is real,

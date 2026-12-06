@@ -119,10 +119,21 @@ _SPECS = (
          max_len=100, pattern=r"[a-z_]+(\s*,\s*[a-z_]+)*",
          shape="that is names with commas between them, such as card, link."),
     # --- tax --------------------------------------------------------------
-    Spec("tax.collect", "bool", False, "tax", "Collect tax at checkout"),
-    Spec("tax.inclusive", "bool", False, "tax", "Prices shown already include tax"),
+    Spec("tax.collect", "bool", False, "tax", "Collect tax at checkout",
+         "On: Stripe Tax works the tax out on its payment page, from the billing "
+         "address typed there, wherever a registration of yours is active at Stripe, "
+         "and takes a business's tax number. Needs Stripe Tax set up in each mode "
+         "you sell in. Off: no tax is charged anywhere."),
+    Spec("tax.inclusive", "bool", False, "tax", "Prices shown already include tax",
+         "On: the price shown is what a customer pays, tax and all. A business that "
+         "pays no tax here (the EU's reverse charge) then pays that same price, with no "
+         "tax on it. Off: tax is added on the payment page, and such a business pays "
+         "the price shown. Changing it applies to new orders; whoever pays already "
+         "keeps what they have."),
     Spec("tax.country", "text", "", "tax", "Country the business is registered in",
-         "Two letters, such as IN or DE. Empty until it is.", max_len=2,
+         "Two letters, such as NL or IN. Empty until it is: nothing can be sold live "
+         "until then. With tax collection on, Stripe Tax's head office has to be in "
+         "the same country.", max_len=2,
          pattern=r"[A-Z]{2}", shape="that is two capital letters, such as IN."),
     Spec("tax.registration", "text", "", "tax", "Tax registration number",
          "Printed on invoices. Empty if there is none.", max_len=64),

@@ -449,15 +449,26 @@ async function statusView(el, number, ctx) {
       ];
     }
     if (o.state === 'setup_failed' || o.state === 'refunded') {
+      const done = o.state === 'refunded';
+      // Paid from a billing address in a country we do not sell to yet: said
+      // as it is, since the customer can do something about it.
+      const where = o.refused_country
+        ? `Your billing address is in a country we do not sell to yet (${countryName(
+          o.refused_country)}), so no server was set up. `
+        : '';
       return [
-        card({ icon: 'file', title: o.state === 'refunded' ? 'Refunded in full'
-          : 'We could not set your server up' },
-          note(o.state === 'refunded'
-            ? 'Your payment arrived, but we could not set your server up, so the whole '
-              + 'amount has been sent back. It can take a few days to show on your '
-              + 'statement.'
-            : 'Your payment arrived, but we could not set your server up. The whole '
-              + 'amount is being sent back; you do not need to do anything.', 'warn'),
+        card({ icon: 'file', title: done ? 'Refunded in full'
+          : o.refused_country ? 'We do not sell there yet' : 'We could not set your server up' },
+          note(where
+            ? where + (done ? 'The whole amount has been sent back. It can take a few '
+              + 'days to show on your statement.'
+              : 'The whole amount is being sent back; you do not need to do anything.')
+            : done
+              ? 'Your payment arrived, but we could not set your server up, so the whole '
+                + 'amount has been sent back. It can take a few days to show on your '
+                + 'statement.'
+              : 'Your payment arrived, but we could not set your server up. The whole '
+                + 'amount is being sent back; you do not need to do anything.', 'warn'),
           again),
         card({ icon: 'file', title: 'The order' }, orderFacts(o)),
       ];

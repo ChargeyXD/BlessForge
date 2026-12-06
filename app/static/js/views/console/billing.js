@@ -143,6 +143,18 @@ const REASON = {
   subscription_create: 'First payment', subscription_cycle: 'Renewal',
   subscription_update: 'Change of plan',
 };
+/* Why an invoice's tax is what it is, when Stripe said more than "the rate":
+   its own words for it (app/taxes.py). Only the ones a customer can act on
+   or should know are named. */
+const TAX_NOTE = {
+  reverse_charge: 'no tax: reverse charge, you account for it',
+  customer_exempt: 'no tax: exempt',
+  zero_rated: 'tax at zero',
+  not_collecting: 'no tax charged',
+  not_subject_to_tax: 'no tax charged',
+};
+const taxNote = (b) => (b.tax_note || '').split(',').map((r) => TAX_NOTE[r]).filter(Boolean)[0]
+  || '';
 const INVOICE_STATE = {
   paid: ['paid', 'ok'], open: ['to pay', 'warn'], void: ['cancelled', ''],
   uncollectible: ['not paid', 'bad'], draft: ['draft', ''],
@@ -249,7 +261,7 @@ function invoiceRows(bills, press) {
     const [word, tone] = INVOICE_STATE[b.status] || [b.status, ''];
     const total = price(b.total_minor, b.currency, b.decimals);
     const under = [
-      b.tax_minor ? `${price(b.tax_minor, b.currency, b.decimals)} of it tax` : '',
+      b.tax_minor ? `${price(b.tax_minor, b.currency, b.decimals)} of it tax` : taxNote(b),
       b.credited_minor ? `${price(b.credited_minor, b.currency, b.decimals)} credited` : '',
     ].filter(Boolean).join(' · ');
     const what = [REASON[b.reason], b.order ? `order ${b.order}` : ''].filter(Boolean)

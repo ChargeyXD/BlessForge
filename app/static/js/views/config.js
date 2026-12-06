@@ -482,6 +482,21 @@ function mailNote(mail) {
   return null;
 }
 
+/* Who a customer is for tax, as Stripe last said (app/taxes.py): the
+   country of their billing address, and a business's tax number with what
+   Stripe's check of it said. */
+const VAT_STATE = {
+  verified: 'checked, valid', pending: 'being checked', unavailable: 'could not be checked',
+  unverified: 'not valid',
+};
+function taxLine(t) {
+  if (!t || (!t.country && !t.vat_id)) return null;
+  return h('span.cf-under', [t.country ? `billed in ${t.country}` : '',
+    t.vat_id ? `business, tax number ${t.vat_id}`
+      + (VAT_STATE[t.vat_state] ? ` (${VAT_STATE[t.vat_state]})` : '') : '']
+    .filter(Boolean).join(' · '));
+}
+
 async function customersTab(body, repaint) {
   const [data, pools] = await Promise.all([
     api.get('/api/config/customers'),
@@ -501,7 +516,9 @@ async function customersTab(body, repaint) {
       c.disabled ? pill('disabled', 'bad') : null,
       c.tester ? pill('tester', 'warn') : null,
       c.flagged ? pill('may not order', 'bad') : null,
-      c.flagged && c.flag_note ? h('span.cf-under', c.flag_note) : null),
+      c.tax && c.tax.vat_state === 'unverified' ? pill('tax number not valid', 'warn') : null,
+      c.flagged && c.flag_note ? h('span.cf-under', c.flag_note) : null,
+      taxLine(c.tax)),
       h('td', ago(c.created)),
       h('td', c.last_login ? ago(c.last_login) : 'never'),
       h('td.tnum', c.allowances

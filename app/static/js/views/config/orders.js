@@ -34,16 +34,21 @@ const TERMS = { month: 'monthly', quarter: 'every three months', year: 'yearly' 
 const MODES = { test: 'Test mode', live: 'Live mode' };
 
 /* What is in the way of an order, per mode. `ready` is what the server
-   says: {mode, test: [...], live: [...]}. */
+   says: {mode, test: [...], live: [...], notes: {test: [...], live: [...]}};
+   a note is worth knowing and stands in nobody's way. */
 export function readyCard(ready) {
   const line = (mode) => {
     const missing = ready[mode] || [];
+    const notes = (ready.notes || {})[mode] || [];
     const using = ready.mode === mode;
     return [
       h('span.cf-states', h('span', MODES[mode]),
         using ? state('the shop uses this one', 'info') : null),
-      missing.length
-        ? h('div.cf-stack', ...missing.map((m) => note(m, 'warn')))
+      missing.length || notes.length
+        ? h('div.cf-stack',
+          missing.length ? missing.map((m) => note(m, 'warn'))
+            : h('span.cf-states', state('orders can be taken', 'ok')),
+          ...notes.map((m) => note(m, 'info')))
         : state('orders can be taken', 'ok'),
     ];
   };
@@ -61,6 +66,11 @@ function amount(o) {
   if (o.paid_minor !== null && o.paid_minor !== undefined) {
     under.push(`charged ${money(o.paid_minor, o.currency, o.decimals)}`
       + (o.tax_minor ? `, ${money(o.tax_minor, o.currency, o.decimals)} of it tax` : ''));
+  }
+  // Tax follows the billing address typed on Stripe's page, which may not
+  // be the country the customer said here.
+  if (o.billing_country && o.billing_country !== o.country) {
+    under.push(`said ${o.country}, billed in ${o.billing_country}`);
   }
   return twoLine(first, under.join(' · '));
 }
