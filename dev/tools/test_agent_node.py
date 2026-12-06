@@ -912,6 +912,56 @@ async def test_lifecycle():
     check("...unset, it follows auto-start, as before: an auto-start server is "
           "restarted after a crash", restarting)
 
+    # --- suspended: the panel says this server is not being paid for --------------
+    from agent import servers as agent_servers
+    from agent.containers import RuntimeError_
+    srv.crashes.clear()
+    if srv.running is None:
+        await sup.power(sid, "start")
+    srv.state = "running"
+    kept = sup.put(sid, {**srv.spec, "suspended": True})
+    check("the panel's word that a server is suspended is kept with its spec, and only "
+          "the literal word counts (a spec without it is not suspended)",
+          kept["suspended"] is True and srv.spec["suspended"] is True
+          and sup.put("dededede-0000-0000-0000-00000000000b",
+                      {"name": "Other", "port": 30501})["suspended"] is False, kept)
+    check("...being told does not stop it: that is the panel's to ask for",
+          srv.running is not None)
+    backoff, agent_servers.CRASH_BACKOFF = agent_servers.CRASH_BACKOFF, (0,)
+    events.sent.clear()
+    await sup._exited(srv, 1, {})
+    if srv.restart_task is not None:
+        await srv.restart_task
+    agent_servers.CRASH_BACKOFF = backoff
+    said = [d for k, u, d in events.sent if u == sid and k == "status"]
+    check("a suspended server that crashes is NOT started again by its machine, though "
+          "it restarts after a crash otherwise; its console says why",
+          srv.running is None and srv.state == "crashed"
+          and any("suspended" in str(d.get("error")) for d in said)
+          and any("suspended" in line for line in list(srv.console.lines)[-20:]),
+          (srv.state, said))
+    refusal = None
+    try:
+        await sup.power(sid, "start")
+    except RuntimeError_ as e:
+        refusal = e
+    check("...nor on request: a 409 that says so in a form the panel can read",
+          refusal is not None and refusal.status == 409
+          and refusal.extra.get("suspended") is True and srv.running is None, refusal)
+    try:
+        await sup.power(sid, "restart")
+        refusal = None
+    except RuntimeError_ as e:
+        refusal = e
+    check("...nor by a restart", refusal is not None and refusal.status == 409
+          and srv.running is None)
+    await sup.power(sid, "stop")
+    await sup.power(sid, "kill")
+    check("stopping and killing a suspended server are always allowed", srv.running is None)
+    sup.put(sid, {**srv.spec, "suspended": False})
+    await sup.power(sid, "start")
+    check("told it is paid for again, it starts", srv.running is not None)
+
 
 async def test_ports():
     section("4. ports another app holds: use whatever is free right now")
@@ -1191,6 +1241,454 @@ async def test_committed_memory():
             for sid in (big, small):
                 await c.post(f"/v1/servers/{sid}/power", json={"action": "stop"})
             await until(lambda: all(a.sup.servers[x].running is None for x in (big, small)))
+
+
+# --- 7.55 the RAM pools, at the start ---------------------------------------------------
+
+
+def fake_cgroups(root: pathlib.Path, house_mb=None, commercial_mb=None,
+                 controllers="cpuset cpu io memory pids") -> pathlib.Path:
+    """A folder shaped like a cgroup v2 tree with the two pool groups in it
+    (None: that group is missing)."""
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "cgroup.controllers").write_text("cpuset cpu io memory hugetlb pids\n")
+    for pool, mb in (("house", house_mb), ("commercial", commercial_mb)):
+        group = root / "blessforge.slice" / f"blessforge-{pool}.slice"
+        if mb is None:
+            continue
+        group.mkdir(parents=True, exist_ok=True)
+        (group / "memory.max").write_text(
+            f"{mb * 1048576}\n" if isinstance(mb, int) else f"{mb}\n")
+        (group / "cpu.weight").write_text("100\n")
+        (group / "cgroup.controllers").write_text(controllers + "\n")
+    return root
+
+
+async def test_pool_groups():
+    section("7.56 RAM pools: the kernel's groups are placed, read back, and never written")
+    from agent import pools as P
+    from agent.containers import UnsafeSpec, assert_safe, container_spec
+    split = {"configured": True, "house_mb": 3072, "commercial_mb": 4096,
+             "house_cpu_weight": 100, "commercial_cpu_weight": 200}
+    v2 = {"driver": "systemd", "version": "2"}
+    base = TMP / "groups"
+
+    def pools_at(name, tree=None, docker=v2, held=split):
+        p = P.Pools(base / name / "state", str(tree) if tree else str(base / "nowhere"))
+        p.set(held)
+        p.set_docker(docker)
+        return p
+
+    check("each pool's group has one name, and there are two in all",
+          P.cgroup_parent("house") == "blessforge-house.slice"
+          and P.cgroup_parent("commercial") == "blessforge-commercial.slice"
+          and P.ALLOWED_PARENTS == {"blessforge-house.slice",
+                                    "blessforge-commercial.slice"})
+
+    # --- the file the host's unit reads -------------------------------------------
+    p = pools_at("env")
+    env = (base / "env" / "state" / "pools.env").read_text()
+    check("the split is written out as plain `key=digits` lines, ending with a line "
+          "that says it is whole",
+          env == "configured=1\nhouse_mb=3072\ncommercial_mb=4096\nno_swap=1\n"
+                 "house_cpu_weight=100\ncommercial_cpu_weight=200\nend=1\n", env)
+    before = (base / "env" / "state" / "pools.env").stat().st_mtime_ns
+    p.write_env()
+    check("...and not rewritten while it says the same (each write wakes the host's unit)",
+          (base / "env" / "state" / "pools.env").stat().st_mtime_ns == before)
+    p.set({"configured": False})
+    check("no split is written as ceilings off, not as ceilings of zero",
+          (base / "env" / "state" / "pools.env").read_text().startswith(
+              "configured=0\nhouse_mb=0\ncommercial_mb=0\nno_swap=0\n"))
+    check("a house pool of zero is a 1 MB ceiling (a limit of 0 is not one), and "
+          "an all-house split leaves swap alone",
+          "house_mb=1\n" in P.env_text({**split, "house_mb": 0})
+          and "no_swap=0\n" in P.env_text({**split, "commercial_mb": 0})
+          and P.ceiling_bytes(0) == 1048576)
+
+    # --- reading the kernel: every way it can be "no", in order ---------------------
+    good = fake_cgroups(base / "good", 3072, 4096)
+    inside = ["blessforge-house.slice", "blessforge-house.slice"]
+
+    def why(p, parents=()):
+        return "" if p.verify(list(parents)) else p.kernel_why
+
+    check("a node that does not run servers in Docker has no kernel groups",
+          "does not run its servers in Docker" in why(pools_at("a", good, docker=None)))
+    check("cgroup v1 cannot hold the pools apart, and says so",
+          "needs cgroup v2" in why(pools_at("b", good, {"driver": "cgroupfs",
+                                                         "version": "1"})))
+    check("Docker arranging its cgroups itself (cgroupfs) would be a second manager in "
+          "systemd's tree: not used, and the owner is told what it needs",
+          "needs its systemd driver" in why(pools_at("b2", good, {"driver": "cgroupfs",
+                                                                  "version": "2"})))
+    check("an agent that cannot see the machine's cgroups says which mount it needs",
+          "/host/sys/fs/cgroup" in why(pools_at("c")))
+    check("groups nobody set up: the owner is told what to run",
+          "deploy/pools/install.sh" in why(pools_at("d", fake_cgroups(base / "bare")))
+          and "deploy/pools/install.sh" in why(pools_at(
+              "d2", fake_cgroups(base / "half", house_mb=3072))))
+    own = pools_at("d3", fake_cgroups(base / "own-corner"))
+    own._root = lambda: pathlib.Path(P.CGROUP_ROOTS[1])
+    own._in_container = lambda: True
+    check("an agent in a container with only its own corner of the cgroup tree is told "
+          "about the mount first: the groups could be there, unseen",
+          why(own).startswith("the agent cannot see this machine's cgroups")
+          and "/host/sys/fs/cgroup" in why(own) and "install.sh" in why(own))
+    check("a group without the memory controller is not a ceiling",
+          "install.sh" in why(pools_at("e", fake_cgroups(base / "nomem", 3072, 4096,
+                                                         controllers="cpu pids"))))
+    check("a group with no limit is not holding the split",
+          "holds no limit" in why(pools_at("f", fake_cgroups(base / "max", "max", 4096))))
+    check("...nor one with yesterday's figure",
+          "holds 2048 MB and the split says 3072 MB"
+          in why(pools_at("g", fake_cgroups(base / "old", 2048, 4096))))
+    check("...nor one LARGER than the split: a looser ceiling is no ceiling",
+          why(pools_at("h", fake_cgroups(base / "loose", 3073, 4096))) != "")
+    check("no split means nothing to hold",
+          "no split" in why(pools_at("i", good, held={"configured": False})))
+    check("one running house server outside the house's group, and the answer is no",
+          "outside them; restart it" in why(pools_at("j", good), [inside[0], ""])
+          and "2 of your own servers were started" in why(pools_at("k", good),
+                                                          ["", "/docker"]))
+    ok = pools_at("ok", good)
+    check("groups that hold exactly the split, with every house server inside: yes",
+          ok.verify(inside) is True and ok.kernel_ok and ok.report()["kernel"] is True)
+    paged = fake_cgroups(base / "paged", 3072, 4096)
+    (paged / "blessforge.slice" / "blessforge-house.slice" / "memory.max").write_text(
+        str(3072 * 1048576 - 4096))
+    check("the kernel rounding a limit down to a page is still the split",
+          pools_at("paged", paged).verify(inside) is True)
+    ok.set({**split, "house_mb": 2048})
+    check("a new split is not believed held until the kernel is read again",
+          ok.kernel_ok is False and ok.verify(inside) is False
+          and "holds 3072 MB and the split says 2048 MB" in ok.kernel_why)
+
+    # --- where containers are put -------------------------------------------------------
+    check("no group is asked for until the groups exist on the machine",
+          pools_at("p1").parent_for("house") is None
+          and pools_at("p2", fake_cgroups(base / "bare2")).parent_for("house") is None)
+    check("once they exist a container goes into its pool's group, split or no split",
+          pools_at("p3", good).parent_for("house") == "blessforge-house.slice"
+          and pools_at("p4", good, {"driver": "cgroupfs", "version": "2"}
+                       ).parent_for("commercial") is None
+          and pools_at("p5", good, held={"configured": False}).parent_for("commercial")
+          == "blessforge-commercial.slice")
+
+    cfg = AgentConfig(node_id="n", token_id="t", token="s", panel_url="http://127.0.0.1:9",
+                      panel_public_key=PUB, servers_root=base / "servers",
+                      state_dir=base / "st")
+    folder = base / "servers" / "abc"
+    server = {"uuid": "abc", "port": 25565, "java_major": 21, "memory_mb": 2048,
+              "execution_command": "java -jar server.jar"}
+    plain = container_spec(server, cfg, folder)
+    placed = container_spec({**server, "cgroup_parent": "blessforge-house.slice"}, cfg, folder)
+    from agent.servers import Server, Supervisor
+    sup = Supervisor(AgentConfig(node_id="n", token_id="t", token="s",
+                                 panel_url="http://127.0.0.1:9", panel_public_key=PUB,
+                                 servers_root=base / "servers", state_dir=base / "st2",
+                                 cgroup_root=str(good)), None, FakeEvents())
+    sup.pools.set_docker(v2)
+    forged = Server("abc", {**server, "pool": "commercial", "cgroup_parent": "system.slice"})
+    check("a spec never names its own group: one found in a server's record is dropped, "
+          "and the server's pool decides",
+          sup.placed(forged)["cgroup_parent"] == "blessforge-commercial.slice"
+          and "cgroup_parent" not in Supervisor(
+              AgentConfig(node_id="n", token_id="t", token="s",
+                          panel_url="http://127.0.0.1:9", panel_public_key=PUB,
+                          servers_root=base / "servers", state_dir=base / "st3",
+                          cgroup_root=str(base / "nowhere")), None, FakeEvents()
+          ).placed(forged))
+    check("a container is given its pool's group as its cgroup parent, and none otherwise",
+          placed["HostConfig"]["CgroupParent"] == "blessforge-house.slice"
+          and "CgroupParent" not in plain["HostConfig"])
+
+    def safe(parent):
+        try:
+            assert_safe(container_spec({**server, "cgroup_parent": parent}, cfg, folder),
+                        cfg, folder)
+            return True
+        except UnsafeSpec:
+            return False
+    bad = ["/", "system.slice", "/blessforge.slice", "blessforge.slice", "/docker",
+           "blessforge-house.slice/../system.slice",
+           "/blessforge.slice/blessforge-house.slice", "user.slice", "machine.slice",
+           "BLESSFORGE-HOUSE.SLICE", "blessforge-house.slice ", "/sys/fs/cgroup"]
+    check("the hardening check lets through exactly the two pool groups, spelled exactly",
+          all(safe(p) for p in P.ALLOWED_PARENTS) and not any(safe(p) for p in bad),
+          [p for p in bad if safe(p)])
+
+
+async def test_sold_apart():
+    section("7.57 a sold server is kept apart from every other server on the machine")
+    from agent.servers import SOMEBODY
+    house, house2, auto = (f"cdcdcdcd-0000-0000-0000-00000000000{i}" for i in (1, 2, 3))
+    s1, s2 = (f"cdcdcdcd-0000-0000-0000-0000000000c{i}" for i in (1, 2))
+    async with Agent(process_cfg("apart")) as a:
+        c = a.client
+
+        async def power(sid, action):
+            return await c.post(f"/v1/servers/{sid}/power", json={"action": action})
+
+        await fake_server(a, house, 30401, name="House-Base")
+        await fake_server(a, s1, 30402, name="Sold-Alpha", pool="commercial")
+        await fake_server(a, s2, 30403, name="Sold-Beta", pool="commercial")
+        sup = a.sup
+
+        # Its customer writes the files in its folder, and an add-on's port
+        # is whatever one of those files says.
+        for sid in (s1, house):
+            folder = sup.folder(sid)
+            (folder / "dynmap").mkdir(exist_ok=True)
+            (folder / "dynmap" / "configuration.txt").write_text(
+                "webserver-port: 30403\n", encoding="utf-8")
+        extra, ports = await sup._ports_of(sup.servers[s1])
+        extra_h, ports_h = await sup._ports_of(sup.servers[house])
+        check("a sold server opens the one port it was given, whatever its files ask for",
+              extra == [] and ports == {30402}, (extra, ports))
+        check("...while one of the house's still gets its web map's port",
+              ports_h == {30401, 30403} and extra_h and extra_h[0]["what"] == "Dynmap",
+              (extra_h, ports_h))
+
+        # The house's server now wants 30403, which is Sold-Beta's -- and
+        # Sold-Beta is not even running.
+        r = await power(house, "start")
+        text = r.text + " ".join(sup.servers[house].console.lines)
+        check("a port a sold server is set to is its own, running or not: nobody else "
+              "starts on it", r.status_code == 409 and "set aside" in r.json()["detail"]
+              and sup.servers[house].running is None, r.text)
+        check("...and the refusal does not say whose it is",
+              "Sold-Beta" not in text and s2 not in text and "conflict" not in r.json(), text)
+        (sup.folder(house) / "dynmap" / "configuration.txt").write_text(
+            "webserver-port: 30410\n", encoding="utf-8")
+        r = await power(house, "start")
+        await until(lambda: sup.servers[house].state == "running")
+        check("with a port of its own it starts", r.status_code == 200, r.text)
+
+        # A second house server set to Sold-Alpha's port, while it runs.
+        await power(s1, "start")
+        await until(lambda: sup.servers[s1].state == "running")
+        await fake_server(a, house2, 30402, name="House-Squat")
+        r = await power(house2, "start")
+        r2 = await power(house2, "switch")
+        text = r.text + r2.text + " ".join(sup.servers[house2].console.lines)
+        check("'switch' is how the house swaps its own servers on one port: it never "
+              "stops a sold one",
+              r.status_code == 409 and r2.status_code == 409
+              and sup.servers[s1].running is not None and sup.servers[house2].running is None,
+              (r.text, r2.text))
+        check("...and neither refusal names it", "Sold-Alpha" not in text and s1 not in text
+              and "conflict" not in r.json() and "conflict" not in r2.json(), text)
+        r = await power(s2, "switch")
+        check("nor is 'switch' something a sold server does to anybody",
+              r.status_code == 409 and sup.servers[house].running is not None
+              and sup.servers[s1].running is not None, r.text)
+        r = await power(s2, "start")
+        await until(lambda: sup.servers[s2].state == "running")
+        check("each sold server starts on its own port beside the others",
+              r.status_code == 200 and sup.servers[s2].running is not None, r.text)
+
+        seen_house = await sup.taken_ports(sup.servers[house])
+        seen_sold = await sup.taken_ports(sup.servers[s1])
+        check("looking from a house server, sold servers hold their ports as 'another server'",
+              seen_house.get(30402) == SOMEBODY and seen_house.get(30403) == SOMEBODY,
+              seen_house)
+        check("...and looking from a sold one, so does everybody: the house and the other "
+              "customer alike",
+              seen_sold.get(30401) == SOMEBODY and seen_sold.get(30403) == SOMEBODY
+              and "House-Base" not in str(seen_sold) and "Sold-Beta" not in str(seen_sold),
+              seen_sold)
+        await power(s2, "stop")
+        await until(lambda: sup.servers[s2].running is None)
+        check("a stopped sold server's port still counts as taken, so 'Port: automatic' "
+              "never moves a house server onto it",
+              (await sup.taken_ports(sup.servers[house])).get(30403) == SOMEBODY
+              and 30403 not in await sup.taken_ports(sup.servers[s2]))
+        await fake_server(a, auto, 30403, name="House-Auto", port_auto=True,
+                          port_range=[30403, 30420])
+        r = await power(auto, "start")
+        await until(lambda: sup.servers[auto].state == "running")
+        said = " ".join(sup.servers[auto].console.lines)
+        check("...it runs on the next free port instead, and its console does not say "
+              "whose port that was",
+              r.status_code == 200 and sup.servers[auto].spec["port"] not in (30402, 30403)
+              and SOMEBODY in said and "Sold-Beta" not in said,
+              (sup.servers[auto].spec["port"], said[-200:]))
+
+        # Starting by itself on a port: the refusal names nobody across the wall.
+        script = TMP / "fake_server.py"
+        await c.put(f"/v1/servers/{s1}", json={**sup.servers[s1].spec, "auto_start": True})
+        r = await c.put(f"/v1/servers/{house2}", json={
+            "name": "House-Squat", "port": 30402, "auto_start": True,
+            "execution_command": f"{sys.executable} -u {script}"})
+        check("a house server set to start by itself on a sold server's port is refused "
+              "without its name", r.status_code == 409 and "Sold-Alpha" not in r.text
+              and "conflict" not in r.json(), r.text)
+        for sid in (house, s1, auto):
+            await power(sid, "stop")
+        await until(lambda: all(sup.servers[x].running is None for x in (house, s1, auto)))
+
+
+async def test_ram_pools():
+    section("7.55 RAM pools: the machine refuses a start its pool does not hold")
+    from agent import pools as agent_pools
+    h1, h2, h3 = (f"abababab-0000-0000-0000-00000000000{i}" for i in (1, 2, 3))
+    c1, c2 = (f"abababab-0000-0000-0000-0000000000c{i}" for i in (1, 2))
+    split = {"configured": True, "house_mb": 3072, "commercial_mb": 4096,
+             "house_cpu_weight": 100, "commercial_cpu_weight": 200}
+    async with Agent(process_cfg("pools")) as a:
+        c = a.client
+
+        async def start(sid, **body):
+            return await c.post(f"/v1/servers/{sid}/power", json={"action": "start", **body})
+
+        await fake_server(a, h1, 30311, name="House one", memory_mb=2048)
+        await fake_server(a, h2, 30312, name="House two", memory_mb=2048, pool="house")
+        await fake_server(a, h3, 30313, name="House small", memory_mb=1024,
+                          # A limit cannot move a server to the other pool.
+                          limits={"pool": "commercial"})
+        await fake_server(a, c1, 30314, name="Sold one", memory_mb=3072, pool="commercial")
+        await fake_server(a, c2, 30315, name="Sold two", memory_mb=2048, pool="commercial")
+
+        system = (await c.get("/v1/system")).json()
+        check("a node says it knows about pools, and that it has no split yet",
+              system["pools"]["supported"] is True and system["pools"]["configured"] is False
+              and system.get("memory_mode") == "hard", system.get("pools"))
+        r = await start(h1)
+        r2 = await start(h2)
+        check("with no split nothing is refused (the old behaviour)",
+              r.status_code == 200 and r2.status_code == 200, f"{r.text} {r2.text}")
+        await c.post(f"/v1/servers/{h2}/power", json={"action": "stop"})
+        await until(lambda: a.sup.servers[h2].running is None)
+
+        r = await c.put("/v1/pools", json=split)
+        check("the panel's split is taken, and kept on disk",
+              r.status_code == 200 and r.json()["changed"] is True
+              and r.json()["house_mb"] == 3072
+              and json.loads((a.cfg.state_dir / "pools.json").read_text())["commercial_mb"] == 4096,
+              r.text)
+        r = await c.put("/v1/pools", json=split)
+        check("the same split again changes nothing", r.json()["changed"] is False)
+        check("this node counts memory at each start; its kernel does not hold the pools",
+              r.json()["kernel"] is False and r.json()["kernel_why"])
+
+        r = await start(h2)
+        body = r.json()
+        check("a house start past the house pool is refused, with the sums",
+              r.status_code == 409 and body["pool"]["pool"] == "house"
+              and body["pool"]["running_mb"] == 2048 and body["pool"]["server_mb"] == 2048
+              and body["pool"]["pool_mb"] == 3072, r.text)
+        check("...and cannot be confirmed here: nothing would keep it out of sold memory",
+              body["pool"]["may_confirm"] is False and "Stop one first" in body["detail"])
+        r = await start(h2, confirm=True)
+        check("...so `confirm` does not start it either", r.status_code == 409, r.text)
+        r = await start(h3)
+        check("a house server that fits its pool starts (and a limit naming another "
+              "pool is ignored: it is counted with the house)",
+              r.status_code == 200
+              and (await c.get("/v1/system")).json()["pools"]["running_mb"]
+              == {"house": 3072, "commercial": 0}, r.text)
+
+        r = await start(c1)
+        check("sold servers draw on their own pool, untouched by a full house pool",
+              r.status_code == 200, r.text)
+        r = await start(c2)
+        check("a sold server past the commercial pool is refused, confirm or not",
+              r.status_code == 409 and r.json()["pool"]["pool"] == "commercial"
+              and r.json()["pool"]["may_confirm"] is False
+              and (await start(c2, confirm=True)).status_code == 409, r.text)
+        report = (await c.get("/v1/system")).json()["pools"]
+        check("/v1/system reports each pool's running sum and which servers make it",
+              report["running_mb"] == {"house": 3072, "commercial": 3072}
+              and set(report["active"]) == {h1, h3, c1}, report)
+
+        # Where the kernel holds the pools apart, a person may go past the
+        # house pool -- for the start they confirmed, and no other. The
+        # kernel here is a folder shaped like the machine's cgroup tree: the
+        # agent believes what it reads there and nothing else.
+        tree = fake_cgroups(TMP / "pools" / "cgroup", house_mb=3072, commercial_mb=4096)
+        a.sup.pools._cgroup_root_setting = str(tree)
+        a.sup.pools.set_docker({"driver": "systemd", "version": "2"})
+        r = await start(h2)
+        check("groups that hold the split are not enough while a running house server "
+              "is outside them", r.status_code == 409
+              and r.json()["pool"]["may_confirm"] is False, r.text)
+        # (h3 and c1 may still be waiting for a boot slot: a start answers
+        # before the server is up.)
+        await until(lambda: all(a.sup.servers[x].running is not None for x in (h1, h3, c1)))
+        for sid in (h1, h3):        # as if started inside the house's group
+            a.sup.servers[sid].running.cgroup_parent = "blessforge-house.slice"
+        report = (await c.get("/v1/system")).json()["pools"]
+        check("with every house server inside its group, the node reports that the "
+              "kernel holds the pools", report["kernel"] is True
+              and report["kernel_why"] is None, report)
+        r = await start(h2)
+        check("with the kernel holding the pools, the refusal offers `start anyway`",
+              r.status_code == 409 and r.json()["pool"]["may_confirm"] is True
+              and "can start anyway" in r.json()["detail"], r.text)
+        r = await start(h2, confirm=True)
+        check("...and a confirmed start goes ahead", r.status_code == 200, r.text)
+        await until(lambda: a.sup.servers[h2].running is not None)
+        check("...saying so in the server's console",
+              any("past the house pool" in line for line in a.sup.servers[h2].console.lines))
+        check("...and the answer is used up: a restart after a crash, or an auto-start, "
+              "does not inherit it", a.sup.servers[h2].over_pool is False)
+        check("a sold server is never startable past its pool, kernel or not",
+              (await start(c2, confirm=True)).status_code == 409)
+        await c.post(f"/v1/servers/{h2}/power", json={"action": "stop"})
+        await until(lambda: a.sup.servers[h2].running is None)
+        r = await start(h2)
+        check("the `start anyway` was for that start only: the next one asks again",
+              r.status_code == 409 and r.json()["pool"]["may_confirm"] is True, r.text)
+        # The groups vanish between the check and the container being made
+        # (somebody removing them at that moment): the start does not go
+        # ahead outside them.
+        real_parent = a.sup.pools.parent_for
+        a.sup.pools.parent_for = lambda pool: None
+        r = await start(h2, confirm=True)
+        a.sup.pools.parent_for = real_parent
+        check("a start allowed past the pool is only ever made inside the house's "
+              "group: if that is gone by then, it is not made",
+              r.status_code == 409 and "went away" in r.text
+              and a.sup.servers[h2].running is None
+              and a.sup.servers[h2].state == "offline", r.text)
+        (tree / "blessforge.slice" / "blessforge-house.slice" / "memory.max"
+         ).write_text("max\n")
+        r = await start(h2, confirm=True)
+        check("the moment the house's group stops holding its ceiling, `start anyway` "
+              "is gone again", r.status_code == 409
+              and r.json()["pool"]["may_confirm"] is False, r.text)
+        a.sup.pools.set_docker(None)
+
+        r = await c.put("/v1/pools", json={"configured": True, "house_mb": "lots"})
+        check("a split that cannot be read is not taken: the one in force stays",
+              r.json()["changed"] is False and r.json()["configured"] is True
+              and r.json()["house_mb"] == 3072, r.text)
+        check("pure: no split refuses nothing, and a negative size is not a split",
+              agent_pools.Pools(TMP).verdict("house", 0, 1024) is None
+              and agent_pools.clean({"configured": True, "house_mb": -1,
+                                     "commercial_mb": 5}) is None
+              and agent_pools.clean({}) == {"configured": False})
+        for sid in (h1, h3, c1):
+            await c.post(f"/v1/servers/{sid}/power", json={"action": "stop"})
+        await until(lambda: all(a.sup.servers[x].running is None for x in (h1, h3, c1)))
+
+        # A node switched to soft limits after it was shared out: nothing
+        # would hold a sold server to its size, so none starts.
+        a.sup.cfg.memory_mode = "soft"
+        r, r2 = await start(c1), await start(h3)
+        check("on a node with soft memory limits a sold server does not start; the "
+              "house's still do", r.status_code == 409 and "no hard memory limit" in r.text
+              and r2.status_code == 200, f"{r.text} {r2.text}")
+        a.sup.cfg.memory_mode = "hard"
+        await c.post(f"/v1/servers/{h3}/power", json={"action": "stop"})
+        await until(lambda: a.sup.servers[h3].running is None)
+
+    # The split outlives the agent: a restart with the panel away still holds it.
+    async with Agent(process_cfg("pools")) as b:
+        check("after a restart the agent still holds the split it was given",
+              b.sup.pools.configured and b.sup.pools.size_mb("commercial") == 4096,
+              b.sup.pools.split)
 
 
 # --- 7.6 the panel stays fast with many servers and nodes -------------------------------
@@ -2016,6 +2514,9 @@ async def main():
     await test_install_slots()
     await test_committed_memory()
     await test_panel_fleet()
+    await test_ram_pools()
+    await test_sold_apart()
+    await test_pool_groups()
     await test_event_drops()
     await test_ping_target()
     await test_disk_watchdog()

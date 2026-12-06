@@ -391,13 +391,43 @@ export class ApiError extends Error {
   }
 }
 
-async function request(method, path, { body, form, signal, raw } = {}) {
+/* The request token.
+
+   The session cookie goes along with any request to this address, whoever
+   started it -- including a page on a sibling address of the same site,
+   which SameSite does not stop. So every request that changes something
+   also carries a token only a script on THIS address can read: it comes
+   back from /api/auth/session and from signing in, and the server refuses
+   a change without it (`error: "csrf"`). Kept in memory, never in storage:
+   it is worth nothing without the cookie, and it should not outlive the tab. */
+let csrf = null;
+let csrfAsked = null;
+const CHANGES = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+
+async function csrfToken() {
+  if (csrf) return csrf;
+  // One question however many requests are waiting on the answer.
+  csrfAsked ||= fetch('/api/auth/session')
+    .then((r) => r.json()).then((d) => { csrf = d?.csrf || null; })
+    .catch(() => {})
+    .finally(() => { csrfAsked = null; });
+  await csrfAsked;
+  return csrf;
+}
+
+async function request(method, path, { body, form, signal, raw } = {}, again = false) {
   const opts = { method, signal, headers: {} };
   if (form) {
     opts.body = form;
   } else if (body !== undefined) {
     opts.headers['Content-Type'] = 'application/json';
     opts.body = JSON.stringify(body);
+  }
+  // Signing in has no session to prove yet; everything else that changes
+  // something does.
+  if (CHANGES.has(method) && !path.startsWith('/api/auth/login')) {
+    const token = await csrfToken();
+    if (token) opts.headers['X-BF-CSRF'] = token;
   }
   let res;
   try {
@@ -416,7 +446,19 @@ async function request(method, path, { body, form, signal, raw } = {}) {
   if (text) {
     try { data = JSON.parse(text); } catch { data = { detail: text }; }
   }
+  if (path.startsWith('/api/auth/')) {
+    // Signing in, asking who is signed in and changing the password all
+    // answer with the token for the session as it now stands.
+    if (path === '/api/auth/logout') csrf = null;
+    else if (res.ok && data && typeof data === 'object' && 'csrf' in data) csrf = data.csrf || null;
+  }
   if (!res.ok) {
+    if (res.status === 403 && data?.error === 'csrf' && !again) {
+      // The session changed under this tab (signed in again in another
+      // one). Ask for the token that goes with it and send the request once more.
+      csrf = null;
+      return request(method, path, { body, form, signal, raw }, true);
+    }
     const detail = data && (data.detail || data.error || data.message);
     throw new ApiError(
       typeof detail === 'string' ? detail : `${res.status} ${res.statusText}`,
@@ -1056,9 +1098,21 @@ export function bar(percent, kind = '') {
   }, h('i', { style: { width: `${pct}%` } }));
 }
 
+/* A labelled control. The label is tied to the control it names, so a
+   click on the words puts the caret in the box and a screen reader says
+   what the box is for. */
+let fieldIds = 0;
+
 export function field(label, control, help, error) {
+  const name = h('label', label);
+  const CONTROLS = 'input,select,textarea';
+  const target = control?.matches?.(CONTROLS) ? control : control?.querySelector?.(CONTROLS);
+  if (target) {
+    if (!target.id) target.id = `field-${++fieldIds}`;
+    name.htmlFor = target.id;
+  }
   return h(`div.field${error ? '.bad' : ''}`,
-    h('label', label), control,
+    name, control,
     help && h('div.help', help),
     error && h('div.err', { role: 'alert' }, error));
 }

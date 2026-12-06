@@ -106,8 +106,12 @@ def jvm_args(command: str, args_file: str | None) -> dict:
 
 def check_jvm(args: list[dict], *, java: int | None, container_mb: int | None,
               mod_count: int = 0,
-              cpus: float | None, mc: str = "") -> list[dict]:
-    """Faults and drags in the JVM arguments. Each finding names the argument."""
+              cpus: float | None, mc: str = "", capped: bool = False) -> list[dict]:
+    """Faults and drags in the JVM arguments. Each finding names the argument.
+
+    `capped`: the server's total memory is fixed (app/heap.py) -- a person
+    fixed it, or it was sold at that size -- so a heap that does not fit is
+    put right by lowering the heap, never by a bigger container."""
     issues: list[dict] = []
     flags = [a["arg"] for a in args]
 
@@ -173,7 +177,21 @@ def check_jvm(args: list[dict], *, java: int | None, container_mb: int | None,
     if heap and container_mb:
         headroom = container_mb - heap
         needed = specs.container_overhead_mb(heap, mod_count)
-        if headroom < needed:
+        if headroom < needed and capped:
+            # The total is the fixed number here, so the heap is what gives:
+            # the largest one that leaves Java its room inside that total.
+            fit = specs.heap_for_container_mb(container_mb, mod_count)
+            add("bad", f"The heap ({heap} MB) does not fit the {container_mb} MB this "
+                "server is limited to",
+                f"Java needs memory beyond the heap -- threads, metaspace, the JIT, native "
+                f"buffers -- about {needed} MB for this server"
+                + (f" with {mod_count} mods" if mod_count else "") + f", and it has "
+                f"{max(0, headroom)} MB. Without that room the server is killed for "
+                "running out of memory, usually under load, with no Java error at all. "
+                f"The limit is fixed, so fixing it lowers the heap to {fit} MB and "
+                f"leaves the limit at {container_mb} MB.",
+                xmx[-1][1], {"set_heap_mb": fit})
+        elif headroom < needed:
             # The heap is what was asked for; the container is what is wrong.
             # Applying this keeps the heap and resizes the container around it.
             add("bad", f"The heap ({heap} MB) does not fit the container ({container_mb} MB)",
@@ -518,8 +536,9 @@ async def analyse(server_id: str) -> dict:
                             if n.lower().endswith(".jar")])
         except engine.EngineError:
             mod_jars = 0
+    from app import heap as heaps
     issues = check_jvm(parsed["args"], java=java, container_mb=container_mb, cpus=cpus, mc=mc,
-                       mod_count=mod_jars)
+                       mod_count=mod_jars, capped=heaps.capped(server))
 
     files: list[str] = []
     folder = "plugins" if kind == "plugins" else "mods"

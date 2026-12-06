@@ -56,7 +56,7 @@ from sqlalchemy import delete, func, select, update
 
 from app import auth, db
 from app.auth import AuthError
-from app.db.models import ApiToken, Server, ServerUser, User
+from app.db.models import ApiToken, Meta, Server, ServerUser, User
 
 TOTP_STEP = 30
 TOTP_DIGITS = 6
@@ -101,6 +101,70 @@ def _open(blob: str) -> str:
 
 def _key(purpose: str) -> bytes:
     return hashlib.sha256(b"blessforge:" + purpose.encode() + b":" + _app_secret()).digest()
+
+
+# --- the setup code -------------------------------------------------------------------
+
+async def _setup_nonce() -> str:
+    """A random value kept in the database for as long as the install is
+    waiting to be set up. Made on first asking; `auth.first_owner` deletes it."""
+    from sqlalchemy.exc import IntegrityError
+    for _ in range(2):
+        async with db.session() as s:
+            row = await s.get(Meta, "setup")
+            if row is not None:
+                return str(row.value.get("nonce") or "")
+        try:
+            async with db.session() as s:
+                s.add(Meta(key="setup", value={"nonce": secrets.token_hex(16)}))
+        except IntegrityError:
+            continue                # another process made it first; read theirs
+    raise AuthError("The setup code could not be prepared.", 500)
+
+
+async def setup_code() -> str:
+    """The one-time code that makes the first account (config.FIRST_RUN=code).
+
+    An HMAC, under the app secret, of a nonce kept in the database. So it is
+    the same in every process and across a restart, nothing readable is
+    stored, and it belongs to THIS database: wipe the database and start
+    again, and the code in an old log line opens nothing. It is shown in the
+    server's log while the install has no accounts, and is gone the moment
+    it has one.
+    """
+    nonce = await _setup_nonce()
+    raw = hmac.new(_key("first-run"), nonce.encode(), hashlib.sha256).digest()
+    text = base64.b32encode(raw).decode().lower()[:20]
+    return "-".join(text[i:i + 5] for i in range(0, 20, 5))
+
+
+async def setup_code_ok(sent: str | None) -> bool:
+    """Compared without the dashes and whatever case it was typed in."""
+    clean = re.sub(r"[^a-z2-7]", "", str(sent or "").lower())
+    return hmac.compare_digest(clean, (await setup_code()).replace("-", ""))
+
+
+# --- the request token ------------------------------------------------------------------
+
+def csrf_token(session_token: str | None) -> str:
+    """What a page must send back, in a header, with every request that
+    changes something (app/surfaces.py `cross_site` is the other half).
+
+    Derived from the session rather than stored beside it: an HMAC of the
+    session token under the app secret. The page learns it from
+    /api/auth/session, which another origin cannot read, and a header is
+    something another origin's form cannot set. It changes when the session
+    does, and there is nothing to keep in step.
+    """
+    if not session_token:
+        return ""
+    return hmac.new(_key("csrf"), hashlib.sha256(session_token.encode()).digest(),
+                    hashlib.sha256).hexdigest()[:40]
+
+
+def csrf_ok(session_token: str | None, sent: str | None) -> bool:
+    want = csrf_token(session_token)
+    return bool(want) and hmac.compare_digest(want, str(sent or ""))
 
 
 # --- TOTP ------------------------------------------------------------------------------
@@ -402,6 +466,45 @@ async def finish_login(challenge: str, code: str,
     return user, how, left
 
 
+async def fresh_code(username: str, code: str, now: float | None = None) -> str:
+    """The second factor, asked for again before something that matters (the
+    memory split, and later the money). Spends the code -- it cannot be the
+    one that signed them in, nor be used twice. Returns "totp" or "recovery";
+    raises AuthError.
+
+    An account without two-factor cannot do such a thing at all: the answer
+    is to turn it on, not to skip the question.
+    """
+    now = time.time() if now is None else now
+    failure: AuthError | None = None
+    async with db.session() as s:
+        row = await _locked_user(s, username=username)
+        if not row or row.disabled:
+            raise AuthError("No such user.", 404)
+        if not _enabled(row):
+            raise AuthError("This needs a code from your authenticator app, and "
+                            "two-factor sign-in is off for your account. Turn it on "
+                            "first.", 409)
+        if (db.epoch(row.locked_until) or 0) > now:
+            wait = int((db.epoch(row.locked_until) - now) / 60) + 1
+            raise AuthError(f"Too many failed attempts. Try again in {wait} minute"
+                            f"{'s' if wait != 1 else ''}.", 429)
+        how = await _check_second(row, code, now)
+        if not how:
+            row.failures = int(row.failures or 0) + 1
+            if row.failures >= auth.MAX_FAILURES:
+                row.locked_until = db.from_epoch(now + auth.LOCKOUT_SECONDS)
+                row.failures = 0
+            failure = AuthError("That code is not right. Type the newest one from "
+                                "your authenticator app.", 403)
+        else:
+            row.failures = 0
+        await s.flush()
+    if failure:
+        raise failure          # after the commit, so the failure counts
+    return how
+
+
 # --- API tokens --------------------------------------------------------------------------
 
 def _token_hash(token: str) -> str:
@@ -554,7 +657,13 @@ async def set_grant(username: str, server_id: str, permissions: Any) -> dict[str
         row = await auth._row(s, username)
         if not row:
             raise AuthError("No such user.", 404)
-        if await s.get(Server, server_id) is None:
+        server = await s.get(Server, server_id)
+        # A sold server is behind the wall (app/wall.py): nobody is given
+        # rights on one from here, and it is "no such server" like any id
+        # the panel does not have. Its customer's own rights are written
+        # with the server (app/allowances.py), not through this.
+        if server is None or server.kind == "customer" \
+                or (row.realm or "house") != "house":
             raise AuthError("No such server.", 404)
         have = await s.get(ServerUser, (server_id, row.id))
         if not perms:

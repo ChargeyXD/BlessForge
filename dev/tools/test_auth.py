@@ -237,9 +237,27 @@ async def main():
           and not (await auth.find_user("admin"))["disabled"])
     await auth.create_user(username="second", password="second long password",
                            role="admin", must_change=False)
+    # The first-run account is also the owner (the one who may open the
+    # config panel), and an owner stays an admin: a second admin alone does
+    # not make the first one removable, a second OWNER does.
+    check("the first-run admin is the owner",
+          (await auth.find_user("admin"))["owner"] is True
+          and (await auth.find_user("second"))["owner"] is False)
+    check("the owner cannot be demoted while they are the owner",
+          await status_of(auth.update_user("admin", role="member")) == 409)
+    check("the only owner cannot stop being the owner",
+          await status_of(auth.set_owner("admin", False)) == 409)
+    check("a member cannot be made the owner",
+          await status_of(auth.create_user(username="m", password="member long password",
+                                           role="member", owner=True)) == 400)
+    await auth.set_owner("second", True)
+    await auth.set_owner("admin", False)
     await auth.update_user("admin", role="member")
-    check("...but with a second admin in place, they can",
+    check("...but once ownership has passed to a second admin, they can",
           (await auth.find_user("admin"))["role"] == "member")
+    check("the only owner cannot be disabled or deleted",
+          await status_of(auth.update_user("second", disabled=True)) == 409
+          and await status_of(auth.delete_user("second")) == 409)
 
     # Two admins demoting each other at the same moment: the admin rows are
     # locked while they are counted, so exactly one demotion may win.

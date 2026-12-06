@@ -18,12 +18,17 @@ from fastapi.responses import (FileResponse, JSONResponse, RedirectResponse,
 from fastapi.staticfiles import StaticFiles
 
 from app import (
+    access,
+    accounts,
     addresses,
+    allowances,
     agent_api,
     ai,
     auth,
     backups,
+    billing,
     cache,
+    catalogue,
     clientscan,
     config,
     configs,
@@ -36,18 +41,35 @@ from app import (
     fleetgroups,
     installer,
     kinship,
+    legal,
+    mail,
     policy,
     loaders,
     modrinth,
     mods as modmgr,
     nodes,
+    notices,
     optimizer,
+    orders,
     players,
     plugins,
     properties,
+    overrides,
+    paynotices,
+    planchange,
+    refunds,
     roulette,
+    settings as bizsettings,
     specs,
+    stripeapi,
+    stripelink,
+    surfaces,
+    throttle,
+    turnstile,
+    unlock,
     uploads,
+    vault,
+    wall,
     watcher,
     whitelist,
 )
@@ -67,24 +89,57 @@ async def _lifespan(_app: FastAPI):
     in-memory views of racks and mod decisions.
     """
     await db.init()
-    try:
-        await importer.run()
-    except Exception as e:      # noqa: BLE001 -- logged; the app still starts
-        logging.getLogger(__name__).error("the JSON import failed: %s", e)
-    await auth.bootstrap()
-    if config.ENGINE == "agent":
+    # The process that faces the internet (BLESSFORGE_SERVE=public) answers
+    # requests and nothing else. Importing an old install, registering this
+    # machine's agent, writing its config and running the scheduled sweeps
+    # belong to the one that serves the panel -- once, not once per process.
+    house = surfaces.PANEL in surfaces.served()
+    if house:
         try:
-            # The one-box install's own agent: registered on the first start.
-            await nodes.ensure_local()
-        except Exception as e:      # noqa: BLE001 -- logged; the panel still starts
-            logging.getLogger(__name__).error("could not register the bundled agent: %s", e)
+            await importer.run()
+        except Exception as e:      # noqa: BLE001 -- logged; the app still starts
+            logging.getLogger(__name__).error("the JSON import failed: %s", e)
+    if house:
+        await auth.bootstrap()
+    if house and await auth.setup_pending():
+        # No account exists and none is shipped. Whoever can read this log
+        # is who may make the first one.
+        logging.getLogger("blessforge.setup").warning(
+            "\n\n  BlessForge has no accounts yet.\n"
+            "  Open the panel address and enter this setup code to make the "
+            "owner's account:\n\n      %s\n", await access.setup_code())
+    if config.ENGINE == "agent":
+        if house:
+            try:
+                # The one-box install's own agent: registered on the first start.
+                await nodes.ensure_local()
+            except Exception as e:      # noqa: BLE001 -- logged; the panel still starts
+                logging.getLogger(__name__).error("could not register the bundled agent: %s", e)
         await engine.load_nodes()
     await fleetgroups.load()
     await whitelist.load()
-    # With Redis the worker owns the scheduled sweep; without it, this
+    # With Redis the worker owns the scheduled sweep; without it, the panel's
     # process does, as it always has.
     background = [asyncio.create_task(jobs_heartbeat())]
-    if not config.REDIS_URL:
+    # Mail goes out from whichever process gets to it first; a mail is
+    # claimed before it is sent, so two never send the same one.
+    background.append(asyncio.create_task(mail.run_forever()))
+    # What the owner set at the config address in place of the environment
+    # (the mail server, the sign-up switch, a few keys): read now, and kept
+    # fresh, in every process.
+    await overrides.refresh()
+    background.append(asyncio.create_task(overrides.run_forever()))
+    # Payment notices are applied by whichever process gets to one first,
+    # like mail: the one that faces the internet stores them, and either
+    # being up is enough for a payment to open its server.
+    background.append(asyncio.create_task(paynotices.run_forever()))
+    # Orders that were not paid in time give their room back, and a refund
+    # that is due is made, from whichever process looks first.
+    background.append(asyncio.create_task(orders.run_forever()))
+    # Subscriptions are kept in step with Stripe, and a late payer's dates
+    # are acted on (app/billing.py), the same way.
+    background.append(asyncio.create_task(billing.run_forever()))
+    if not config.REDIS_URL and house:
         background.append(asyncio.create_task(watcher.run_forever()))
         from app import history, schedules
         background.append(asyncio.create_task(schedules.run_forever()))
@@ -107,7 +162,12 @@ async def _lifespan(_app: FastAPI):
         await close_clients()
 
 
-app = FastAPI(title="BlessForge", version="2.2.0", lifespan=_lifespan)
+# The interactive API pages (/docs, /redoc) and the schema are a convenience
+# on a home box. An install with public addresses does not publish a map of
+# its own routes, at any door.
+_API_DOCS = {} if not surfaces.split() else {
+    "docs_url": None, "redoc_url": None, "openapi_url": None}
+app = FastAPI(title="BlessForge", version="2.2.0", lifespan=_lifespan, **_API_DOCS)
 app.include_router(agent_api.router)
 
 STATIC_DIR = Path(__file__).parent / "static"
@@ -246,6 +306,8 @@ async def health(fresh: bool = False) -> dict:
             return _health_cache[1]
 
         state = config.configured()
+        # ...and a CurseForge key set at the config address counts as one.
+        state["curseforge"] = bool(curseforge.api_key())
         engine_check, cf_check, mr_check, db_check, queue_check = await asyncio.gather(
             _check_engine(state), _check_curseforge(state), _check_modrinth(state),
             db.ping(), jobs_queue_health(),
@@ -701,10 +763,34 @@ async def public_status() -> dict:
     return view
 
 
+# --- the home page (app/storefront.py): public, nobody signs in -----------------
+
+
+@app.get("/api/home")
+async def home_page_data() -> Response:
+    """What is for sale and whether it can be ordered now, the legal
+    documents, who sells, and what the owner has announced."""
+    from app import storefront
+    return JSONResponse(await storefront.page(), headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/api/home/legal/{document}")
+async def home_legal(document: str) -> Response:
+    """The current version of a legal document, to read."""
+    from app import storefront
+    shown = await storefront.document(document)
+    if shown is None:
+        raise HTTPException(404, "Not found.")
+    return JSONResponse(shown, headers={"Cache-Control": "no-cache"})
+
+
 @app.get("/api/admin/status-page")
 async def status_page_settings() -> dict:
     from app import statuspage
-    return await statuspage.settings()
+    out = await statuspage.settings()
+    # The house's servers only, whatever was once stored (app/wall.py).
+    sold = await wall.sold_ids() if out.get("servers") else set()
+    return {**out, "servers": [i for i in out.get("servers") or [] if i not in sold]}
 
 
 @app.post("/api/admin/status-page")
@@ -728,10 +814,12 @@ async def fleet_history(request: Request, hours: int = 24) -> dict:
     from app import history
     from app.db.models import Server
     async with db.session() as s:
-        ids = list((await s.execute(select(Server.uuid))).scalars().all())
+        # The house's servers: a sold one is not in the panel's sums
+        # (app/wall.py).
+        ids = list((await s.execute(select(Server.uuid).where(
+            Server.kind != wall.SOLD))).scalars().all())
     user = getattr(request.state, "user", None)
-    if user:
-        ids = [sid for sid in ids if auth.in_scope(user, sid, _rack_of)]
+    ids = [sid for sid in ids if user and auth.in_scope(user, sid, _rack_of)]
     return await history.fleet(ids, hours)
 
 
@@ -773,6 +861,32 @@ async def _overcommit(server_id: str) -> dict | None:
     return {"committed_mb": committed, "server_mb": mine, "total_mb": total}
 
 
+async def _pool_start(server_id: str) -> tuple[bool, dict | None]:
+    """(whether the server's machine has a RAM split, and what starting it
+    would break -- None if nothing). Asks the machine which servers are up."""
+    from app import pools
+    node_id = await engine.node_of(server_id)
+    if not await pools.configured(node_id):
+        return False, None
+    live = await engine.node_live(node_id)
+    if live is None or server_id in live["running"]:
+        # A machine that is not answering refuses the start itself; a server
+        # already up takes nothing new by restarting.
+        return True, None
+    return True, await pools.start_check(node_id, server_id, live["running"],
+                                         kernel=live["kernel"])
+
+
+def _pool_answer(over: dict, detail: str | None = None) -> JSONResponse:
+    from app import pools
+    body: dict = {"detail": detail or pools.start_message(over), "pool": over}
+    if over.get("may_confirm"):
+        # The shape the page already knows how to ask "start anyway?" about.
+        body["overcommit"] = {"committed_mb": over["running_mb"],
+                              "server_mb": over["server_mb"], "total_mb": over["pool_mb"]}
+    return JSONResponse(body, status_code=409)
+
+
 @app.get("/api/nodes/ports")
 async def nodes_ports() -> dict:
     """Host ports other apps hold on the machine a new server would go to,
@@ -783,14 +897,26 @@ async def nodes_ports() -> dict:
 @app.get("/api/nodes/memory")
 async def nodes_memory() -> dict:
     """Committed memory per node -- the running servers' limits -- against
-    its RAM, for the fleet view."""
-    return {"nodes": await engine.nodes_memory()}
+    its RAM, for the fleet view. On a machine with a RAM split: the house's
+    own running servers against the house pool, and nothing about what is
+    sold (app/pools.py)."""
+    from app import pools
+    return {"nodes": await pools.meters(await engine.nodes_memory())}
 
 
 @app.post("/api/instances/{server_id}/action/{action}")
-async def instance_action(server_id: str, action: str, confirm: bool = False) -> dict:
+async def instance_action(server_id: str, action: str, request: Request,
+                          confirm: bool = False) -> dict:
     allowed = {"start_server", "stop_server", "restart_server", "kill_server",
                "switch_server"}
+    at_console = _door(request) == surfaces.CONSOLE
+    if at_console:
+        # "Switch" stops whichever server holds this one's port so that this
+        # one can start: the house's way of sharing an address among its own
+        # servers, and never a thing one customer does to another server.
+        # Nor is "start anyway" a customer's to say.
+        allowed.discard("switch_server")
+        confirm = False
     if action not in allowed:
         raise HTTPException(400, f"action must be one of {sorted(allowed)}")
 
@@ -806,8 +932,27 @@ async def instance_action(server_id: str, action: str, confirm: bool = False) ->
         except Exception:
             pass          # if stats are unreadable, let the start try anyway
 
-    if action == "start_server" and not confirm:
-        # Over the node's RAM: say so and let a person decide.
+    starting = action in ("start_server", "restart_server", "switch_server")
+    if starting and await allowances.suspended(server_id):
+        # Not being paid for (app/billing.py). engine.power refuses too;
+        # asked here first, nothing is prepared for a start that will not be.
+        return _suspended(why=await allowances.held_why(server_id))
+    pooled, past_pool = False, None
+    if starting:
+        # Its machine's RAM split, if it has one (app/pools.py): a start that
+        # takes the server's pool past its size is refused, or -- for the
+        # house's own, where the kernel holds the pools apart -- asked about.
+        # If the question cannot be asked the start goes on unconfirmed: the
+        # machine checks its pools at every start whatever the panel thinks.
+        try:
+            pooled, past_pool = await _pool_start(server_id)
+        except Exception:
+            pooled, past_pool = False, None
+        if past_pool and not (confirm and past_pool["may_confirm"]):
+            return _pool_answer(past_pool)
+
+    if action == "start_server" and not confirm and not pooled:
+        # No split: the old question, against the machine's whole RAM.
         try:
             over = await _overcommit(server_id)
         except Exception:
@@ -830,15 +975,43 @@ async def instance_action(server_id: str, action: str, confirm: bool = False) ->
         # server reads.
         prepared = await _prepare_for_start(server_id)
     try:
-        await engine.power(server_id, action)
+        # "Start anyway" reaches the machine only as the answer to the
+        # question above -- never because a request happened to carry it.
+        await engine.power(server_id, action, confirm=bool(
+            confirm and past_pool and past_pool["may_confirm"]))
         from app import fleetbus
-        fleetbus.publish({"type": "power", "server": server_id, "action": action})
+        fleetbus.publish({"type": "power", "server": server_id, "action": action},
+                         sold=await wall.is_sold(server_id))
+        if at_console:
+            # What was prepared names the machine's Java and its folders.
+            return {"ok": True, "action": action}
         return {"ok": True, "action": action, "prepared": prepared,
                 "upgraded": upgraded,
                 "why": ("This server was already marked as running, so it "
                         "was restarted rather than started -- a plain start "
                         "would have been ignored.") if upgraded else None}
     except engine.EngineError as e:
+        if isinstance(e.body, dict) and (e.body.get("error") == "suspended"
+                                         or e.body.get("suspended") is True):
+            return _suspended(why=await allowances.held_why(server_id))
+        # The machine's own word on its pools: the same answer the check
+        # above gives, for a start that got past it (a race, an older panel).
+        if isinstance(e.body, dict) and isinstance(e.body.get("pool"), dict) \
+                and "may_confirm" in e.body["pool"]:
+            return _pool_answer(e.body["pool"], str(e))
+        # The machine will not start a sold server until it has proven the
+        # closed network from inside (agent/soldnet.py). The reason is the
+        # owner's to read -- on the record here -- and never the customer's:
+        # at the console this answer is reduced to "on our side".
+        if isinstance(e.body, dict) and isinstance(e.body.get("closed_network"), dict):
+            why = str(e.body["closed_network"].get("why") or "")[:300]
+            await auth.audit(actor=request.state.user["username"], action="server.start",
+                             server_id=server_id, ip=_client_ip(request), ok=False,
+                             detail=f"refused by its machine: sold servers cannot start "
+                                    f"there yet: {why}")
+            return JSONResponse({"detail": str(e),
+                                 "closed_network": {"closed": False, "why": why}},
+                                status_code=409)
         # Another server holds the port: say which, so the page can offer
         # "Switch to this server" rather than only an error.
         if isinstance(e.body, dict) and (e.body.get("conflict") or e.body.get("next_free")):
@@ -848,6 +1021,15 @@ async def instance_action(server_id: str, action: str, confirm: bool = False) ->
         raise _err(e)
     except Exception as e:
         raise _err(e)
+
+
+def _suspended(room: bool = False, why: str | None = None) -> JSONResponse:
+    """The answer to starting, or building in, what is not being paid for.
+    `error` is what the console's pages read to offer "Pay now" (or, for a
+    server kept after its subscription ended, "Order again")."""
+    return JSONResponse({"detail": why or (allowances.SUSPENDED_ROOM if room
+                                           else allowances.SUSPENDED),
+                         "error": "suspended"}, status_code=409)
 
 
 async def _prepare_for_start(server_id: str) -> dict:
@@ -871,7 +1053,10 @@ async def _prepare_for_start(server_id: str) -> dict:
     # out here rather than discovered as a voice chat nobody can reach.
     try:
         from app import voicechat
-        voice = await voicechat.ensure(server_id)
+        # Not for a sold server: it opens the one port it was given, so
+        # there is no second port to find for its voice chat (agent/servers.py).
+        voice = None if await wall.is_sold(server_id) \
+            else await voicechat.ensure(server_id)
         if voice and voice.get("moved_from"):
             out["voice"] = f"voice chat moved to UDP {voice['port']}"
     except Exception:       # noqa: BLE001 -- never a reason not to start
@@ -1541,7 +1726,8 @@ async def fix_java(server_id: str, body: dict = Body(default={})) -> dict:
 @app.get("/api/instances/{server_id}/logs")
 async def instance_logs(server_id: str, lines: int = 300) -> dict:
     try:
-        result = await diagnostics.analyse_logs(server_id, tail_lines=lines)
+        result = await diagnostics.analyse_logs(
+            server_id, tail_lines=max(1, min(int(lines), 5000)))
         return {
             "log_path": result["log_path"],
             "tail": result["log_tail"],
@@ -1563,6 +1749,10 @@ async def instance_logs(server_id: str, lines: int = 300) -> dict:
 # A driver may answer a missing log file with a line of prose rather than an
 # empty list, which would otherwise be rendered as the server's own output.
 _NO_LOG_FILE = "Unable to find file to tail"
+
+
+_CONSOLE_UNREAD = "The console could not be read just now. Trying again."
+_COMMAND_UNSENT = "That command could not be sent. Is the server running?"
 
 
 async def _console_snapshot(server_id: str, source: str = "auto",
@@ -1617,33 +1807,36 @@ async def console_socket(server_id: str, request: Request) -> dict:
             "may_type": auth.may(user, "console.command", server_id)}
 
 
-def _same_origin(socket: WebSocket) -> bool:
-    """A websocket carries the session cookie whoever opened it, so one
-    opened by another site's page is refused here (the http guard's
-    SameSite=Lax defence does not cover a websocket handshake everywhere)."""
-    origin = socket.headers.get("origin")
-    if not origin:
-        return True             # not a browser
-    from urllib.parse import urlsplit
-    netloc = urlsplit(origin).netloc.lower()
-    hosts = {socket.headers.get("host", "").lower(),
-             socket.headers.get("x-forwarded-host", "").split(",")[0].strip().lower()}
-    return netloc in hosts - {""}
-
-
 async def _socket_user(socket: WebSocket, server_id: str) -> dict | None:
     """The http guard's checks, for a websocket (which never passes through
-    it): signed in, password not pending, console.read, the server in scope.
-    Closes the socket and returns None when any of them fails."""
+    it): the right door, our own page, signed in, password not pending,
+    console.read, the server in scope. Closes the socket and returns None
+    when any of them fails.
+
+    A websocket carries the session cookie whoever opened it, and a browser
+    does not apply the same-origin rule to one, so a socket opened by another
+    address's page is refused here by its Origin (surfaces.cross_site)."""
     path = socket.url.path
-    if not _same_origin(socket):
+    door = _door(socket)
+    auth.audit_door.set(door or "")
+    if door is None or policy.required("GET", path, door)[0] == policy.DENY:
+        await socket.close(code=4404, reason="not found")
+        return None
+    if surfaces.cross_site(socket):
         await socket.close(code=4403, reason="cross-site")
         return None
-    user = await auth.session_user(socket.cookies.get(COOKIE))
-    if not user:
+    token = _session_token(socket, door)
+    user = await auth.session_user(token, door) if token else None
+    if not user or not surfaces.account_allowed(user, door):
         await socket.close(code=4401, reason="sign in to continue")
         return None
-    permission, scoped = policy.required("GET", path)
+    if not await wall.allows(door, user, server_id):
+        # The wall, as in the http guard: not this door's server at all.
+        await auth.audit(actor=user["username"], action="denied.wall",
+                         detail=f"WS {_unnamed_path(door, path, server_id)}", ok=False)
+        await socket.close(code=4404, reason="not found")
+        return None
+    permission, scoped = policy.required("GET", path, door)
     if user.get("must_change") or permission == policy.DENY or (
             permission not in (policy.ANY,)
             and not auth.may(user, permission, server_id if scoped else None)):
@@ -1696,7 +1889,11 @@ async def console_ws(socket: WebSocket, server_id: str) -> None:
                 await auth.audit(actor=user["username"], action="console.command",
                                  server_id=server_id, detail="console websocket")
             except Exception as e:      # noqa: BLE001 -- told to the one who typed it
-                await socket.send_json({"type": "error", "message": str(e)[:300]})
+                # At the console without the machine's own words, which name
+                # the node and its address.
+                await socket.send_json({"type": "error", "message":
+                                        _COMMAND_UNSENT if _door(socket) == surfaces.CONSOLE
+                                        else str(e)[:300]})
     except (WebSocketDisconnect, RuntimeError, json.JSONDecodeError):
         pass
     finally:
@@ -1745,7 +1942,8 @@ async def console(server_id: str, source: str = "auto") -> dict:
 
 
 @app.get("/api/instances/{server_id}/console/stream")
-async def console_stream(server_id: str, source: str = "auto") -> StreamingResponse:
+async def console_stream(server_id: str, request: Request,
+                         source: str = "auto") -> StreamingResponse:
     """Follow the console live, polled: the fallback for a browser whose
     websocket did not open, and for a driver with no socket of its own.
 
@@ -1758,20 +1956,41 @@ async def console_stream(server_id: str, source: str = "auto") -> StreamingRespo
     the in-memory engine, are still diffed.
 
     Whether the server is running is watched on its own clock beside the
-    lines, so output never waits behind it.
+    lines, so output never waits behind it. A frame says `running` only when
+    that has just changed: the watch looks every few seconds, and repeating
+    its last answer on every frame of lines told a browser "stopped" for
+    those seconds after a start -- over the top of the page that had just
+    started it. Output from a server last seen stopped makes the watch look
+    again at once.
     """
+    if source not in ("auto", "buffer", "file"):
+        raise HTTPException(400, "source must be auto, buffer or file")
+    at_console = _door(request) == surfaces.CONSOLE
+
     async def stream():
         status = {"running": None, "changed": False}
+        look_now = asyncio.Event()
 
         async def watch_running():
             while True:
+                look_now.clear()
                 try:
                     running = bool((await engine.get_stats(server_id)).get("running"))
                 except Exception:
                     running = False
                 if running != status["running"]:
                     status.update(running=running, changed=True)
-                await asyncio.sleep(config.CONSOLE_STATS_EVERY)
+                try:
+                    await asyncio.wait_for(look_now.wait(), config.CONSOLE_STATS_EVERY)
+                except asyncio.TimeoutError:
+                    pass
+
+        def said() -> dict:
+            """`running`, for a frame, when it is news."""
+            if not status["changed"]:
+                return {}
+            status["changed"] = False
+            return {"running": status["running"]}
 
         watcher = asyncio.create_task(watch_running())
         cursor: int | None = None       # the newest numbered line sent
@@ -1804,20 +2023,21 @@ async def console_stream(server_id: str, source: str = "auto") -> StreamingRespo
                             fresh, reset = lines, True
                         seen = lines
                 except Exception as e:
-                    yield f"data: {json.dumps({'event': 'error', 'message': str(e)})}\n\n"
+                    message = _CONSOLE_UNREAD if at_console else str(e)
+                    yield f"data: {json.dumps({'event': 'error', 'message': message})}\n\n"
                     await asyncio.sleep(5)
                     continue
 
                 if reset:
                     yield f"data: {json.dumps({'event': 'reset'})}\n\n"
+                if fresh and not reset and status["running"] is False:
+                    look_now.set()
                 if fresh or status["changed"]:
-                    status["changed"] = False
                     idle = 0
                     if fresh:
                         delay = config.CONSOLE_POLL_FAST
                     yield "data: " + json.dumps({
-                        "event": "lines", "lines": fresh,
-                        "running": status["running"], "source": used,
+                        "event": "lines", "lines": fresh, **said(), "source": used,
                     }) + "\n\n"
                 else:
                     idle += 1
@@ -1827,8 +2047,7 @@ async def console_stream(server_id: str, source: str = "auto") -> StreamingRespo
                     if idle * delay >= 15:
                         idle = 0
                         yield "data: " + json.dumps({
-                            "event": "idle", "running": status["running"],
-                            "source": used,
+                            "event": "idle", **said(), "source": used,
                         }) + "\n\n"
                 await asyncio.sleep(delay)
         except asyncio.CancelledError:
@@ -2638,18 +2857,31 @@ async def run_schedule_now(server_id: str, schedule_id: int, request: Request) -
     return await schedules.run_task(row, actor=request.state.user["username"])
 
 
-_LIFECYCLE_KEYS = ("stop_command", "stop_timeout", "ignored_exits", "crash_restart")
+_LIFECYCLE_KEYS = ("stop_command", "stop_timeout", "ignored_exits", "crash_restart",
+                   "memory_guard")
+# What a node does for a server that is almost out of memory
+# (agent/memory.py): save and restart it, only say so, or nothing.
+_MEMORY_GUARDS = ("restart", "warn", "off")
 
 
 def _lifecycle_view(server: dict) -> dict:
+    from app import heap as heaps
     lim = server.get("limits") or {}
     restart = lim.get("crash_restart")
+    # A sold server comes back after a crash and is restarted before it
+    # runs out, unless it says otherwise; one of the house's follows its
+    # auto-start and is only warned. The node decides the same way.
+    sold = heaps.sold(server)
+    guard_default = "restart" if sold else "warn"
+    guard = lim.get("memory_guard")
     return {"stop_command": lim.get("stop_command") or "stop",
             "stop_timeout": int(lim.get("stop_timeout") or config.AGENT_STOP_TIMEOUT),
             "ignored_exits": lim.get("ignored_exits", [0]),
-            "crash_restart": bool(server.get("auto_start")) if restart is None
+            "crash_restart": (bool(server.get("auto_start")) or sold) if restart is None
             else bool(restart),
-            "crash_restart_follows_autostart": restart is None}
+            "crash_restart_follows_autostart": restart is None,
+            "memory_guard": guard if guard in _MEMORY_GUARDS else guard_default,
+            "memory_guard_default": guard_default}
 
 
 @app.get("/api/instances/{server_id}/lifecycle")
@@ -2664,8 +2896,10 @@ async def get_lifecycle(server_id: str) -> dict:
 @app.post("/api/instances/{server_id}/lifecycle")
 async def set_lifecycle(server_id: str, body: dict = Body(...)) -> dict:
     """Stop command, seconds to save before a kill, exit codes that are a
-    clean stop, and restart-after-crash (null: follow auto-start). Take
-    effect at the next stop or exit; nothing needs restarting."""
+    clean stop, restart-after-crash (null: follow auto-start) and what is
+    done when it is almost out of memory (null: what its kind of server
+    gets). Take effect at the next stop, exit or reading; nothing needs
+    restarting."""
     fields: dict = {}
     if "stop_command" in body:
         cmd = str(body["stop_command"] or "stop").strip().lstrip("/")
@@ -2695,6 +2929,12 @@ async def set_lifecycle(server_id: str, body: dict = Body(...)) -> dict:
         if value is not None and not isinstance(value, bool):
             raise HTTPException(400, "crash_restart is true, false or null (follow auto-start)")
         fields["crash_restart"] = value
+    if "memory_guard" in body:
+        value = body["memory_guard"]
+        if value is not None and value not in _MEMORY_GUARDS:
+            raise HTTPException(400, "memory_guard is restart, warn, off or null "
+                                     "(what this kind of server gets)")
+        fields["memory_guard"] = value
     unknown = set(body) - set(_LIFECYCLE_KEYS)
     if unknown:
         raise HTTPException(400, f"unknown settings: {', '.join(sorted(unknown))}")
@@ -2834,7 +3074,7 @@ async def fleet_assign(body: dict = Body(...)) -> dict:
 
 
 @app.post("/api/fleet/seen")
-async def fleet_seen(body: dict = Body(...)) -> dict:
+async def fleet_seen(request: Request, body: dict = Body(...)) -> dict:
     """Record what the fleet poll just observed.
 
     The browser reports what it SAW; the timestamp is taken here, from the
@@ -2844,7 +3084,18 @@ async def fleet_seen(body: dict = Body(...)) -> dict:
     items = body.get("items")
     if not isinstance(items, list):
         raise HTTPException(status_code=400, detail="items must be a list")
-    return await fleetgroups.observe(items, bool(body.get("full")))
+    # About the servers this account can see, and back with only those: the
+    # record holds names, and it used to go out whole to anybody signed in.
+    user = request.state.user
+    known = await _known_ids()
+
+    def mine(sid: str) -> bool:
+        return (known is None or sid in known) and auth.in_scope(user, sid, _rack_of)
+
+    items = [i for i in items if isinstance(i, dict)
+             and mine(str(i.get("server_id") or "").strip())]
+    seen = await fleetgroups.observe(items, bool(body.get("full")))
+    return {**seen, "servers": {k: v for k, v in seen["servers"].items() if mine(k)}}
 
 
 # --- the AI, as a quiet assistant to the tuner --------------------------
@@ -3376,6 +3627,23 @@ async def fix_versions(server_id: str, body: dict = Body(...)) -> dict:
         raise _err(e)
 
 
+async def _reachable(request: Request, server_id: str, permission: str) -> None:
+    """A server named in a request's body gets what the guard gives one
+    named in a path: the wall (app/wall.py), the account's scope, and the
+    permission on that server. Refused the way the guard refuses."""
+    user = request.state.user
+    if not await wall.allows(_door(request), user, server_id) \
+            or not auth.in_scope(user, server_id, _rack_of):
+        await auth.audit(actor=user["username"], action="denied.scope",
+                         detail=f"{request.method} {request.url.path} named a "
+                                "server out of reach",
+                         ip=_client_ip(request), ok=False)
+        raise HTTPException(404, "Not found.")
+    if not auth.may(user, permission, server_id):
+        raise HTTPException(
+            403, f"You do not have permission to do that ({permission}).")
+
+
 async def _creation(request: Request, body: dict) -> dict:
     """What every route that makes a server passes down with it: who asked
     (so the server is theirs from the moment it exists, app/ownership.py),
@@ -3427,6 +3695,12 @@ async def install_modpack(request: Request, body: dict = Body(...)) -> dict:
     )
     name = body.get("server_name") or default_name
     target = body.get("server_id")
+    if target is not None:
+        # Over a server that already exists: the same questions the guard
+        # asks of a server named in a path, since this one is named in the
+        # body and the guard never saw it.
+        target = str(target)
+        await _reachable(request, target, "mods.manage")
     made_by = await _creation(request, body)
     job = registry.create(
         "install", f"Install {name}",
@@ -3443,7 +3717,7 @@ async def install_modpack(request: Request, body: dict = Body(...)) -> dict:
             prefer_server_pack=bool(body.get("prefer_server_pack", True)),
             skip_client_only=bool(body.get("skip_client_only", True)),
             motd=body.get("motd"),
-            existing_server_id=body.get("server_id"),
+            existing_server_id=target,
             exclude_files=body.get("exclude_files"),
             disable_files=body.get("disable_files"),
             client_reasons=body.get("client_reasons"),
@@ -3934,37 +4208,59 @@ async def client_scan_apply(server_id: str, body: dict = Body(...)) -> dict:
 # --- jobs --------------------------------------------------------------
 
 
-@app.get("/api/jobs")
-async def list_jobs() -> dict:
-    return {"items": await registry.list()}
+def _job_visible(user: dict, snap: dict, sold: set[str]) -> bool:
+    """May this house account see this job at the panel.
+
+    Never one that was started at another address: what a customer runs at
+    the console, or the owner at config, is not the panel's. Of the panel's
+    own, an admin sees all; anybody else sees what they started and what
+    acts on a server they can reach -- a job's log names files and servers,
+    and "Activity" used to show every one of them to every account.
+    """
+    if (snap.get("door") or "") not in auth.PANEL_LOG:
+        return False
+    if snap.get("server_id") and snap.get("server_id") in sold:
+        # Something the house's own machinery ran on a sold server (a
+        # schedule, a sweep): its title and log name the server, and the
+        # wall (app/wall.py) does not have a way round it through "Activity".
+        return False
+    if user.get("role") == "admin":
+        return True
+    if snap.get("account") and snap.get("account") == user.get("username"):
+        return True
+    sid = snap.get("server_id")
+    return bool(sid) and auth.in_scope(user, sid, _rack_of) \
+        and auth.may(user, "server.view", sid)
 
 
-@app.get("/api/jobs/{job_id}")
-async def get_job(job_id: str) -> dict:
+async def _panel_job(request: Request, job_id: str) -> dict:
     snap = await registry.snapshot(job_id)
-    if not snap:
+    sid = (snap or {}).get("server_id")
+    sold = {sid} if sid and await wall.is_sold(sid) else set()
+    if not snap or not _job_visible(request.state.user, snap, sold):
         raise HTTPException(404, "job not found")
     return snap
 
 
+@app.get("/api/jobs")
+async def list_jobs(request: Request) -> dict:
+    user = request.state.user
+    sold = await wall.sold_ids()
+    return {"items": [j for j in await registry.list() if _job_visible(user, j, sold)]}
+
+
+@app.get("/api/jobs/{job_id}")
+async def get_job(job_id: str, request: Request) -> dict:
+    return await _panel_job(request, job_id)
+
+
 @app.post("/api/jobs/{job_id}/cancel")
-async def cancel_job(job_id: str) -> dict:
-    if not await registry.snapshot(job_id):
-        raise HTTPException(404, "job not found")
+async def cancel_job(job_id: str, request: Request) -> dict:
+    await _panel_job(request, job_id)
     return {"cancelled": await registry.cancel(job_id)}
 
 
-@app.get("/api/jobs/{job_id}/events")
-async def job_events(job_id: str) -> StreamingResponse:
-    """Every frame of a job: a snapshot, then what happens next.
-
-    Works for a job in this process and for one on the worker alike, and
-    for one that was running before this process started -- which is what
-    lets the browser re-attach after the API restarts mid-install.
-    """
-    if not await registry.snapshot(job_id):
-        raise HTTPException(404, "job not found")
-
+def _job_stream(job_id: str) -> StreamingResponse:
     async def stream():
         async for payload in registry.follow(job_id):
             if payload is None:
@@ -3977,6 +4273,18 @@ async def job_events(job_id: str) -> StreamingResponse:
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+@app.get("/api/jobs/{job_id}/events")
+async def job_events(job_id: str, request: Request) -> StreamingResponse:
+    """Every frame of a job: a snapshot, then what happens next.
+
+    Works for a job in this process and for one on the worker alike, and
+    for one that was running before this process started -- which is what
+    lets the browser re-attach after the API restarts mid-install.
+    """
+    await _panel_job(request, job_id)
+    return _job_stream(job_id)
 
 
 # --- static ------------------------------------------------------------
@@ -4024,39 +4332,105 @@ class _StaticCache(StaticFiles):
 # must not depend on a handler having been reached.
 # ======================================================================
 
-COOKIE = "bf_session"
+def _door(conn) -> str | None:
+    """The door this request or websocket came in by (app/surfaces.py); None
+    for an address that is not ours to answer."""
+    return surfaces.of(conn)
+
+
+def _cookie(conn, door: str | None = None) -> str:
+    """The name of the session cookie at this door, on this connection."""
+    return surfaces.cookie_name(door or _door(conn) or surfaces.PANEL,
+                                surfaces.is_https(conn))
+
+
+def _session_token(conn, door: str | None = None) -> str | None:
+    return conn.cookies.get(_cookie(conn, door))
 
 
 def _client_ip(request: Request) -> str:
-    fwd = request.headers.get("x-forwarded-for", "")
-    if fwd:
-        return fwd.split(",")[0].strip()[:60]
-    return getattr(getattr(request, "client", None), "host", "") or ""
+    """The browser's address: X-Forwarded-For only from a proxy we trust,
+    and read from the right (surfaces.client_ip)."""
+    return surfaces.client_ip(request)
 
 
 def _is_https(request: Request) -> bool:
-    if request.headers.get("x-forwarded-proto", "").lower() == "https":
-        return True
-    return request.url.scheme == "https"
+    return surfaces.is_https(request)
 
 
 def _set_session_cookie(response: Response, token: str, request: Request,
-                        max_age: int) -> None:
-    """HttpOnly, SameSite=Lax, Secure when the connection is.
+                        max_age: int, door: str | None = None) -> None:
+    """HttpOnly, host-only, SameSite, Secure when the connection is.
 
     HttpOnly so a script cannot read it, which is what turns an XSS into a
-    stolen session. SameSite=Lax so another site cannot make the browser
-    send it on a POST -- that is the CSRF defence, and it is why there is
-    no separate CSRF token to manage.
+    stolen session. No Domain, ever: the cookie belongs to the one address
+    that set it, so a session at the console is not a session at the config
+    panel (and over HTTPS the `__Host-` name makes the browser enforce that
+    a sibling address cannot plant one either).
+
+    SameSite stops another *site* sending it on a POST. It does not stop a
+    sibling address of our own, which is the same site -- that is what the
+    Origin check and the X-BF-CSRF token in the guard are for.
 
     Secure is set only on HTTPS on purpose: a LAN box on plain HTTP is the
     normal deployment, and a Secure cookie there is simply never sent,
     which would lock everybody out rather than protect them.
     """
+    door = door or _door(request) or surfaces.PANEL
     response.set_cookie(
-        COOKIE, token, max_age=max_age, httponly=True, samesite="lax",
+        _cookie(request, door), token, max_age=max_age, httponly=True,
+        samesite=surfaces.cookie_samesite(door) if surfaces.split() else "lax",
         secure=_is_https(request), path="/",
     )
+
+
+def _drop_session_cookie(response: Response, request: Request,
+                         door: str | None = None) -> None:
+    door = door or _door(request) or surfaces.PANEL
+    response.delete_cookie(
+        _cookie(request, door), path="/", httponly=True,
+        samesite=surfaces.cookie_samesite(door) if surfaces.split() else "lax",
+        secure=_is_https(request))
+
+
+# An answer from the API is data. If a browser is ever talked into showing
+# one as a page -- a server's file that happens to be HTML, opened in a tab --
+# it is shown inert: no scripts, no origin, nothing fetched.
+_API_CSP = "default-src 'none'; frame-ancestors 'none'; sandbox"
+# FastAPI's interactive API pages load their script from a CDN, so they
+# cannot live under the pages' policy. They exist only on a one-panel
+# install (see `app = FastAPI(...)`), and there they go without one.
+_DOCS_PATHS = ("/docs", "/redoc", "/docs/oauth2-redirect")
+
+
+def _with_headers(request: Request, response: Response, door: str | None) -> Response:
+    """Every answer leaves with the browser's instructions on it: no inline
+    script, no framing, no sniffing (surfaces.security_headers)."""
+    path = request.url.path
+    for name, value in surfaces.security_headers(door, _is_https(request)).items():
+        if name == "Content-Security-Policy":
+            if path in _DOCS_PATHS and not surfaces.split():
+                continue
+            if path.startswith("/api"):
+                value = _API_CSP
+        response.headers.setdefault(name, value)
+    return response
+
+
+def _refuse(request: Request, door: str | None, status: int, detail: str,
+            error: str = "", **extra) -> Response:
+    body = {"detail": detail, **extra}
+    if error:
+        body["error"] = error
+    return _with_headers(request, JSONResponse(body, status_code=status), door)
+
+
+_NOT_FOUND = "Not found."
+_UNSAFE = ("POST", "PUT", "PATCH", "DELETE")
+# What a session whose password must change may still call.
+_HALF_OPEN = ("/api/auth/password", "/api/auth/session", "/api/auth/logout")
+# What a session at a business address may call before two-factor is on.
+_ENROLLING = _HALF_OPEN + ("/api/auth/2fa", "/api/auth/2fa/setup", "/api/auth/2fa/enable")
 
 
 def _rack_of(server_id: str) -> str | None:
@@ -4067,33 +4441,153 @@ def _rack_of(server_id: str) -> str | None:
         return None
 
 
+# The public addresses (home, console) answer only once an owner has
+# finished setting up (auth.public_open). The database is asked every few
+# seconds until the answer is yes, and never again: it does not change back,
+# and the process that serves strangers is not the one where it changes.
+_open_state = {"open": False, "at": 0.0}
+
+
+async def _public_open() -> bool:
+    if _open_state["open"]:
+        return True
+    now = time.monotonic()
+    if now - _open_state["at"] > 3:
+        _open_state["at"] = now
+        try:
+            _open_state["open"] = await auth.public_open()
+        except Exception:       # noqa: BLE001 -- closed is the safe answer
+            _open_state["open"] = False
+    return _open_state["open"]
+
+
+_CLOSED_PAGE = (
+    "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\">"
+    "<meta name=\"robots\" content=\"noindex\"><title>Not open yet</title></head>"
+    "<body><h1>Not open yet</h1><p>This site is being set up. "
+    "Please come back soon.</p></body></html>")
+
+
+def _closed(request: Request, door: str, path: str) -> Response:
+    headers = {"Retry-After": "300", "Cache-Control": "no-store"}
+    if path.startswith("/api"):
+        response = JSONResponse({"detail": "This site is not open yet.",
+                                 "error": "not_open"}, status_code=503, headers=headers)
+    else:
+        response = Response(_CLOSED_PAGE, status_code=503, media_type="text/html",
+                            headers=headers)
+    return _with_headers(request, response, door)
+
+
 @app.middleware("http")
 async def guard(request: Request, call_next):
     path = request.url.path
+    method = request.method.upper()
+    door = _door(request)
+    # Every audit entry written while answering this says where it happened.
+    auth.audit_door.set(door or "")
+
+    # Liveness is asked by Docker on the container's own address, which is
+    # no door's, so it answers whatever the Host header says.
+    if path in ("/healthz", "/api/healthz"):
+        return _with_headers(request, await call_next(request), door)
+
+    # A node's agent calls the panel on an internal address too. Its routes
+    # check the node token themselves (app/agent_api.py) and never take a
+    # cookie. They are refused at a door that is not the panel's: the public
+    # site has no business relaying to them.
+    if path.startswith("/api") and policy.required(method, path)[0] == policy.NODE:
+        if surfaces.PANEL not in surfaces.served() or door not in (None, surfaces.PANEL):
+            return _refuse(request, door, 404, _NOT_FOUND)
+        return await call_next(request)
+
+    if door is None:
+        # Not one of our addresses: an IP typed by hand, a scanner, a name
+        # that points here by mistake. Nothing is served to it, not even
+        # the shell, so there is nothing to learn from asking.
+        return _refuse(request, None, 404, _NOT_FOUND)
+
+    if door in surfaces.PUBLIC_SIDE and not await _public_open():
+        # Strangers are not let in before the owner has locked up behind
+        # themselves: their own password, and two-factor sign-in.
+        return _closed(request, door, path)
+
     # The shell, its assets and the login screen have to load before
     # anybody can log in. Nothing under /api is exempt except by rule.
     if not path.startswith("/api"):
-        return await call_next(request)
+        return _with_headers(request, await call_next(request), door)
 
-    method = request.method.upper()
     if method == "OPTIONS":
+        return _with_headers(request, await call_next(request), door)
+
+    response = await _guarded(request, call_next, door, method, path)
+    return _with_headers(request, response, door)
+
+
+async def _guarded(request: Request, call_next, door: str, method: str,
+                   path: str) -> Response:
+    """The API half of the guard: which rule, whose session, may they."""
+    permission, scoped = policy.required(method, path, door)
+    unsafe = method in _UNSAFE
+
+    if permission == policy.PUBLIC:
+        # Nothing to authorise, but a sign-in posted from another address
+        # is "login CSRF": it signs the victim's browser in as the attacker.
+        if unsafe and (why := surfaces.cross_site(request)):
+            return JSONResponse(
+                {"detail": f"That request was refused because {why}.",
+                 "error": "cross_site"}, status_code=403)
         return await call_next(request)
 
-    permission, scoped = policy.required(method, path)
-    if permission in (policy.PUBLIC, policy.NODE):
-        return await call_next(request)
+    if permission == policy.DENY and (door != surfaces.PANEL
+                                      or policy.rule_for(method, path) is not None):
+        # Not at this door, signed in or not -- the console has no /api/admin
+        # to probe. And the answer is the same one whether the path is a real
+        # route at another door or no route anywhere: otherwise comparing the
+        # two answers would read the panel's route list out at the console.
+        # (The panel itself keeps "sign in first" for a path with no rule:
+        # every real route is there, so there is nothing to compare.)
+        return JSONResponse({"detail": _NOT_FOUND}, status_code=404)
 
-    user = await auth.session_user(request.cookies.get(COOKIE))
-    if not user:
+    token = _session_token(request, door)
+    user = await auth.session_user(token, door) if token else None
+    if user and not surfaces.account_allowed(user, door):
+        # The role that opened this door has been taken away since.
+        await auth.revoke(token)
+        user = None
+    via_cookie = bool(user)
+    if not user and door == surfaces.PANEL:
         # A script or bot: an API token (app/access.py), acting as its owner
-        # with only what the token was given.
+        # with only what the token was given. Tokens are a panel thing; no
+        # other door takes one.
         bearer = request.headers.get("authorization", "")
         if bearer[:7].lower() == "bearer ":
-            from app import access
             user = await access.token_user(bearer[7:].strip(), _client_ip(request))
+            if user and not surfaces.account_allowed(user, door):
+                user = None
     if not user:
         return JSONResponse({"detail": "Sign in to continue.",
                              "error": "unauthenticated"}, status_code=401)
+
+    if via_cookie and unsafe:
+        # The cookie rides along whoever started the request, so prove the
+        # page that started it is ours: it came from this address, and it
+        # knows the session's token (which only a page on this address can
+        # read from /api/auth/session). A client that is not a browser has
+        # no page to forge from and is not asked.
+        if (why := surfaces.cross_site(request)):
+            await auth.audit(actor=user["username"], action="denied.cross_site",
+                             detail=f"{method} {path}: {why}",
+                             ip=_client_ip(request), ok=False)
+            return JSONResponse(
+                {"detail": f"That request was refused because {why}.",
+                 "error": "cross_site"}, status_code=403)
+        if surfaces.from_browser(request) and not access.csrf_ok(
+                token, request.headers.get(surfaces.CSRF_HEADER, "")):
+            return JSONResponse(
+                {"detail": "This page is out of date. Reload it and try again.",
+                 "error": "csrf"}, status_code=403)
+
     if user.get("via_token") and (permission == policy.ADMIN
                                   or path.startswith("/api/auth/")):
         # A token cannot run accounts, mint tokens or turn 2FA off: those
@@ -4103,13 +4597,38 @@ async def guard(request: Request, call_next):
 
     # A password that must change is a half-open door: allow exactly the
     # calls needed to close it, and nothing else.
-    if user.get("must_change") and path not in (
-            "/api/auth/password", "/api/auth/session", "/api/auth/logout"):
+    if user.get("must_change"):
+        if via_cookie and auth.password_lapsed(user):
+            # It was handed out, never replaced, and its time is up: the
+            # session it opened ends with it (app/staff.py).
+            await auth.revoke(token)
+            return JSONResponse({"detail": "Sign in to continue.",
+                                 "error": "unauthenticated"}, status_code=401)
+        if path not in _HALF_OPEN:
+            return JSONResponse(
+                {"detail": "Set a new password before continuing.",
+                 "error": "password_change_required"}, status_code=403)
+
+    # The business addresses need two-factor sign-in, of everybody: until
+    # it is on, a session there can set it up and nothing else.
+    if (door in surfaces.TWO_FACTOR_DOORS and not user.get("two_factor")
+            and path not in _ENROLLING):
         return JSONResponse(
-            {"detail": "Set a new password before continuing.",
-             "error": "password_change_required"}, status_code=403)
+            {"detail": "Set up two-factor sign-in before continuing.",
+             "error": "two_factor_required"}, status_code=403)
 
     if permission == policy.DENY:
+        return JSONResponse({"detail": "Not found."}, status_code=404)
+
+    # The wall (app/wall.py), before any permission is weighed: a sold server
+    # is its customer's at the console and is not there at all anywhere else,
+    # whatever the account's role or grants say. The same answer as a server
+    # that does not exist, so asking tells nobody that one does.
+    walled = policy.server_id_of(path)
+    if walled and not await wall.allows(door, user, walled):
+        await auth.audit(actor=user["username"], action="denied.wall",
+                         detail=f"{method} {_unnamed_path(door, path, walled)}",
+                         ip=_client_ip(request), ok=False)
         return JSONResponse({"detail": "Not found."}, status_code=404)
 
     if permission == policy.ADMIN:
@@ -4140,7 +4659,10 @@ async def guard(request: Request, call_next):
             return JSONResponse({"detail": "Not found."}, status_code=404)
 
     request.state.user = user
+    auth.audit_actor.set(user["username"])
     response = await call_next(request)
+    if walled and door == surfaces.CONSOLE and response.status_code >= 400:
+        response = await _plain_error(response)
 
     # Record what was done, not what was merely looked at. A log where
     # every poll appears is a log nobody reads.
@@ -4153,6 +4675,63 @@ async def guard(request: Request, call_next):
                           + (f" (token {token['prefix']}, {token['name']})" if token else ""),
                    ip=_client_ip(request))
     return response
+
+
+def _unnamed_path(door: str | None, path: str, server_id: str) -> str:
+    """A path refused at the wall, as the log keeps it. Away from the
+    console the server it named is left out: the panel's log is read by
+    every admin, and which sold server somebody asked after is not theirs
+    to read there. That somebody asked is."""
+    if door == surfaces.CONSOLE:
+        return path
+    return path.replace(f"/{server_id}", "/(a server that is not the panel's)", 1)
+
+
+_OUR_SIDE = "Something went wrong on our side. Try again in a moment."
+_NO_START = ("This server could not be started just now. That is on our side, not "
+             "yours: please get in touch.")
+
+
+async def _plain_error(response: Response) -> Response:
+    """An error from a route the console shares with the panel, as a
+    customer may hear it.
+
+    Those routes were written for the people who run the house, and their
+    errors say so: which machine did not answer and at what address, which
+    folder, which other server holds a port, how full a pool is. None of
+    that is a customer's. A failure on our side is told as exactly that; a
+    refusal keeps its own words with anything that looks like an address or
+    a folder taken out, and none of the extra fields the panel's pages use
+    (the pool's sums, the server in the way).
+    """
+    status = response.status_code
+    raw = b""
+    chunks = getattr(response, "body_iterator", None)
+    if chunks is not None:
+        async for chunk in chunks:
+            if len(raw) < 65536:
+                raw += chunk if isinstance(chunk, bytes) else str(chunk).encode()
+    else:
+        raw = bytes(getattr(response, "body", b"") or b"")
+    try:
+        body = json.loads(raw.decode("utf-8", "replace") or "{}")
+    except ValueError:
+        body = {}
+    if not isinstance(body, dict):
+        body = {}
+    if status >= 500:
+        out = {"detail": _OUR_SIDE, "error": "unavailable"}
+    elif any(k in body for k in ("pool", "overcommit", "conflict", "taken", "next_free",
+                                 "closed_network")):
+        out = {"detail": _NO_START, "error": "unavailable"}
+    else:
+        detail = body.get("detail")
+        out = {"detail": _ADDRESSY.sub("[...]", detail)[:300]
+               if isinstance(detail, str) and detail else "That could not be done."}
+        for key in ("error", "needs"):
+            if isinstance(body.get(key), str):
+                out[key] = body[key][:64]
+    return JSONResponse(out, status_code=status)
 
 
 _ACTION_NAMES = [
@@ -4190,12 +4769,56 @@ def _action_for(method: str, path: str) -> str:
 
 # --- signing in ---------------------------------------------------------
 
+@app.post("/api/auth/setup")
+async def auth_setup(request: Request, body: dict = Body(...)) -> Response:
+    """Make the first account with the setup code from the server log.
+
+    Open to anyone who can reach the panel address, because there is nobody
+    to be signed in as yet; what it asks for instead is the code, which only
+    somebody with the machine's logs can read. It works once: as soon as an
+    account exists it is "not found", like any route that is not there.
+    """
+    if not await auth.setup_pending():
+        raise HTTPException(status_code=404, detail=_NOT_FOUND)
+    await asyncio.sleep(0.4)        # a guess costs time whatever the answer
+    if not await access.setup_code_ok(str(body.get("code") or "")):
+        await auth.audit(actor="?", action="auth.setup", detail="wrong setup code",
+                         ip=_client_ip(request), ok=False)
+        raise HTTPException(status_code=403,
+                            detail="That is not the setup code. It is in the "
+                                   "server's log, printed when BlessForge started.")
+    try:
+        user = await auth.first_owner(username=str(body.get("username") or ""),
+                                      password=str(body.get("password") or ""),
+                                      display=str(body.get("display") or ""))
+    except auth.AuthError as e:
+        raise HTTPException(status_code=e.status, detail=str(e))
+    return await _signed_in(request, user, "signed in (first-run setup)")
+
+
+_NO_MATCH = "That username and password do not match."
+
+
 @app.post("/api/auth/login")
 async def auth_login(request: Request, body: dict = Body(...)) -> Response:
-    await auth.bootstrap()
+    door = _door(request)
+    if door == surfaces.CONSOLE:
+        # A customer: an email address, and rules of their own.
+        return await _customer_login(request, body)
+    if door == surfaces.PANEL:
+        await auth.bootstrap()      # the first account is the panel's to make
     username = str(body.get("username") or "")
     try:
         user = await auth.authenticate(username, str(body.get("password") or ""))
+        if not surfaces.account_allowed(user, door):
+            # The right password at the wrong door: a customer at the panel,
+            # a friend at the config address. Said exactly as a wrong
+            # password is, so no door tells a stranger which accounts exist
+            # behind another.
+            await auth.audit(actor=username or "?", action="auth.login",
+                             detail=f"right password, but not an account for the "
+                                    f"{door} address", ip=_client_ip(request), ok=False)
+            raise HTTPException(status_code=401, detail=_NO_MATCH)
     except auth.AuthError as e:
         await auth.audit(actor=username or "?", action="auth.login",
                    detail=str(e), ip=_client_ip(request), ok=False)
@@ -4203,7 +4826,6 @@ async def auth_login(request: Request, body: dict = Body(...)) -> Response:
 
     if user.get("two_factor"):
         # Right password; the session waits for the code (app/access.py).
-        from app import access
         challenge, until = access.make_challenge(user)
         await auth.audit(actor=user["username"], action="auth.login",
                          detail="password accepted, waiting for the code",
@@ -4218,7 +4840,6 @@ async def auth_login(request: Request, body: dict = Body(...)) -> Response:
 async def auth_login_code(request: Request, body: dict = Body(...)) -> Response:
     """The second step: the challenge from the password step and a code from
     the authenticator app, or one of the recovery codes."""
-    from app import access
     try:
         user, how, left = await access.finish_login(str(body.get("challenge") or ""),
                                                     str(body.get("code") or ""))
@@ -4235,49 +4856,81 @@ async def auth_login_code(request: Request, body: dict = Body(...)) -> Response:
 
 async def _signed_in(request: Request, user: dict, detail: str,
                      extra: dict | None = None) -> Response:
+    door = _door(request)
+    if not surfaces.account_allowed(user, door):
+        # A challenge earned at one door, spent at another.
+        await auth.audit(actor=user["username"], action="auth.login",
+                         detail=f"not an account for the {door} address",
+                         ip=_client_ip(request), ok=False)
+        raise HTTPException(status_code=401, detail=_NO_MATCH)
     token, expires = await auth.start_session(
         user, agent=request.headers.get("user-agent", ""),
-        ip=_client_ip(request))
+        ip=_client_ip(request), door=door)
     await auth.audit(actor=user["username"], action="auth.login",
-               detail=detail, ip=_client_ip(request))
-    payload = {"user": auth.public_user(user), "expires": expires, **(extra or {})}
+               detail=detail if not surfaces.split() else f"{detail} ({door})",
+               ip=_client_ip(request))
+    payload = {"user": auth.public_user(user), "expires": expires,
+               "csrf": access.csrf_token(token), "door": door, **(extra or {})}
     response = JSONResponse(payload)
-    _set_session_cookie(response, token, request, auth.SESSION_TTL)
+    _set_session_cookie(response, token, request, auth.SESSION_TTL, door)
     return response
 
 
 @app.post("/api/auth/logout")
 async def auth_logout(request: Request) -> Response:
-    token = request.cookies.get(COOKIE)
-    user = await auth.session_user(token)
+    door = _door(request)
+    token = _session_token(request, door)
+    user = await auth.session_user(token, door) if token else None
     if token:
         await auth.revoke(token)
     if user:
         await auth.audit(actor=user["username"], action="auth.logout",
                    detail="signed out", ip=_client_ip(request))
     response = JSONResponse({"ok": True})
-    response.delete_cookie(COOKIE, path="/")
+    _drop_session_cookie(response, request, door)
     return response
 
 
 @app.get("/api/auth/session")
-async def auth_session(request: Request) -> dict:
-    """Who am I. Public, because the login screen asks it before signing in."""
-    await auth.bootstrap()
-    user = await auth.session_user(request.cookies.get(COOKIE))
-    return {
+async def auth_session(request: Request) -> Response:
+    """Who am I. Public, because the login screen asks it before signing in.
+
+    Also where a page learns its request token (`csrf`): readable only by a
+    script on this address, and asked for with every change it makes.
+    """
+    door = _door(request)
+    if door == surfaces.PANEL:
+        await auth.bootstrap()
+    token = _session_token(request, door)
+    user = await auth.session_user(token, door) if token else None
+    if user and (not surfaces.account_allowed(user, door) or auth.password_lapsed(user)):
+        user = None
+    body = {
         "authenticated": bool(user),
         "user": auth.public_user(user) if user else None,
-        "default_password_in_use": await auth.using_default_password(),
+        "csrf": access.csrf_token(token) if user else None,
+        "door": door,
+        # This address does nothing for an account without two-factor
+        # sign-in except let it be set up (the guard, above).
+        "two_factor_required": bool(user and door in surfaces.TWO_FACTOR_DOORS
+                                    and not user.get("two_factor")),
+        "default_password_in_use": (await auth.using_default_password()
+                                    if door == surfaces.PANEL else False),
+        # No account exists yet: the panel shows the setup screen instead of
+        # a sign-in nobody could pass.
+        "setup_required": door == surfaces.PANEL and await auth.setup_pending(),
         "roles": auth.ROLES,
         "session_days": auth.SESSION_DAYS,
     }
+    # Never from a cache: the answer is a person's, and holds their token.
+    return JSONResponse(body, headers={"Cache-Control": "no-store"})
 
 
 @app.post("/api/auth/password")
-async def auth_password(request: Request, body: dict = Body(...)) -> dict:
+async def auth_password(request: Request, body: dict = Body(...)) -> Response:
     """Change your own password. Requires the current one."""
-    user = await auth.session_user(request.cookies.get(COOKIE))
+    door = _door(request)
+    user = getattr(request.state, "user", None)
     if not user:
         raise HTTPException(status_code=401, detail="Sign in to continue.")
     current = str(body.get("current") or "")
@@ -4291,18 +4944,761 @@ async def auth_password(request: Request, body: dict = Body(...)) -> dict:
         await auth.set_password(user["username"], str(body.get("password") or ""))
     except auth.AuthError as e:
         raise HTTPException(status_code=e.status, detail=str(e))
-    # Every OTHER session for this account dies: changing a password is
-    # what you do when you think somebody else has it.
-    kept = request.cookies.get(COOKIE)
+    # Every OTHER session for this account dies, at every door: changing a
+    # password is what you do when you think somebody else has it.
     await auth.revoke_all(user["username"])
     await auth.audit(actor=user["username"], action="auth.password",
                detail="changed their own password", ip=_client_ip(request))
+    await accounts.password_changed(user)
     token, _ = await auth.start_session(user, agent=request.headers.get("user-agent", ""),
-                                 ip=_client_ip(request))
-    response = JSONResponse({"ok": True, "user": auth.public_user(user)})
-    _set_session_cookie(response, token, request, auth.SESSION_TTL)
-    del kept
+                                 ip=_client_ip(request), door=door)
+    response = JSONResponse({"ok": True, "user": auth.public_user(user),
+                             "csrf": access.csrf_token(token)})
+    _set_session_cookie(response, token, request, auth.SESSION_TTL, door)
     return response
+
+
+# --- a customer's account (app/accounts.py) -----------------------------------
+#
+# All of these are open -- there is nobody to be signed in as yet -- and at
+# the console address only. The guard has already refused a POST that came
+# from another site.
+
+
+def _account_refusal(e: Exception) -> Response:
+    """An accounts error as an answer. A wait says how long, and whether
+    proving you are a person would be taken instead."""
+    if isinstance(e, accounts.Throttled):
+        return JSONResponse(
+            {"detail": str(e), "error": "throttled", "retry_after": int(e.wait + 0.999),
+             "challenge": bool(e.challenge)},
+            status_code=429, headers={"Retry-After": str(int(e.wait + 0.999)),
+                                      "Cache-Control": "no-store"})
+    if isinstance(e, mail.MailError):
+        return JSONResponse({"detail": str(e), "error": "bad_address"}, status_code=400)
+    return JSONResponse({"detail": str(e)}, status_code=getattr(e, "status", 400),
+                        headers={"Cache-Control": "no-store"})
+
+
+async def _person(request: Request, body: dict) -> Response | None:
+    """With Turnstile set up, the forms that send mail need its answer.
+    None when the request may go on."""
+    if not turnstile.enabled():
+        return None
+    if await turnstile.verify(str(body.get("turnstile") or ""), _client_ip(request)):
+        return None
+    return JSONResponse({"detail": "Confirm you are a person, then try again.",
+                         "error": "challenge"}, status_code=403)
+
+
+async def _customer_login(request: Request, body: dict) -> Response:
+    """Signing in at the console: an address and a password."""
+    ip = _client_ip(request)
+    email = str(body.get("email") or body.get("username") or "")
+    sent = str(body.get("turnstile") or "")
+    human = bool(sent) and turnstile.enabled() and await turnstile.verify(sent, ip)
+    try:
+        user = await accounts.sign_in(email, str(body.get("password") or ""),
+                                      ip=ip, human=human)
+    except auth.AuthError as e:
+        # The address is not put in the log: it is somebody's, typed by
+        # anybody. A wait is not logged at all -- it is the same event again.
+        if not isinstance(e, accounts.Throttled):
+            await auth.audit(actor="?", action="auth.login", detail=str(e), ip=ip, ok=False)
+        return _account_refusal(e)
+    if user.get("two_factor"):
+        challenge, until = access.make_challenge(user)
+        await auth.audit(actor=user["username"], action="auth.login",
+                         detail="password accepted, waiting for the code", ip=ip)
+        return JSONResponse({"two_factor": True, "challenge": challenge, "expires": until})
+    return await _signed_in(request, user, "signed in")
+
+
+@app.get("/api/account/options")
+async def account_options() -> Response:
+    """What the console's sign-in screen offers: whether new accounts are
+    open, the Turnstile site key if there is one, and what the console
+    shows at the top of every page (maintenance, announcements)."""
+    return JSONResponse(await accounts.options_now(),
+                        headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/account/signup")
+async def account_signup(request: Request, body: dict = Body(...)) -> Response:
+    """Ask for an account: an address, and a link is sent to it. The answer
+    is the same whether or not the address already has one."""
+    if not accounts.signup_open():
+        return JSONResponse({"detail": "New accounts are not open here.",
+                             "error": "signup_closed"}, status_code=503)
+    if (refused := await _person(request, body)) is not None:
+        return refused
+    try:
+        await accounts.request_signup(body.get("email"), ip=_client_ip(request))
+    except (auth.AuthError, mail.MailError) as e:
+        return _account_refusal(e)
+    return JSONResponse({"ok": True, "detail": accounts.SIGNUP_SENT},
+                        headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/account/link")
+async def account_link(request: Request, body: dict = Body(...)) -> Response:
+    """What an emailed link is for, before it is used."""
+    try:
+        info = await accounts.link_info(str(body.get("token") or ""),
+                                        ip=_client_ip(request))
+    except auth.AuthError as e:
+        return _account_refusal(e)
+    return JSONResponse(info, headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/account/finish")
+async def account_finish(request: Request, body: dict = Body(...)) -> Response:
+    """Use a sign-up link: choose the password, and be signed in."""
+    try:
+        user = await accounts.finish_signup(
+            str(body.get("token") or ""), str(body.get("password") or ""),
+            str(body.get("display") or ""), ip=_client_ip(request))
+    except auth.AuthError as e:
+        return _account_refusal(e)
+    return await _signed_in(request, user, "signed in (new account)")
+
+
+@app.post("/api/account/reset")
+async def account_reset(request: Request, body: dict = Body(...)) -> Response:
+    """Ask for a link to set a new password. The answer is the same whether
+    or not the address has an account."""
+    if (refused := await _person(request, body)) is not None:
+        return refused
+    try:
+        await accounts.request_reset(body.get("email"), ip=_client_ip(request))
+    except (auth.AuthError, mail.MailError) as e:
+        return _account_refusal(e)
+    return JSONResponse({"ok": True, "detail": accounts.RESET_SENT},
+                        headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/account/reset/finish")
+async def account_reset_finish(request: Request, body: dict = Body(...)) -> Response:
+    """Use a reset link: set the password. Every device is signed out, and
+    this one is sent to the sign-in page."""
+    try:
+        await accounts.finish_reset(str(body.get("token") or ""),
+                                    str(body.get("password") or ""),
+                                    ip=_client_ip(request))
+    except auth.AuthError as e:
+        return _account_refusal(e)
+    return JSONResponse({"ok": True}, headers={"Cache-Control": "no-store"})
+
+
+# --- where Stripe tells us what happened ----------------------------------------
+#
+# The one address here that is called by a machine that is not ours. It takes
+# no cookie and no request token: what proves the caller is the signature on
+# the body, checked in app/paynotices.py with the signing secret of the mode
+# in the path. It answers as soon as the notice is stored; applying it is the
+# worker's job. A caller that is refused is told nothing about why.
+
+_NOT_TAKEN = "That notice was not accepted."
+
+
+@app.post("/api/hooks/stripe/{mode}")
+async def stripe_notice(mode: str, request: Request) -> Response:
+    quiet = {"Cache-Control": "no-store"}
+    if mode not in paynotices.MODES:
+        return JSONResponse({"detail": _NOT_FOUND}, status_code=404, headers=quiet)
+    signature = request.headers.get("stripe-signature", "")
+    if not signature or len(signature) > 2048:
+        # Not from Stripe, whatever it is: refused before its body is read.
+        return JSONResponse({"detail": _NOT_TAKEN}, status_code=400, headers=quiet)
+    # The size is held to before anything is checked, and while reading: a
+    # length the caller declares is only what the caller says.
+    declared = request.headers.get("content-length", "")
+    if declared.isdigit() and int(declared) > paynotices.MAX_BYTES:
+        return JSONResponse({"detail": _NOT_TAKEN}, status_code=413, headers=quiet)
+    body = bytearray()
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > paynotices.MAX_BYTES:
+            return JSONResponse({"detail": _NOT_TAKEN}, status_code=413, headers=quiet)
+    try:
+        await paynotices.receive(mode, bytes(body), signature)
+    except paynotices.Refused as e:
+        return JSONResponse({"detail": _NOT_TAKEN}, status_code=e.status, headers=quiet)
+    return JSONResponse({"received": True}, headers=quiet)
+
+
+# --- where your account is signed in -----------------------------------------
+
+
+@app.get("/api/auth/devices")
+async def auth_devices(request: Request) -> Response:
+    user = request.state.user
+    items = await auth.devices(user["id"], _session_token(request, _door(request)))
+    return JSONResponse({"items": items}, headers={"Cache-Control": "no-store"})
+
+
+@app.delete("/api/auth/devices/{device_id}")
+async def auth_device_end(device_id: str, request: Request) -> dict:
+    """Sign one other device out. This one signs out the usual way."""
+    user = request.state.user
+    token = _session_token(request, _door(request))
+    mine = next((d for d in await auth.devices(user["id"], token) if d["current"]), None)
+    if mine and mine["id"] == device_id:
+        raise HTTPException(status_code=409, detail="That is this device. Use Sign out.")
+    if not await auth.end_device(user["id"], device_id):
+        raise HTTPException(status_code=404, detail="No such device.")
+    await auth.audit(actor=user["username"], action="auth.devices",
+                     detail="signed another device out", ip=_client_ip(request))
+    return {"ok": True}
+
+
+@app.post("/api/auth/devices/end-others")
+async def auth_devices_end_others(request: Request) -> dict:
+    user = request.state.user
+    token = _session_token(request, _door(request))
+    if not token:
+        raise HTTPException(status_code=409, detail="Sign in with a browser to do that.")
+    ended = await auth.end_other_devices(user["id"], token)
+    await auth.audit(actor=user["username"], action="auth.devices",
+                     detail=f"signed {ended} other device(s) out", ip=_client_ip(request))
+    return {"ok": True, "ended": ended}
+
+
+# --- the console: what a customer has, and making a server in it --------------
+#
+# Everything here is about the caller's own account: the allowance or the
+# server named in the path is looked up as THEIRS, and anybody else's is
+# "no such thing". Where and how large a server is comes from the
+# allowance's row, never from the request.
+
+_SERVER_NAME = re.compile(r"[^\x00-\x1f\x7f]{1,60}")
+
+
+def _customer(request: Request) -> dict:
+    user = request.state.user
+    if (user.get("realm") or "house") != "customer":
+        raise HTTPException(status_code=404, detail=_NOT_FOUND)
+    return user
+
+
+def _build_request(body: dict) -> dict:
+    """The three things a customer chooses about a new server, checked."""
+    from app import templates
+    name = " ".join(str(body.get("name") or "").split())
+    if not _SERVER_NAME.fullmatch(name):
+        raise HTTPException(400, "Give the server a name, up to 60 characters.")
+    family = loaders.family_of(str(body.get("loader") or ""))
+    try:
+        templates.get(family)
+    except ValueError:
+        raise HTTPException(400, "That is not a kind of server that can be made here.")
+    version = str(body.get("minecraft") or "").strip()
+    if not re.fullmatch(r"\d+\.\d+(\.\d+)?", version):
+        raise HTTPException(400, "That is not a Minecraft version.")
+    return {"name": name, "loader": family, "mc_version": version}
+
+
+async def _build_limit(user: dict) -> None:
+    wait = await throttle.attempt(throttle.BUILD_ACCOUNT, user["username"])
+    if wait:
+        raise HTTPException(429, "That is a lot of new servers in an hour. Try again "
+                                 f"{throttle.words(wait)}.")
+
+
+async def _own_servers(user: dict, live: bool = False) -> list[dict]:
+    """A customer's servers, as the console shows them: what they chose, the
+    address players join by, and (with `live`) what each is doing. Nothing
+    about the machine: not its name, not a folder, not the house's limits."""
+    from app.db.models import Server
+    from sqlalchemy import select
+    async with db.session() as s:
+        rows = (await s.execute(select(Server).where(
+            Server.kind == wall.SOLD, Server.owner_id == user["id"])
+            .order_by(Server.created_at, Server.uuid))).scalars().all()
+    host = await addresses.panel_default()
+    out = [{"server_id": r.uuid, "name": r.name, "loader": r.template,
+            "minecraft": r.mc_version, "port": r.port,
+            "address": f"{host}:{r.port}" if host else "",
+            "memory_mb": int((r.limits or {}).get("memory_mb") or 0),
+            "created": db.epoch(r.created_at),
+            "installing": r.status == "installing",
+            # Not being paid for: it cannot be started (app/billing.py).
+            "suspended": r.suspended_at is not None,
+            # Its subscription is over: it is kept, stopped, until this date,
+            # and an order can bring it back.
+            "kept_until": db.epoch(r.kept_until) if r.shelved_at is not None else None}
+           for r in rows]
+    if live and out:
+        states = await asyncio.gather(*(_own_state(x["server_id"]) for x in out))
+        for x, state in zip(out, states):
+            x.update(state)
+    return out
+
+
+async def _own_state(server_id: str) -> dict:
+    """One word for what a customer's server is doing, and who is on."""
+    try:
+        stats = await asyncio.wait_for(engine.get_stats(server_id), _FLEET_TIMEOUT)
+    except Exception:       # noqa: BLE001 -- "unknown" is an answer, an error is not
+        return {"state": "unknown", "online": 0, "max": None, "started": None, "why": None}
+    if stats.get("node_down"):
+        return {"state": "unknown", "online": 0, "max": None, "started": None, "why": None}
+    if stats.get("running"):
+        state = "starting" if stats.get("state") in ("starting", "queued") else "running"
+    else:
+        state = "crashed" if stats.get("crashed") else "stopped"
+    # Why it is down, where that is something its owner can act on: it ran
+    # out of the memory it has (agent/memory.py), which reads differently
+    # from "it crashed".
+    why = "memory" if state == "crashed" and (stats.get("last_exit") or {}).get("oom") \
+        else None
+    return {"state": state, "online": int(stats.get("online") or 0) if state == "running" else 0,
+            "max": stats.get("max") if state == "running" else None,
+            "started": stats.get("started") if stats.get("running") else None,
+            "why": why}
+
+
+@app.get("/api/console/overview")
+async def console_overview(request: Request) -> Response:
+    """What this customer has: their allowances and their servers."""
+    user = _customer(request)
+    return JSONResponse({"allowances": await allowances.of_customer(user["id"]),
+                         "servers": await _own_servers(user, live=True)},
+                        headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/console/servers/{server_id}")
+async def console_server(server_id: str, request: Request) -> Response:
+    """One of this customer's servers."""
+    user = _customer(request)
+    mine = next((x for x in await _own_servers(user) if x["server_id"] == server_id),
+                None)
+    if mine is None:
+        raise HTTPException(404, "Not found.")
+    mine.update(await _own_state(server_id))
+    mine["may"] = sorted(auth.effective_permissions(user, server_id))
+    return JSONResponse({"server": mine}, headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/console/loaders")
+async def console_loaders(request: Request) -> dict:
+    """What kinds of server can be made, and for which Minecraft versions."""
+    _customer(request)
+    try:
+        return {"items": await loaders.catalogue()}
+    except Exception as e:
+        raise _err(e)
+
+
+@app.post("/api/console/allowances/{allowance_id}/server")
+async def console_make_server(allowance_id: int, request: Request,
+                              body: dict = Body(...)) -> Response:
+    """Make the server an allowance is for: a name, a loader and a
+    Minecraft version. Its size, machine and port are the allowance's."""
+    user = _customer(request)
+    want = _build_request(body)
+    try:
+        room = await allowances.get(allowance_id, user["id"])
+    except allowances.AllowanceError as e:
+        raise HTTPException(e.status, str(e))
+    if room["server_id"]:
+        raise HTTPException(409, "A server has already been made in this allowance.")
+    if room["suspended"]:
+        return _suspended(room=True)
+    await _sold_ready(request, user, room["node"])
+    await _build_limit(user)
+    job = registry.create("provision", f"Create {want['name']}", server_name=want["name"])
+    await registry.submit(job, "create_server", **dict(
+        **want, created_by=user["username"],
+        allowance={k: room[k] for k in ("id", "user_id", "node", "memory_mb")}))
+    return JSONResponse({"job_id": job.id})
+
+
+@app.post("/api/console/servers/{server_id}/start-over")
+async def console_start_over(server_id: str, request: Request,
+                             body: dict = Body(...)) -> Response:
+    """Start a server again from nothing: the old one and all its files go,
+    and a new one is made in the same allowance. The server's name must be
+    typed out, and it must be stopped."""
+    user = _customer(request)
+    room = await allowances.of_server(server_id)
+    mine = next((x for x in await _own_servers(user) if x["server_id"] == server_id), None)
+    if room is None or mine is None or room["user_id"] != user["id"]:
+        raise HTTPException(404, "Not found.")
+    if room["suspended"]:
+        # Starting over deletes the server and builds another: neither is
+        # for a server whose payment is missing.
+        return _suspended()
+    if str(body.get("confirm") or "").strip() != mine["name"]:
+        raise HTTPException(400, "Type the server's name to confirm.")
+    want = _build_request({"name": body.get("name") or mine["name"], **{
+        k: body.get(k) for k in ("loader", "minecraft")}})
+    try:
+        if (await engine.get_stats(server_id)).get("running"):
+            raise HTTPException(409, "Stop the server first.")
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise _err(e)
+    await _sold_ready(request, user, room["node"])
+    await _build_limit(user)
+    job = registry.create("provision", f"Start {want['name']} over",
+                          server_id=server_id, server_name=want["name"])
+    await registry.submit(job, "start_over", server_id=server_id, **dict(
+        **want, created_by=user["username"],
+        allowance={k: room[k] for k in ("id", "user_id", "node", "memory_mb")}))
+    return JSONResponse({"job_id": job.id})
+
+
+_NO_BUILD = ("Your server cannot be made just now. That is on our side, not yours: "
+             "please get in touch.")
+
+
+async def _sold_ready(request: Request, user: dict, node_id: str) -> None:
+    """Refuse to build for a customer on a machine whose closed network is
+    not proven (agent/soldnet.py). The machine's agent would refuse the
+    install and every start anyway; asked here first, the customer hears it
+    at once and in plain words, and the reason goes where the owner reads
+    it. A machine that cannot be asked is not refused here: the build then
+    fails, or does not, on what its agent says."""
+    net = await engine.sold_network(node_id)
+    if net is None or net.get("closed") or not net.get("enforced"):
+        return
+    await auth.audit(actor=user["username"], action="console.build",
+                     detail=f"refused: {node_id} cannot run sold servers yet: "
+                            f"{net.get('why')}", ip=_client_ip(request), ok=False,
+                     door=surfaces.CONSOLE)
+    raise HTTPException(409, _NO_BUILD)
+
+
+_ADDRESSY = re.compile(r"(?:[a-z][a-z0-9+.-]*://\S+)|(?:(?<![\w.])/(?:[\w.@+-]+/)+[\w.@+-]*)"
+                       r"|(?:\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b)", re.I)
+
+
+def _customer_job(snap: dict) -> dict:
+    """A job as its customer may see it: what it is doing and how it ended.
+    Not its log, and not a failure's raw text -- those name machines,
+    addresses and folders that are the house's."""
+    error = snap.get("error")
+    if error:
+        error = _ADDRESSY.sub("[...]", str(error))[:300]
+    result = snap.get("result") if isinstance(snap.get("result"), dict) else {}
+    return {"id": snap.get("id"), "kind": snap.get("kind"), "title": snap.get("title"),
+            "server_id": snap.get("server_id"), "server_name": snap.get("server_name"),
+            "status": snap.get("status"), "step": snap.get("step"),
+            "percent": snap.get("percent"), "error": error,
+            "created": snap.get("created"), "finished": snap.get("finished"),
+            "result": {k: result[k] for k in ("server_id", "name", "loader", "minecraft")
+                       if k in result}}
+
+
+async def _own_job(request: Request, job_id: str) -> dict:
+    user = _customer(request)
+    snap = await registry.snapshot(job_id)
+    if not snap or snap.get("door") != surfaces.CONSOLE \
+            or snap.get("account") != user["username"]:
+        raise HTTPException(404, "job not found")
+    return snap
+
+
+@app.get("/api/console/jobs")
+async def console_jobs(request: Request) -> dict:
+    user = _customer(request)
+    return {"items": [_customer_job(j) for j in await registry.list()
+                      if j.get("door") == surfaces.CONSOLE
+                      and j.get("account") == user["username"]][:50]}
+
+
+@app.get("/api/console/jobs/{job_id}")
+async def console_job(job_id: str, request: Request) -> dict:
+    return _customer_job(await _own_job(request, job_id))
+
+
+# --- ordering (the customer, at the console) -----------------------------------------
+# app/orders.py has the rules. Nothing here trusts what the page worked out:
+# every route hands the order module what was asked and who asked.
+
+_QUIET = {"Cache-Control": "no-store"}
+
+
+def _order_refusal(e: orders.OrderError) -> JSONResponse:
+    body = {"detail": str(e), **e.body}
+    if e.error:
+        body["error"] = e.error
+    return JSONResponse(body, status_code=e.status, headers=_QUIET)
+
+
+@app.get("/api/console/shop")
+async def console_shop(request: Request) -> Response:
+    """What can be ordered right now, where, and what has to be agreed to;
+    and this customer's orders that are waiting to be paid."""
+    user = _customer(request)
+    try:
+        return JSONResponse(await orders.offer(user), headers=_QUIET)
+    except orders.OrderError as e:
+        return _order_refusal(e)
+
+
+@app.post("/api/console/shop/quote")
+async def console_quote(request: Request, body: dict = Body(...)) -> Response:
+    """What an order would come to: `plan`, `term`, `currency`, and a
+    `coupon` code if there is one. Keeps nothing."""
+    user = _customer(request)
+    try:
+        return JSONResponse(await orders.quote(user, body, ip=_client_ip(request)),
+                            headers=_QUIET)
+    except orders.OrderError as e:
+        return _order_refusal(e)
+
+
+@app.get("/api/console/orders")
+async def console_orders(request: Request) -> Response:
+    """This customer's own orders, newest first."""
+    user = _customer(request)
+    return JSONResponse({"orders": await orders.mine(user)}, headers=_QUIET)
+
+
+@app.post("/api/console/orders")
+async def console_order(request: Request, body: dict = Body(...)) -> Response:
+    """"Pay": `plan`, `term`, `currency`, `country`, optionally `coupon` and
+    `region`; `expect.first_minor`, the price the page showed; `agree`, each
+    document and box with the version that was ticked. Answers with the
+    order and the address of Stripe's payment page for it."""
+    user = _customer(request)
+    try:
+        return JSONResponse(await orders.place(user, body, ip=_client_ip(request)),
+                            headers=_QUIET)
+    except orders.OrderError as e:
+        return _order_refusal(e)
+
+
+@app.get("/api/console/orders/{number}")
+async def console_order_one(number: str, request: Request) -> Response:
+    user = _customer(request)
+    try:
+        return JSONResponse({"order": await orders.get(user, number)}, headers=_QUIET)
+    except orders.OrderError as e:
+        return _order_refusal(e)
+
+
+@app.post("/api/console/orders/{number}/pay")
+async def console_order_pay(number: str, request: Request) -> Response:
+    """Back to the payment page of an order that is still waiting."""
+    user = _customer(request)
+    try:
+        return JSONResponse(await orders.pay(user, number), headers=_QUIET)
+    except orders.OrderError as e:
+        return _order_refusal(e)
+
+
+@app.post("/api/console/orders/{number}/cancel")
+async def console_order_cancel(number: str, request: Request) -> Response:
+    """Give an unpaid order up: its payment page is closed and its room
+    goes back."""
+    user = _customer(request)
+    try:
+        return JSONResponse({"order": await orders.cancel(user, number)}, headers=_QUIET)
+    except orders.OrderError as e:
+        return _order_refusal(e)
+
+
+@app.post("/api/console/orders/{number}/check")
+async def console_order_check(number: str, request: Request) -> Response:
+    """Has the payment arrived? Looks; makes nothing by being asked."""
+    user = _customer(request)
+    try:
+        return JSONResponse({"order": await orders.check(user, number)}, headers=_QUIET)
+    except orders.OrderError as e:
+        return _order_refusal(e)
+
+
+# --- what a subscription is waiting for (app/billing.py) ----------------------------
+
+
+def _billing_refusal(e: billing.BillingError) -> JSONResponse:
+    body = {"detail": str(e), **e.body}
+    if e.error:
+        body["error"] = e.error
+    return JSONResponse(body, status_code=e.status, headers=_QUIET)
+
+
+@app.get("/api/console/billing")
+async def console_billing(request: Request) -> Response:
+    """This customer's own subscriptions: until when each is paid, and for
+    one that is late, when its server is suspended and deleted and whether
+    it can be paid now."""
+    user = _customer(request)
+    return JSONResponse({"subscriptions": await billing.mine(user)}, headers=_QUIET)
+
+
+@app.post("/api/console/billing/{number}/pay")
+async def console_billing_pay(number: str, request: Request) -> Response:
+    """"Pay now": the address of Stripe's page for the invoice that is
+    waiting, for the subscription that began with order `number`."""
+    user = _customer(request)
+    try:
+        return JSONResponse(await billing.pay_link(user, number), headers=_QUIET)
+    except billing.BillingError as e:
+        return _billing_refusal(e)
+
+
+@app.post("/api/console/billing/{number}/cancel")
+async def console_billing_cancel(number: str, request: Request) -> Response:
+    """"Cancel": the subscription that began with order `number` ends when
+    its paid time is up. It can be resumed until then."""
+    user = _customer(request)
+    try:
+        return JSONResponse({"subscription": await billing.cancel(
+            user, number, ip=_client_ip(request))}, headers=_QUIET)
+    except billing.BillingError as e:
+        return _billing_refusal(e)
+
+
+@app.post("/api/console/billing/{number}/resume")
+async def console_billing_resume(number: str, request: Request) -> Response:
+    """"Resume": a subscription set to end goes on after all."""
+    user = _customer(request)
+    try:
+        return JSONResponse({"subscription": await billing.resume(
+            user, number, ip=_client_ip(request))}, headers=_QUIET)
+    except billing.BillingError as e:
+        return _billing_refusal(e)
+
+
+@app.post("/api/console/billing/{number}/card")
+async def console_billing_card(number: str, request: Request) -> Response:
+    """"Change" beside the payment method: the address of Stripe's page for
+    a new one. Asked from Stripe at each press."""
+    user = _customer(request)
+    try:
+        return JSONResponse(await billing.card_link(user, number), headers=_QUIET)
+    except billing.BillingError as e:
+        return _billing_refusal(e)
+
+
+@app.get("/api/console/billing/invoices")
+async def console_billing_invoices(request: Request) -> Response:
+    """This customer's own invoices, newest first."""
+    user = _customer(request)
+    return JSONResponse({"invoices": await billing.invoices(user)}, headers=_QUIET)
+
+
+@app.post("/api/console/billing/invoices/{invoice_id}/pdf")
+async def console_billing_invoice_pdf(invoice_id: int, request: Request) -> Response:
+    """The address of Stripe's PDF of one of this customer's invoices, asked
+    from Stripe now."""
+    user = _customer(request)
+    try:
+        return JSONResponse(await billing.invoice_pdf(user, invoice_id), headers=_QUIET)
+    except billing.BillingError as e:
+        return _billing_refusal(e)
+
+
+@app.get("/api/console/billing/{number}/plans")
+async def console_billing_plans(number: str, request: Request) -> Response:
+    """The plans the subscription that began with order `number` can move
+    to, and whether it can move now."""
+    user = _customer(request)
+    try:
+        return JSONResponse(await planchange.options(user, number), headers=_QUIET)
+    except billing.BillingError as e:
+        return _billing_refusal(e)
+
+
+@app.post("/api/console/billing/{number}/quote")
+async def console_billing_quote(number: str, request: Request,
+                                body: dict = Body(...)) -> Response:
+    """What moving to the plan `plan` comes to: for a bigger one, what is
+    charged now (asked from Stripe); for a smaller one, from which renewal.
+    Good for ten minutes."""
+    user = _customer(request)
+    try:
+        return JSONResponse({"quote": await planchange.quote(
+            user, number, body, ip=_client_ip(request))}, headers=_QUIET)
+    except billing.BillingError as e:
+        return _billing_refusal(e)
+
+
+@app.post("/api/console/billing/{number}/change")
+async def console_billing_change(number: str, request: Request,
+                                 body: dict = Body(...)) -> Response:
+    """Yes to a quote (`change`, with `expect`: the figure the page showed).
+    `url`: Stripe's page for an upgrade's charge that did not go through
+    by itself."""
+    user = _customer(request)
+    try:
+        return JSONResponse(await planchange.confirm(user, number, body,
+                                                     ip=_client_ip(request)),
+                            headers=_QUIET)
+    except billing.BillingError as e:
+        return _billing_refusal(e)
+
+
+@app.post("/api/console/billing/{number}/change/pay")
+async def console_billing_change_pay(number: str, request: Request) -> Response:
+    """Back to Stripe's page for an upgrade's charge that has not gone
+    through."""
+    user = _customer(request)
+    try:
+        return JSONResponse(await planchange.pay_link(user, number), headers=_QUIET)
+    except billing.BillingError as e:
+        return _billing_refusal(e)
+
+
+@app.post("/api/console/billing/{number}/change/withdraw")
+async def console_billing_change_withdraw(number: str, request: Request) -> Response:
+    """"Keep my plan" (a smaller plan waiting for the renewal) or "Never
+    mind" (a bigger one whose charge has not gone through)."""
+    user = _customer(request)
+    try:
+        return JSONResponse({"subscription": await planchange.withdraw(
+            user, number, ip=_client_ip(request))}, headers=_QUIET)
+    except billing.BillingError as e:
+        return _billing_refusal(e)
+
+
+@app.post("/api/console/billing/{number}/refund")
+async def console_billing_refund(number: str, request: Request) -> Response:
+    """The first order's refund, inside its window: everything paid goes
+    back and the subscription ends now (app/refunds.py)."""
+    user = _customer(request)
+    try:
+        return JSONResponse({"subscription": await refunds.first_order(
+            user, number, ip=_client_ip(request))}, headers=_QUIET)
+    except billing.BillingError as e:
+        return _billing_refusal(e)
+
+
+@app.post("/api/console/billing/{number}/withdraw")
+async def console_billing_withdraw(number: str, request: Request,
+                                   body: dict = Body(...)) -> Response:
+    """"Confirm withdrawal" (the EU's 14-day rule): the statement (`name`,
+    `email`) is kept with its time and confirmed by mail, the contract ends
+    now, and the money goes back as the owner's rule says."""
+    user = _customer(request)
+    try:
+        return JSONResponse(await refunds.withdraw(user, number, body,
+                                                   ip=_client_ip(request)),
+                            headers=_QUIET)
+    except billing.BillingError as e:
+        return _billing_refusal(e)
+
+
+@app.get("/api/console/legal/{document}")
+async def console_legal(document: str, request: Request,
+                        version: int | None = None) -> Response:
+    """A published legal document, for reading before it is agreed to: the
+    current version, or the one asked for."""
+    _customer(request)
+    try:
+        shown = await legal.read(document, version)
+    except legal.LegalError:
+        shown = None
+    if shown is None:
+        raise HTTPException(404, "Not found.")
+    return JSONResponse({k: shown[k] for k in ("document", "version", "title", "body",
+                                               "published")}
+                        | {"name": legal.DOCUMENTS[document]}, headers=_QUIET)
 
 
 # --- two-factor sign-in and API tokens (your own) ----------------------------
@@ -4454,14 +5850,50 @@ async def admin_node_system(node_id: str) -> dict:
     if drv is None or not hasattr(drv, "_call"):
         raise HTTPException(404, "no such node")
     try:
-        return await drv._call("GET", "/v1/system", timeout=15)
+        system = dict(await drv._call("GET", "/v1/system", timeout=15))
     except Exception as e:
         raise _err(e)
+    # The machine, not the business: how much memory is sold and how much of
+    # it is running is the owner's to read, at config (app/pools.py).
+    system.pop("pools", None)
+    return system
+
+
+async def _house_account(request: Request, username: str, *,
+                         change: bool = True) -> dict:
+    """The account an admin route is about, or the refusal.
+
+    Two walls. A customer's account is not the panel's to see or touch, so
+    it is "no such user" here. And an owner's account can only be changed by
+    an owner: otherwise any admin could reset the owner's password, sign in
+    as them and walk into the config address, which is the one thing the
+    owner flag exists to prevent.
+    """
+    target = await auth.find_user(username)
+    if not target or (target.get("realm") or surfaces.HOUSE) != surfaces.HOUSE:
+        raise HTTPException(status_code=404, detail="No such user.")
+    if target.get("role") in auth.STAFF_ROLES:
+        # Billing and support staff work at the business addresses and are
+        # the owner's to keep, at config (app/staff.py). An admin here who
+        # could set the billing clerk's password, or turn their two-factor
+        # off, would be the billing clerk; so they are not here at all.
+        raise HTTPException(status_code=404, detail="No such user.")
+    if change and target.get("owner") and not request.state.user.get("owner"):
+        await auth.audit(actor=request.state.user["username"], action="denied.owner",
+                         detail=f"tried to change the owner account {target['username']}",
+                         ip=_client_ip(request), ok=False)
+        raise HTTPException(status_code=403,
+                            detail="Only an owner can change an owner's account.")
+    return target
 
 
 @app.get("/api/admin/users")
 async def admin_users() -> dict:
-    users = await auth.list_users()
+    # The house's own accounts. Customers are a different kind of account
+    # with a different register (the support and config doors); the panel
+    # neither lists nor changes them.
+    users = [u for u in await auth.list_users(realm=surfaces.HOUSE)
+             if u["role"] not in auth.STAFF_ROLES]     # the owner's, at config
     counts = await auth.session_counts()      # one query, not one per user
     # What each account owns, against what it may: the register shows it, and
     # an admin deciding on a quota needs the first number to choose the second.
@@ -4500,6 +5932,7 @@ async def admin_create_user(request: Request, body: dict = Body(...)) -> dict:
 @app.post("/api/admin/users/{username}")
 async def admin_update_user(username: str, request: Request,
                             body: dict = Body(...)) -> dict:
+    await _house_account(request, username)
     try:
         user = await auth.update_user(
             username,
@@ -4525,6 +5958,7 @@ async def admin_set_password(username: str, request: Request,
     in for a user who has forgotten theirs -- which is why it forces a
     change on next login and kills every session they had.
     """
+    await _house_account(request, username)
     try:
         await auth.set_password(username, str(body.get("password") or ""),
                           must_change=bool(body.get("must_change", True)))
@@ -4544,6 +5978,7 @@ async def admin_delete_user(username: str, request: Request) -> dict:
     if username == request.state.user["username"]:
         raise HTTPException(status_code=409,
                             detail="You cannot delete your own account.")
+    await _house_account(request, username)
     try:
         await auth.delete_user(username)
     except auth.AuthError as e:
@@ -4553,11 +5988,1459 @@ async def admin_delete_user(username: str, request: Request) -> dict:
     return {"ok": True}
 
 
+_REAUTH_TRIES = 5
+_reauth_misses: dict[str, int] = {}     # session (by hash) -> wrong passwords in a row
+
+
+@app.post("/api/admin/users/{username}/owner")
+async def admin_set_owner(username: str, request: Request,
+                          body: dict = Body(...)) -> dict:
+    """Make an admin an owner, or stop one being an owner.
+
+    The owner is who the config address opens for: the money, the keys, the
+    memory split. Only an owner hands that out, only to a working admin, and
+    only after typing their own password again -- a session left open on a
+    shared computer should not be enough to give the business away.
+    """
+    actor = request.state.user
+    if not actor.get("owner"):
+        await auth.audit(actor=actor["username"], action="denied.owner",
+                         detail=f"tried to change who owns the install ({username})",
+                         ip=_client_ip(request), ok=False)
+        raise HTTPException(status_code=403, detail="Only an owner can do that.")
+    token = _session_token(request) or ""
+    key = auth._token_key(token)        # never the token itself, even in memory
+    if not auth.verify_password(actor.get("password"), str(body.get("password") or "")):
+        await auth.audit(actor=actor["username"], action="admin.users.owner",
+                         detail="wrong password", ip=_client_ip(request), ok=False)
+        # Somebody guessing here already holds the owner's session. A few
+        # wrong passwords and that session is gone, which is the one thing
+        # that costs a thief and not the owner (who can sign in again).
+        _reauth_misses[key] = _reauth_misses.get(key, 0) + 1
+        if _reauth_misses[key] >= _REAUTH_TRIES:
+            _reauth_misses.pop(key, None)
+            await auth.revoke(token)
+            raise HTTPException(status_code=401,
+                                detail="Too many wrong passwords. Sign in again.")
+        raise HTTPException(status_code=403,
+                            detail="That is not your current password.")
+    _reauth_misses.pop(key, None)
+    await _house_account(request, username)
+    make = bool(body.get("owner", True))
+    try:
+        user = await auth.set_owner(username, make)
+    except auth.AuthError as e:
+        raise HTTPException(status_code=e.status, detail=str(e))
+    await auth.audit(actor=actor["username"], action="admin.users.owner",
+                     detail=(f"made {username} an owner" if make
+                             else f"{username} is no longer an owner"),
+                     ip=_client_ip(request))
+    return {"user": auth.public_user(user)}
+
+
+# --- the config address: the machine's RAM split (app/pools.py) -------------------
+
+async def _owner_with_code(request: Request, body: dict, what: str,
+                           action: str = "config.pools", spend=None) -> dict:
+    """The signed-in owner, after a fresh two-factor code from `body`.
+
+    The config address only opens for an owner, and this asks again anyway:
+    the rule is this route's, not the door's. The code must be a new one --
+    the split decides whose memory is whose, and a session left open on a
+    shared computer should not be enough to move it.
+
+    `spend(username, code)` is what uses the code up (access.fresh_code
+    unless given); it raises auth.AuthError as that does.
+    """
+    from app import access
+    spend = spend or access.fresh_code
+    actor = request.state.user
+    if not actor.get("owner"):
+        await auth.audit(actor=actor["username"], action="denied.owner",
+                         detail=f"tried to {what}", ip=_client_ip(request), ok=False)
+        raise HTTPException(status_code=403, detail="Only an owner can do that.")
+    token = _session_token(request) or ""
+    key = auth._token_key(token)
+    try:
+        await spend(actor["username"], str(body.get("code") or ""))
+    except auth.AuthError as e:
+        await auth.audit(actor=actor["username"], action=action,
+                         detail=f"{what}: {e}", ip=_client_ip(request), ok=False)
+        if e.status == 403:
+            # As with the owner's password above: whoever is guessing already
+            # holds the session, so a few wrong codes cost them the session.
+            _reauth_misses[key] = _reauth_misses.get(key, 0) + 1
+            if _reauth_misses[key] >= _REAUTH_TRIES:
+                _reauth_misses.pop(key, None)
+                await auth.revoke(token)
+                raise HTTPException(status_code=401,
+                                    detail="Too many wrong codes. Sign in again.")
+        raise HTTPException(status_code=e.status, detail=str(e))
+    _reauth_misses.pop(key, None)
+    return actor
+
+
+async def _pools_live() -> dict[str, dict]:
+    """What each machine's agent says now, asked at once; a machine that
+    does not answer is left out."""
+    from app import nodes as nodes_
+    ids = [n["id"] for n in await nodes_.list_nodes()]
+    found = await asyncio.gather(*(engine.node_live(i, timeout=4) for i in ids))
+    return {i: live for i, live in zip(ids, found) if live}
+
+
+@app.get("/api/config/pools")
+async def config_pools(request: Request) -> dict:
+    """Every machine's memory: installed, kept back, and how the rest is
+    shared between the house's servers and the sold ones."""
+    if not request.state.user.get("owner"):
+        raise HTTPException(status_code=403, detail="Only an owner can see that.")
+    from app import pools
+    return {"nodes": await pools.overview(await _pools_live()),
+            "min_system_mb": pools.MIN_SYSTEM_MB,
+            "cpu_weight_range": list(pools.CPU_WEIGHT_RANGE)}
+
+
+@app.put("/api/config/pools/{node_id}")
+async def config_set_pools(node_id: str, request: Request,
+                           body: dict = Body(...)) -> dict:
+    """Share one machine's memory out: `system_mb`, `headroom_mb`,
+    `house_mb` (the rest is what may be sold), optionally
+    `commercial_cpu_weight`, and `code` -- a fresh two-factor code.
+
+    The machine's size is never taken from the request: its agent is asked,
+    now. Refused if it leaves a pool smaller than what its servers hold, or
+    the house pool smaller than what is running in it at this moment.
+    """
+    from app import pools
+    actor = await _owner_with_code(request, body, f"set the RAM split of {node_id}")
+    live = await engine.node_live(node_id)
+    refusal = None
+    if live is None:
+        refusal = (503, "That machine is not answering, so its memory cannot be shared "
+                        "out right now. Try again when its agent is online.")
+    elif not live["supported"]:
+        refusal = (409, "That machine's agent is from before RAM pools and would not "
+                        "hold the split. Update the agent first.")
+    elif live.get("network") is None:
+        # A split is what makes a machine sellable, and an agent that does
+        # not know the closed network would put a sold server on the same
+        # network as everything else.
+        refusal = (409, "That machine's agent is from before the closed network for "
+                        "sold servers and would not keep them apart. Update the agent "
+                        "first.")
+    if refusal:
+        await auth.audit(actor=actor["username"], action="config.pools",
+                         detail=f"{node_id}: refused: {refusal[1]}",
+                         ip=_client_ip(request), ok=False)
+        raise HTTPException(status_code=refusal[0], detail=refusal[1])
+    try:
+        change = await pools.set_split(
+            node_id, total_mb=live["total_mb"], system_mb=body.get("system_mb"),
+            headroom_mb=body.get("headroom_mb"), house_mb=body.get("house_mb"),
+            commercial_cpu_weight=body.get("commercial_cpu_weight"),
+            hard_limits=live["memory_mode"] != "soft", running=live["running"])
+    except pools.PoolError as e:
+        await auth.audit(actor=actor["username"], action="config.pools",
+                         detail=f"{node_id}: refused: {e}", ip=_client_ip(request),
+                         ok=False)
+        return JSONResponse({"detail": str(e), **e.body}, status_code=e.status)
+    await auth.audit(actor=actor["username"], action="config.pools",
+                     detail=f"{node_id}: {pools.describe(change)}",
+                     ip=_client_ip(request))
+    return {"node": node_id, **change, "agent": await _tell_agent(node_id)}
+
+
+@app.post("/api/config/pools/{node_id}/network")
+async def config_check_network(node_id: str, request: Request) -> dict:
+    """Have a machine look at the closed network its sold servers run on,
+    now (a few seconds), and say what it found. Changes nothing: it is what
+    the owner presses after installing the firewall table on the machine."""
+    _owner_only(request)
+    net = await engine.sold_network(node_id, check=True)
+    if net is None:
+        raise HTTPException(status_code=503, detail=(
+            "That machine is not answering, or its agent is from before the closed "
+            "network for sold servers."))
+    return {"node": node_id, "network": net}
+
+
+@app.delete("/api/config/pools/{node_id}")
+async def config_clear_pools(node_id: str, request: Request,
+                             body: dict = Body(...)) -> dict:
+    """Take a machine's split away: all of it is the house's again, as
+    before there were pools. Refused while anything sold lives on it."""
+    from app import pools
+    actor = await _owner_with_code(request, body, f"remove the RAM split of {node_id}")
+    try:
+        change = await pools.clear_split(node_id)
+    except pools.PoolError as e:
+        await auth.audit(actor=actor["username"], action="config.pools",
+                         detail=f"{node_id}: refused: {e}", ip=_client_ip(request),
+                         ok=False)
+        return JSONResponse({"detail": str(e), **e.body}, status_code=e.status)
+    await auth.audit(actor=actor["username"], action="config.pools",
+                     detail=f"{node_id}: {pools.describe(change)}",
+                     ip=_client_ip(request))
+    return {"node": node_id, **change, "agent": await _tell_agent(node_id)}
+
+
+# --- customers and their allowances (the owner, at config) --------------------
+#
+# Until billing exists this is how a customer comes to have a server: the
+# owner invites an address (or the person signs up), and gives the account
+# an allowance -- room for one server of a fixed size on one machine.
+
+
+def _owner_only(request: Request) -> dict:
+    actor = request.state.user
+    if not actor.get("owner"):
+        raise HTTPException(status_code=403, detail="Only an owner can see that.")
+    return actor
+
+
+@app.get("/api/config/customers")
+async def config_customers(request: Request) -> dict:
+    """Every customer account and every allowance, with whether new
+    accounts are open and whether mail can go out."""
+    _owner_only(request)
+    return {"customers": await allowances.customers(),
+            "allowances": await allowances.everything(),
+            "signup": {"open": accounts.signup_open(),
+                       "switch": accounts.signup_switch(),
+                       "problem": accounts.links_problem()},
+            "mail": await mail.status(),
+            "sizes": {"min_mb": allowances.MIN_MB, "max_mb": allowances.MAX_MB}}
+
+
+@app.post("/api/config/customers/{user_id}/billing")
+async def config_customer_billing(user_id: int, request: Request,
+                                  body: dict = Body(...)) -> Response:
+    """Mark a customer as a tester (`tester`: their orders use Stripe's
+    test mode, so they pay with play money) or as one who may not order
+    (`flagged`, with a `note`). Needs `code`, a fresh two-factor code: a
+    tester gets real servers without paying."""
+    actor = await _owner_with_code(request, body, f"change how customer #{user_id} "
+                                   "is billed", action="config.customers")
+    try:
+        before, after = await orders.set_billing(
+            user_id, tester=body.get("tester"), flagged=body.get("flagged"),
+            note=body.get("note"))
+    except orders.OrderError as e:
+        await auth.audit(actor=actor["username"], action="config.customers",
+                         detail=f"customer #{user_id}: refused: {e}",
+                         ip=_client_ip(request), ok=False)
+        return _order_refusal(e)
+    said = []
+    if before["tester"] != after["tester"]:
+        said.append("is a tester now (pays in Stripe's test mode)" if after["tester"]
+                    else "is no longer a tester")
+    if before["flagged"] != after["flagged"]:
+        said.append(f"may not order ({after['flag_note'] or 'no reason given'})"
+                    if after["flagged"] else "may order again")
+    await auth.audit(actor=actor["username"], action="config.customers",
+                     detail=f"{after['email']} (#{user_id}) "
+                            + (" and ".join(said) or "unchanged"),
+                     ip=_client_ip(request))
+    return JSONResponse({"ok": True, "customer": {k: after[k] for k in (
+        "id", "tester", "flagged", "flag_note")}})
+
+
+@app.get("/api/config/orders")
+async def config_orders(request: Request, state: str = "", before: int = 0) -> dict:
+    """Orders, newest first, with what became of each; and what stands
+    between each of Stripe's modes and an order being taken."""
+    _owner_only(request)
+    return {**await orders.listing(state=state or None, before=before or None),
+            "states": list(orders.STATES), "ready": await orders.readiness()}
+
+
+@app.get("/api/config/subscriptions")
+async def config_subscriptions(request: Request, status: str = "", before: int = 0) -> dict:
+    """Subscriptions, newest first: whose, until when each is paid, and
+    where the clock of a late one stands."""
+    _owner_only(request)
+    return {**await billing.listing(status=status or None, before=before or None),
+            "states": list(billing.STATES), "more_time_max": billing.MORE_TIME_MAX}
+
+
+@app.post("/api/config/subscriptions/{sub_id}/compare")
+async def config_subscription_compare(sub_id: int, request: Request) -> Response:
+    """Read one subscription from Stripe now and make the record match."""
+    actor = await _owner_unlocked(request, f"compare subscription #{sub_id} with Stripe")
+    try:
+        after = await billing.compare(sub_id)
+    except billing.BillingError as e:
+        return _billing_refusal(e)
+    await auth.audit(actor=actor["username"], action="config.subscriptions",
+                     detail=f"order {after['order']}: compared with Stripe; it is "
+                            f"{after['status']}", ip=_client_ip(request))
+    return JSONResponse({"ok": True, "subscription": after})
+
+
+@app.post("/api/config/subscriptions/{sub_id}/more-time")
+async def config_subscription_more_time(sub_id: int, request: Request,
+                                        body: dict = Body(...)) -> Response:
+    """Give a late subscription `days` more: every date it is waiting for
+    moves that much later, and its customer is mailed the new ones. Needs
+    `code`, a fresh two-factor code: it keeps a server that is not being
+    paid for."""
+    actor = await _owner_with_code(request, body, f"give subscription #{sub_id} more "
+                                   "time", action="config.subscriptions")
+    try:
+        before, after = await billing.more_time(sub_id, body.get("days"))
+    except billing.BillingError as e:
+        await auth.audit(actor=actor["username"], action="config.subscriptions",
+                         detail=f"subscription #{sub_id}: more time refused: {e}",
+                         ip=_client_ip(request), ok=False)
+        return _billing_refusal(e)
+    await auth.audit(actor=actor["username"], action="config.subscriptions",
+                     detail=f"order {after['order']} ({after['email']}): "
+                            f"{body.get('days')} more days; deleted on "
+                            f"{billing._day(after['unpaid']['delete_at'])} unless paid",
+                     ip=_client_ip(request),
+                     before={"delete_at": before["unpaid"]["delete_at"]},
+                     after={"delete_at": after["unpaid"]["delete_at"]})
+    return JSONResponse({"ok": True, "subscription": after})
+
+
+@app.get("/api/config/subscriptions/{sub_id}/prices")
+async def config_subscription_prices(sub_id: int, request: Request) -> Response:
+    """The prices of its own plan a subscription can be moved to, and every
+    change of its plan so far."""
+    _owner_only(request)
+    try:
+        return JSONResponse(await planchange.prices_for(sub_id))
+    except billing.BillingError as e:
+        return _billing_refusal(e)
+
+
+@app.post("/api/config/subscriptions/{sub_id}/move")
+async def config_subscription_move(sub_id: int, request: Request,
+                                   body: dict = Body(...)) -> Response:
+    """Move one subscription to another price of its plan (`price_id`),
+    from its next renewal; its customer is mailed at once. Needs `code`, a
+    fresh two-factor code: it changes what somebody is charged."""
+    actor = await _owner_with_code(request, body, f"move subscription #{sub_id} to "
+                                   "another price", action="config.subscriptions")
+    try:
+        change = await planchange.move(sub_id, body.get("price_id"),
+                                       actor=actor["username"])
+    except billing.BillingError as e:
+        await auth.audit(actor=actor["username"], action="config.subscriptions",
+                         detail=f"subscription #{sub_id}: move to another price refused: "
+                                f"{e}", ip=_client_ip(request), ok=False)
+        return _billing_refusal(e)
+    after = await billing.one(sub_id)
+    await auth.audit(actor=actor["username"], action="config.subscriptions",
+                     detail=f"order {after['order']} ({after['email']}): moves to "
+                            f"{change['price']['minor']} {change['price']['currency']} "
+                            f"from its renewal on {billing._day(change['applies_at'])}",
+                     ip=_client_ip(request), after={"price_id": body.get("price_id")})
+    return JSONResponse({"ok": True, "change": change, "subscription": after})
+
+
+@app.post("/api/config/subscriptions/{sub_id}/call-off")
+async def config_subscription_call_off(sub_id: int, request: Request,
+                                       body: dict = Body(...)) -> Response:
+    """Call off the change waiting for a subscription; its customer is told.
+    Needs `code`, a fresh two-factor code."""
+    actor = await _owner_with_code(request, body, f"call off the change of subscription "
+                                   f"#{sub_id}", action="config.subscriptions")
+    try:
+        change = await planchange.call_off_by_owner(sub_id, actor=actor["username"])
+    except billing.BillingError as e:
+        return _billing_refusal(e)
+    after = await billing.one(sub_id)
+    await auth.audit(actor=actor["username"], action="config.subscriptions",
+                     detail=f"order {after['order']}: plan change {change['number']} "
+                            f"called off ({change['state']})", ip=_client_ip(request))
+    return JSONResponse({"ok": True, "change": change, "subscription": after})
+
+
+@app.get("/api/config/subscriptions/{sub_id}/money")
+async def config_subscription_money(sub_id: int, request: Request) -> Response:
+    """A subscription's paid invoices with what is left of each to refund,
+    and every refund, withdrawal and dispute of it."""
+    _owner_only(request)
+    try:
+        return JSONResponse(await refunds.money_of(sub_id))
+    except billing.BillingError as e:
+        return _billing_refusal(e)
+
+
+@app.post("/api/config/subscriptions/{sub_id}/refund")
+async def config_subscription_refund(sub_id: int, request: Request,
+                                     body: dict = Body(...)) -> Response:
+    """Refund `amount_minor` of one paid invoice (`invoice_id`), and end
+    the subscription now if `end`. Needs `code`, a fresh two-factor code:
+    it moves money. Only the owner refunds (the config address is theirs)."""
+    actor = await _owner_with_code(request, body, f"refund subscription #{sub_id}",
+                                   action="config.refunds")
+    try:
+        after = await refunds.by_owner(sub_id, body, actor=actor)
+    except billing.BillingError as e:
+        await auth.audit(actor=actor["username"], action="config.refunds",
+                         detail=f"subscription #{sub_id}: refund refused: {e}",
+                         ip=_client_ip(request), ok=False)
+        return _billing_refusal(e)
+    await auth.audit(actor=actor["username"], action="config.refunds",
+                     detail=f"order {after['order']}: refund of {body.get('amount_minor')} "
+                            f"(smallest unit) from {str(body.get('invoice_id') or '')[:64]}"
+                            + (", and it ends now" if body.get("end") is True else "")
+                            + (f": {str(body.get('reason') or '')[:200]}"
+                               if body.get("reason") else ""),
+                     ip=_client_ip(request),
+                     after={"amount_minor": body.get("amount_minor"),
+                            "end": body.get("end") is True})
+    return JSONResponse({"ok": True, "money": after})
+
+
+@app.get("/api/config/disputes")
+async def config_disputes(request: Request, before: int = 0) -> dict:
+    """Chargebacks, inquiries and fraud warnings, newest first."""
+    _owner_only(request)
+    return await refunds.disputes(before=before or None)
+
+
+@app.get("/api/config/disputes/{dispute_id}")
+async def config_dispute(dispute_id: int, request: Request) -> Response:
+    """One of them, with the facts the bank may want: the order as agreed,
+    the documents accepted, sign-ins, and what was done with the server."""
+    _owner_only(request)
+    try:
+        return JSONResponse(await refunds.dispute(dispute_id))
+    except billing.BillingError as e:
+        return _billing_refusal(e)
+
+
+@app.post("/api/config/disputes/{dispute_id}/refund-and-end")
+async def config_dispute_refund(dispute_id: int, request: Request,
+                                body: dict = Body(...)) -> Response:
+    """After a fraud warning: refund that payment, end its subscription and
+    stop the account ordering. Needs `code`, a fresh two-factor code."""
+    actor = await _owner_with_code(request, body, f"refund and end after warning "
+                                   f"#{dispute_id}", action="config.refunds")
+    try:
+        after = await refunds.refund_and_end(dispute_id, actor=actor)
+    except billing.BillingError as e:
+        return _billing_refusal(e)
+    await auth.audit(actor=actor["username"], action="config.refunds",
+                     detail=f"fraud warning #{dispute_id}"
+                            + (f" (order {after['order']['number']})"
+                               if after.get("order") else "")
+                            + ": refunded and ended; the account may not order",
+                     ip=_client_ip(request))
+    return JSONResponse({"ok": True, "dispute": after})
+
+
+@app.post("/api/config/customers/invite")
+async def config_invite(request: Request, body: dict = Body(...)) -> Response:
+    """Send an address the link that makes an account. Works with public
+    sign-up closed; needs mail, and the session unlocked: it sends mail in
+    the business's name to an address of the caller's choosing, which a
+    session somebody walked away from should not be able to do."""
+    actor = await _owner_unlocked(request, "invite a customer")
+    try:
+        address = await accounts.request_signup(body.get("email"), ip=_client_ip(request),
+                                                invited_by=actor)
+    except (auth.AuthError, mail.MailError) as e:
+        return _account_refusal(e)
+    return JSONResponse({"ok": True, "email": address})
+
+
+@app.post("/api/config/allowances")
+async def config_grant(request: Request, body: dict = Body(...)) -> Response:
+    """Give a customer room for one server: `customer_id`, `node`, a size
+    (`memory_mb`, typed by hand) or a plan (`plan_id`, whose size and limits
+    it then has), an optional `note`, and `code` -- a fresh two-factor code.
+    Refused when the machine's commercial pool cannot hold it."""
+    from app import pools
+    actor = await _owner_with_code(request, body, "grant an allowance",
+                                   action="config.allowance")
+    # Room on a machine whose sold servers would not start is a promise that
+    # cannot be kept: said here, to the owner, not later to the customer. A
+    # machine that cannot be asked right now is not refused -- its agent
+    # still decides at every start.
+    net = await engine.sold_network(str(body.get("node") or ""))
+    if net is not None and net.get("enforced") and not net.get("closed"):
+        detail = ("That machine cannot run sold servers yet: "
+                  f"{net.get('why') or 'its network for them is not closed'}. "
+                  "Nothing was granted.")
+        await auth.audit(actor=actor["username"], action="config.allowance",
+                         detail=f"refused: {detail}", ip=_client_ip(request), ok=False)
+        return JSONResponse({"detail": detail, "network": net}, status_code=409)
+    try:
+        made = await allowances.grant(
+            customer_id=body.get("customer_id") or 0, node_id=str(body.get("node") or ""),
+            memory_mb=body.get("memory_mb"), note=str(body.get("note") or ""),
+            granted_by=actor, plan_id=body.get("plan_id"))
+    except (allowances.AllowanceError, pools.PoolError, TypeError, ValueError) as e:
+        await auth.audit(actor=actor["username"], action="config.allowance",
+                         detail=f"refused: {e}", ip=_client_ip(request), ok=False)
+        return JSONResponse({"detail": str(e), **getattr(e, "body", {})},
+                            status_code=getattr(e, "status", 400))
+    await auth.audit(actor=actor["username"], action="config.allowance",
+                     detail=f"gave customer #{body.get('customer_id')} room for one "
+                            f"{made['memory_mb']} MB server on {made['node']} "
+                            f"(allowance {made['id']})", ip=_client_ip(request))
+    return JSONResponse({"allowance": made})
+
+
+@app.delete("/api/config/allowances/{allowance_id}")
+async def config_revoke(allowance_id: int, request: Request,
+                        body: dict = Body(...)) -> Response:
+    """Take an unused allowance back. One with a server in it is refused
+    here; ending the server is the route below."""
+    actor = await _owner_with_code(request, body, f"take back allowance {allowance_id}",
+                                   action="config.allowance")
+    try:
+        gone = await allowances.revoke(allowance_id)
+    except allowances.AllowanceError as e:
+        await auth.audit(actor=actor["username"], action="config.allowance",
+                         detail=f"{allowance_id}: refused: {e}", ip=_client_ip(request),
+                         ok=False)
+        return JSONResponse({"detail": str(e), **e.body}, status_code=e.status)
+    await auth.audit(actor=actor["username"], action="config.allowance",
+                     detail=f"took back allowance {allowance_id} ({gone['memory_mb']} MB "
+                            f"on {gone['node']})", ip=_client_ip(request))
+    return JSONResponse({"ok": True})
+
+
+@app.delete("/api/config/allowances/{allowance_id}/server")
+async def config_end_server(allowance_id: int, request: Request,
+                            body: dict = Body(...)) -> Response:
+    """End the server in an allowance: stop it and delete it, files and
+    all. The allowance stays (take it back afterwards if that is the
+    point). Needs the server's name typed out, and a fresh code."""
+    actor = await _owner_with_code(request, body, f"end the server in allowance "
+                                   f"{allowance_id}", action="config.allowance")
+    room = next((a for a in await allowances.everything() if a["id"] == allowance_id), None)
+    if room is None or not room["server_id"]:
+        raise HTTPException(status_code=404, detail="No server in that allowance.")
+    if str(body.get("confirm") or "").strip() != (room["server_name"] or ""):
+        raise HTTPException(status_code=400, detail="Type the server's name to confirm.")
+    sid = room["server_id"]
+    try:
+        try:
+            if (await engine.get_stats(sid)).get("running"):
+                await engine.power(sid, "kill")
+        except Exception:           # noqa: BLE001 -- the delete below stops it too
+            pass
+        await engine.delete_server(sid, delete_files=True)
+        from app import ownership
+        await ownership.release(sid)
+    except Exception as e:
+        await auth.audit(actor=actor["username"], action="config.allowance",
+                         server_id=sid, detail=f"ending the server failed: {e}",
+                         ip=_client_ip(request), ok=False)
+        raise _err(e)
+    await auth.audit(actor=actor["username"], action="config.allowance", server_id=sid,
+                     detail=f"ended the server in allowance {allowance_id} "
+                            f"({room['server_name']}); its files were deleted",
+                     ip=_client_ip(request))
+    return JSONResponse({"ok": True})
+
+
+# --- unlocking, settings and keys (the owner, at config) --------------------------
+# app/unlock.py has the rule: a fresh code unlocks this one session for ten
+# minutes of edits to the catalogue and the settings. What moves money or
+# hands out access (keys, the Stripe mode, and everything above) still takes
+# a code of its own every time.
+
+@app.exception_handler(unlock.Locked)
+async def _locked(request: Request, exc: unlock.Locked) -> JSONResponse:
+    return JSONResponse({"detail": str(exc), "error": "locked", "window": unlock.WINDOW},
+                        status_code=403)
+
+
+async def _owner_unlocked(request: Request, what: str) -> dict:
+    """The signed-in owner, on a session a fresh code unlocked. Raises
+    unlock.Locked (a 403 the screen answers by asking for a code)."""
+    actor = request.state.user
+    if not actor.get("owner"):
+        await auth.audit(actor=actor["username"], action="denied.owner",
+                         detail=f"tried to {what}", ip=_client_ip(request), ok=False)
+        raise HTTPException(status_code=403, detail="Only an owner can do that.")
+    await unlock.require(_session_token(request) or "", what)
+    return actor
+
+
+async def _unlock_state(request: Request) -> dict:
+    end = await unlock.until(_session_token(request) or "")
+    return {"unlocked": end is not None, "until": end, "window": unlock.WINDOW,
+            "two_factor": bool(request.state.user.get("two_factor"))}
+
+
+@app.get("/api/config/unlock")
+async def config_unlock_state(request: Request) -> dict:
+    """Whether this session may edit the settings now, and until when."""
+    _owner_only(request)
+    return await _unlock_state(request)
+
+
+@app.post("/api/config/unlock")
+async def config_unlock(request: Request, body: dict = Body(...)) -> dict:
+    """Unlock this session for ten minutes with `code`, a fresh two-factor
+    code. Not longer by asking again early: a new code starts a new ten
+    minutes."""
+    token = _session_token(request) or ""
+    got: dict = {}
+
+    async def spend(username: str, code: str) -> None:
+        got["until"] = await unlock.open_(token, username, code)
+
+    actor = await _owner_with_code(request, body, "unlock the settings",
+                                   action="config.unlock", spend=spend)
+    await auth.audit(actor=actor["username"], action="config.unlock",
+                     detail=f"unlocked the settings for {unlock.WINDOW // 60} minutes",
+                     ip=_client_ip(request))
+    return {"unlocked": True, "until": got["until"], "window": unlock.WINDOW,
+            "two_factor": True}
+
+
+@app.delete("/api/config/unlock")
+async def config_lock(request: Request) -> dict:
+    """Lock this session again now."""
+    actor = _owner_only(request)
+    if await unlock.lock(_session_token(request) or ""):
+        await auth.audit(actor=actor["username"], action="config.unlock",
+                         detail="locked the settings again", ip=_client_ip(request))
+    return await _unlock_state(request)
+
+
+@app.get("/api/config/settings")
+async def config_settings(request: Request) -> dict:
+    """Every setting: what it is, what it holds, who last changed it."""
+    _owner_only(request)
+    return {"groups": list(bizsettings.GROUPS), "settings": bizsettings.describe(),
+            "values": await bizsettings.everything(), "changed": await bizsettings.when(),
+            # What some of them amount to right now: whether mail can go out
+            # and from where, and whether anybody can ask for an account.
+            "mail": await mail.status(),
+            "signup": {"open": accounts.signup_open(), "switch": accounts.signup_switch(),
+                       "problem": accounts.links_problem()},
+            "unlock": await _unlock_state(request)}
+
+
+@app.put("/api/config/settings")
+async def config_set_settings(request: Request, body: dict = Body(...)) -> Response:
+    """Change settings: `changes`, {key: value}, all of them or none.
+
+    On an unlocked session; or, if any of them is one that moves money (the
+    Stripe mode), with `code`, a fresh two-factor code, whatever the session.
+    """
+    actor = _owner_only(request)
+    changes = body.get("changes")
+    try:
+        if not isinstance(changes, dict) or not changes:
+            raise bizsettings.SettingError("Nothing to change.")
+        # Looked at before a code is spent on it: a typing mistake should
+        # not cost the owner half a minute's wait for the next code.
+        for key, value in changes.items():
+            if value is None and str(key) in bizsettings.SPECS:
+                continue                    # back to its default
+            bizsettings.clean(str(key), value)
+    except bizsettings.SettingError as e:
+        return JSONResponse({"detail": str(e), "key": e.key}, status_code=e.status)
+    names = ", ".join(sorted(map(str, changes)))
+    if bizsettings.needs_code(changes):
+        await _owner_with_code(request, body, f"change {names}", action="config.settings")
+    else:
+        await _owner_unlocked(request, f"change {names}")
+    try:
+        if changes.get("stripe.mode") == "live":
+            missing = [n for n in ("stripe.secret.live", "stripe.webhook.live")
+                       if not await vault.has(n)]
+            if missing:
+                raise bizsettings.SettingError(
+                    "Stripe cannot go live yet: " + " and ".join(
+                        vault.SLOTS[n].label.lower() for n in missing)
+                    + (" is" if len(missing) == 1 else " are") + " not in place.",
+                    409, "stripe.mode")
+        changed = await bizsettings.write(changes, by=actor["id"])
+    except bizsettings.SettingError as e:
+        await auth.audit(actor=actor["username"], action="config.settings",
+                         detail=f"{names}: refused: {e}", ip=_client_ip(request), ok=False)
+        return JSONResponse({"detail": str(e), "key": e.key}, status_code=e.status)
+    for c in changed:
+        words = ("the text was changed" if isinstance(c["new"], dict)
+                 else f"{json.dumps(c['old'])} to {json.dumps(c['new'])}")
+        await auth.audit(actor=actor["username"], action="config.settings",
+                         detail=f"{c['key']}: {words}",
+                         before={c["key"]: c["old"]}, after={c["key"]: c["new"]},
+                         ip=_client_ip(request))
+    if changed:
+        await overrides.refresh()       # this process follows at once
+    return JSONResponse({"changed": changed, "values": await bizsettings.everything(),
+                         "unlock": await _unlock_state(request)})
+
+
+@app.get("/api/config/keys")
+async def config_keys(request: Request) -> dict:
+    """Which keys are in place: when, by whom, and a hint. Never a key."""
+    _owner_only(request)
+    return {"keys": await vault.status()}
+
+
+@app.put("/api/config/keys/{name}")
+async def config_set_key(name: str, request: Request, body: dict = Body(...)) -> Response:
+    """Put a key in its slot: `value`, and `code`, a fresh two-factor code.
+    It is sealed and cannot be read back; to change it, set it again."""
+    actor = _owner_only(request)
+    try:
+        vault.check(name, body.get("value"))      # before a code is spent on it
+    except vault.VaultError as e:
+        return JSONResponse({"detail": str(e)}, status_code=e.status)
+    await _owner_with_code(request, body, f"set the key {name}", action="config.keys")
+    try:
+        done = await vault.put(name, body.get("value"), by=actor["id"])
+    except vault.VaultError as e:
+        await auth.audit(actor=actor["username"], action="config.keys",
+                         detail=f"{name}: refused: {e}", ip=_client_ip(request), ok=False)
+        return JSONResponse({"detail": str(e)}, status_code=e.status)
+    # The log says a key was set. It never says what, nor its hint.
+    await auth.audit(actor=actor["username"], action="config.keys",
+                     detail=f"{'replaced' if done['replaced'] else 'set'} the key {name}",
+                     ip=_client_ip(request))
+    await overrides.refresh()
+    return JSONResponse({"ok": True, "keys": await vault.status()})
+
+
+@app.delete("/api/config/keys/{name}")
+async def config_clear_key(name: str, request: Request, body: dict = Body(...)) -> Response:
+    """Take a key away, with `code`, a fresh two-factor code."""
+    actor = _owner_only(request)
+    if name not in vault.SLOTS:
+        raise HTTPException(status_code=404, detail="There is no such key.")
+    await _owner_with_code(request, body, f"remove the key {name}", action="config.keys")
+    if name in ("stripe.secret.live", "stripe.webhook.live") \
+            and await bizsettings.get("stripe.mode") == "live":
+        refusal = ("Stripe is live and needs that key. Switch Stripe to test first, or "
+                   "set a new key over this one.")
+        await auth.audit(actor=actor["username"], action="config.keys",
+                         detail=f"{name}: refused: {refusal}", ip=_client_ip(request),
+                         ok=False)
+        return JSONResponse({"detail": refusal}, status_code=409)
+    gone = await vault.clear(name)
+    if gone:
+        await auth.audit(actor=actor["username"], action="config.keys",
+                         detail=f"removed the key {name}", ip=_client_ip(request))
+        await overrides.refresh()
+    return JSONResponse({"ok": True, "removed": gone, "keys": await vault.status()})
+
+
+# --- payments: the connection to Stripe (the owner, at config) ----------------------
+# app/stripelink.py has what connecting does. Looking is the owner's; asking
+# Stripe again needs the session unlocked; connecting stores a signing secret
+# and makes something at Stripe, so it asks for a code of its own, like a key.
+
+def _stripe_refusal(e: Exception) -> JSONResponse:
+    """What the owner is told when Stripe could not be asked, or said no.
+    Stripe's own sentence, with anything shaped like a key taken out."""
+    if isinstance(e, stripelink.LinkError):
+        return JSONResponse({"detail": str(e), "error": e.error}, status_code=e.status)
+    assert isinstance(e, stripeapi.StripeError)
+    status = {"no_key": 409, "wrong_mode": 409, "key_refused": 409, "forbidden": 409,
+              "invalid": 409, "conflict": 409, "busy": 503}.get(e.kind, 502)
+    return JSONResponse({"detail": str(e), "error": e.kind, "unknown": e.unknown},
+                        status_code=status)
+
+
+def _stripe_mode(mode: str) -> str:
+    if mode not in stripelink.MODES:
+        raise HTTPException(status_code=404, detail="Stripe has a test mode and a live mode.")
+    return mode
+
+
+@app.get("/api/config/payments")
+async def config_payments(request: Request) -> dict:
+    """What is connected to Stripe in each mode, as last read. No key, no
+    signing secret: whether each is in place."""
+    _owner_only(request)
+    return {**await stripelink.state(), "active": await bizsettings.get("stripe.mode"),
+            "notices": await paynotices.status(), "unlock": await _unlock_state(request),
+            # What is still in the way of taking an order, in each mode.
+            "orders": await orders.readiness()}
+
+
+@app.post("/api/config/payments/{mode}/check")
+async def config_payments_check(mode: str, request: Request) -> Response:
+    """Ask Stripe again whose key this mode's is. Changes nothing at Stripe."""
+    actor = await _owner_unlocked(request, "check the Stripe connection")
+    _stripe_mode(mode)
+    try:
+        got = await stripelink.check(mode)
+    except (stripeapi.StripeError, stripelink.LinkError) as e:
+        await auth.audit(actor=actor["username"], action="config.payments",
+                         detail=f"checking Stripe ({mode}) failed: {e}",
+                         ip=_client_ip(request), ok=False)
+        return _stripe_refusal(e)
+    return JSONResponse({"ok": True, **got, "state": await stripelink.state()})
+
+
+@app.post("/api/config/payments/{mode}/connect")
+async def config_payments_connect(mode: str, request: Request,
+                                  body: dict = Body(...)) -> Response:
+    """Connect this mode: read the account behind its key, and put the
+    address for payment notices in order at Stripe, its signing secret
+    straight into the vault. Needs `code`, a fresh two-factor code."""
+    actor = _owner_only(request)
+    _stripe_mode(mode)
+    if not await vault.has(f"stripe.secret.{mode}"):         # before a code is spent on it
+        return JSONResponse({"detail": f"Save the Stripe secret key for {mode} mode first.",
+                             "error": "no_key"}, status_code=409)
+    await _owner_with_code(request, body, f"connect Stripe ({mode})",
+                           action="config.payments")
+    try:
+        done = await stripelink.connect(mode, by=actor["id"])
+    except (stripeapi.StripeError, stripelink.LinkError) as e:
+        await auth.audit(actor=actor["username"], action="config.payments",
+                         detail=f"connecting Stripe ({mode}) failed: {e}",
+                         ip=_client_ip(request), ok=False)
+        return _stripe_refusal(e)
+    account, endpoint = done["account"], done["endpoint"]
+    words = (f"notice address {endpoint['did']}" if endpoint["ok"]
+             else f"notice address not registered ({endpoint['why']})")
+    if endpoint["ok"] and endpoint["did"] in ("registered", "replaced"):
+        # Until a moment ago Stripe had nowhere to send this mode's notices
+        # (or sent them to an address whose secret is gone): ask for what
+        # the last few days held. Not being able to is no reason to fail.
+        try:
+            done["missed"] = await paynotices.missed(mode)
+        except stripeapi.StripeError as e:
+            done["missed"] = {"error": e.kind}
+    # The log says which account and what was done. Never a key or a secret.
+    await auth.audit(actor=actor["username"], action="config.payments",
+                     detail=f"connected Stripe ({mode}): account "
+                            f"{account['id'] if account else 'not readable'}; {words}",
+                     ip=_client_ip(request))
+    return JSONResponse({"ok": True, **done, "keys": await vault.status()})
+
+
+@app.get("/api/config/payments/notices")
+async def config_notices(request: Request, mode: str = "", state: str = "",
+                         before: int = 0) -> dict:
+    """The notices log, newest first: what Stripe told us and what became of
+    each. Which thing a notice was about, never what it said."""
+    _owner_only(request)
+    return {**await paynotices.listing(mode=mode or None, state=state or None,
+                                       before=before or None),
+            "status": await paynotices.status()}
+
+
+@app.post("/api/config/payments/notices/{notice_id}/again")
+async def config_notice_again(notice_id: int, request: Request) -> Response:
+    """Put a notice that was given up on back in the queue."""
+    actor = await _owner_unlocked(request, "run a payment notice again")
+    try:
+        view = await paynotices.again(notice_id)
+    except LookupError:
+        raise HTTPException(status_code=404, detail="No such notice.") from None
+    except paynotices.NotAgain as e:
+        return JSONResponse({"detail": str(e), "error": "not_again"}, status_code=409)
+    await auth.audit(actor=actor["username"], action="config.payments",
+                     detail=f"ran notice {view['event']} ({view['kind']}, {view['mode']}) again",
+                     ip=_client_ip(request))
+    return JSONResponse({"ok": True, "notice": view})
+
+
+@app.post("/api/config/payments/{mode}/missed")
+async def config_payments_missed(mode: str, request: Request) -> Response:
+    """Ask Stripe for notices that did not reach us: the ones it could not
+    deliver, and the last few days in full. Changes nothing at Stripe."""
+    actor = await _owner_unlocked(request, "ask Stripe for missed notices")
+    _stripe_mode(mode)
+    try:
+        got = await paynotices.missed(mode)
+    except stripeapi.StripeError as e:
+        return _stripe_refusal(e)
+    await auth.audit(actor=actor["username"], action="config.payments",
+                     detail=f"asked Stripe ({mode}) for missed notices: "
+                            f"{got['new']} new of {got['seen']} read",
+                     ip=_client_ip(request))
+    return JSONResponse({"ok": True, **got, "status": await paynotices.status()})
+
+
+# --- what is for sale: plans, prices and coupons (the owner, at config) -------------
+# app/catalogue.py has the rules. Reading needs the owner; every change needs
+# the session unlocked (above), and is in the log with what it was before.
+
+def _catalogue_refusal(e: catalogue.CatalogueError) -> JSONResponse:
+    return JSONResponse({"detail": str(e), **e.body}, status_code=e.status)
+
+
+async def _catalogue_change(request: Request, what: str, action: str, work) -> Any:
+    """Run one change to the catalogue for the unlocked owner; a refusal is
+    logged and re-raised for the route to answer with."""
+    actor = await _owner_unlocked(request, what)
+    try:
+        return actor, await work()
+    except catalogue.CatalogueError as e:
+        await auth.audit(actor=actor["username"], action=action,
+                         detail=f"{what}: refused: {e}", ip=_client_ip(request), ok=False)
+        raise
+
+
+def _money(amount_minor: int, currency: str) -> str:
+    places = catalogue.CURRENCIES.get(currency, (2, 0))[0]
+    return f"{amount_minor / 10 ** places:.{places}f} {currency.upper()}"
+
+
+async def _floor() -> int:
+    return int(await bizsettings.get("discount.floor_pct"))
+
+
+@app.get("/api/config/plans")
+async def config_plans(request: Request) -> dict:
+    """Every plan with its prices, past and present, and what a plan and a
+    price may be."""
+    _owner_only(request)
+    return {"plans": await catalogue.plans(),
+            "currencies": {code: {"decimals": places, "least_minor": least}
+                           for code, (places, least) in catalogue.CURRENCIES.items()},
+            "terms": dict(catalogue.TERMS), "max_amount_minor": catalogue.MAX_AMOUNT,
+            "bounds": {key: list(span) for key, span in catalogue._BOUNDS.items()},
+            "floor_pct": await _floor(), "unlock": await _unlock_state(request)}
+
+
+@app.post("/api/config/plans")
+async def config_make_plan(request: Request, body: dict = Body(...)) -> Response:
+    """Make a plan: `code`, `name`, `ram_mb`, `disk_gb`, and optionally
+    `cpu_pct`, `backup_slots`, `max_databases`, `blurb`, `position`,
+    `active`. It has no price until one is set."""
+    try:
+        actor, plan = await _catalogue_change(
+            request, "make a plan", "config.plans", lambda: catalogue.create_plan(body))
+    except catalogue.CatalogueError as e:
+        return _catalogue_refusal(e)
+    await auth.audit(actor=actor["username"], action="config.plans",
+                     detail=f"made the plan {plan['code']} ({plan['name']}, "
+                            f"{plan['ram_mb']} MB)",
+                     after=_plan_for_log(plan), ip=_client_ip(request))
+    return JSONResponse({"plan": plan})
+
+
+def _plan_for_log(plan: dict) -> dict:
+    """A plan's own fields, for the log (not its prices or who holds it)."""
+    return {k: plan[k] for k in ("code", "name", "blurb", "ram_mb", "cpu_pct", "disk_gb",
+                                 "backup_slots", "max_databases", "position", "active")}
+
+
+@app.put("/api/config/plans/{plan_id}")
+async def config_change_plan(plan_id: int, request: Request,
+                             body: dict = Body(...)) -> Response:
+    """Change a plan's name, text, size, place or whether it is on offer.
+    Room already given by it keeps what the plan said when it was given."""
+    try:
+        actor, (before, plan) = await _catalogue_change(
+            request, f"change plan {plan_id}", "config.plans",
+            lambda: catalogue.update_plan(plan_id, body))
+    except catalogue.CatalogueError as e:
+        return _catalogue_refusal(e)
+    if before:
+        await auth.audit(actor=actor["username"], action="config.plans",
+                         detail=f"changed the plan {plan['code']}: "
+                                + ", ".join(sorted(before)),
+                         before=before, after={k: plan[k] for k in before},
+                         ip=_client_ip(request))
+    return JSONResponse({"plan": plan, "changed": sorted(before)})
+
+
+@app.delete("/api/config/plans/{plan_id}")
+async def config_delete_plan(plan_id: int, request: Request) -> Response:
+    """Remove a plan nobody was ever given or sold. Any other is taken off
+    offer instead."""
+    try:
+        actor, plan = await _catalogue_change(
+            request, f"remove plan {plan_id}", "config.plans",
+            lambda: catalogue.delete_plan(plan_id))
+    except catalogue.CatalogueError as e:
+        return _catalogue_refusal(e)
+    await auth.audit(actor=actor["username"], action="config.plans",
+                     detail=f"removed the plan {plan['code']} ({plan['name']})",
+                     before=_plan_for_log(plan), ip=_client_ip(request))
+    return JSONResponse({"ok": True})
+
+
+@app.put("/api/config/plans/{plan_id}/prices")
+async def config_set_price(plan_id: int, request: Request,
+                           body: dict = Body(...)) -> Response:
+    """Say what a plan costs from now on: `currency`, `term`,
+    `amount_minor`. The price on offer is retired and kept; this is a new
+    one. Whoever pays the old price is not moved by this."""
+    try:
+        actor, done = await _catalogue_change(
+            request, f"set a price of plan {plan_id}", "config.prices",
+            lambda: catalogue.set_price(plan_id, currency=body.get("currency"),
+                                        term=body.get("term"),
+                                        amount_minor=body.get("amount_minor")))
+    except catalogue.CatalogueError as e:
+        return _catalogue_refusal(e)
+    new, old = done["price"], done["replaced"]
+    if new:
+        was = f" (was {_money(old['amount_minor'], old['currency'])})" if old else ""
+        await auth.audit(actor=actor["username"], action="config.prices",
+                         detail=f"{done['plan']['code']}, per {new['term']}: "
+                                f"{_money(new['amount_minor'], new['currency'])}{was}",
+                         before={"price_id": old["id"], "amount_minor": old["amount_minor"]}
+                         if old else None,
+                         after={"price_id": new["id"], "amount_minor": new["amount_minor"],
+                                "currency": new["currency"], "term": new["term"]},
+                         ip=_client_ip(request))
+    return JSONResponse({"plan": done["plan"], "price": new, "replaced": old,
+                         "changed": bool(new)})
+
+
+@app.delete("/api/config/prices/{price_id}")
+async def config_retire_price(price_id: int, request: Request) -> Response:
+    """Stop offering a price, with nothing in its place. It is kept."""
+    try:
+        actor, done = await _catalogue_change(
+            request, f"retire price {price_id}", "config.prices",
+            lambda: catalogue.retire_price(price_id))
+    except catalogue.CatalogueError as e:
+        return _catalogue_refusal(e)
+    old = done["price"]
+    await auth.audit(actor=actor["username"], action="config.prices",
+                     detail=f"{done['plan']['code']}, per {old['term']}: no longer offered "
+                            f"in {old['currency'].upper()} "
+                            f"(was {_money(old['amount_minor'], old['currency'])})",
+                     before={"price_id": old["id"], "amount_minor": old["amount_minor"]},
+                     ip=_client_ip(request))
+    return JSONResponse({"plan": done["plan"], "price": old})
+
+
+@app.get("/api/config/coupons")
+async def config_coupons(request: Request) -> dict:
+    """Every coupon, and the floor no discount goes below."""
+    _owner_only(request)
+    floor = await _floor()
+    return {"coupons": await catalogue.coupons(floor_pct=floor, now=time.time()),
+            "floor_pct": floor, "most_percent": catalogue.most_percent_off(floor),
+            "currencies": sorted(catalogue.CURRENCIES),
+            "decimals": {code: places for code, (places, _) in catalogue.CURRENCIES.items()},
+            "unlock": await _unlock_state(request)}
+
+
+def _coupon_words(c: dict) -> str:
+    worth = (f"{c['value']}% off" if c["kind"] == "percent"
+             else f"{_money(c['value'], c['currency'])} off")
+    return f"{c['code']} ({worth})"
+
+
+@app.post("/api/config/coupons")
+async def config_make_coupon(request: Request, body: dict = Body(...)) -> Response:
+    """Make a coupon: `kind` (percent or amount), `value`, `currency` for
+    an amount, and optionally `code` (one is made up if not given),
+    `max_redemptions`, `expires`, `note`. Refused past the floor."""
+    floor = await _floor()
+    try:
+        actor, coupon = await _catalogue_change(
+            request, "make a coupon", "config.coupons",
+            lambda: catalogue.create_coupon(body, floor_pct=floor, now=time.time()))
+    except catalogue.CatalogueError as e:
+        return _catalogue_refusal(e)
+    await auth.audit(actor=actor["username"], action="config.coupons",
+                     detail=f"made the coupon {_coupon_words(coupon)}",
+                     after={k: coupon[k] for k in ("code", "kind", "value", "currency",
+                                                   "max_redemptions", "expires", "active")},
+                     ip=_client_ip(request))
+    return JSONResponse({"coupon": coupon})
+
+
+@app.put("/api/config/coupons/{coupon_id}")
+async def config_change_coupon(coupon_id: int, request: Request,
+                               body: dict = Body(...)) -> Response:
+    """Switch a coupon on or off, limit its uses, date it, annotate it.
+    Its code and what it is worth do not change."""
+    floor = await _floor()
+    try:
+        actor, (before, coupon) = await _catalogue_change(
+            request, f"change coupon {coupon_id}", "config.coupons",
+            lambda: catalogue.update_coupon(coupon_id, body, floor_pct=floor,
+                                            now=time.time()))
+    except catalogue.CatalogueError as e:
+        return _catalogue_refusal(e)
+    if before:
+        await auth.audit(actor=actor["username"], action="config.coupons",
+                         detail=f"changed the coupon {coupon['code']}: "
+                                + ", ".join(sorted(before)),
+                         before=before, after={k: coupon[k] for k in before},
+                         ip=_client_ip(request))
+    return JSONResponse({"coupon": coupon, "changed": sorted(before)})
+
+
+@app.delete("/api/config/coupons/{coupon_id}")
+async def config_delete_coupon(coupon_id: int, request: Request) -> Response:
+    """Remove a coupon nobody has used. A used one is switched off instead."""
+    floor = await _floor()
+    try:
+        actor, coupon = await _catalogue_change(
+            request, f"remove coupon {coupon_id}", "config.coupons",
+            lambda: catalogue.delete_coupon(coupon_id, floor_pct=floor, now=time.time()))
+    except catalogue.CatalogueError as e:
+        return _catalogue_refusal(e)
+    await auth.audit(actor=actor["username"], action="config.coupons",
+                     detail=f"removed the coupon {_coupon_words(coupon)}",
+                     ip=_client_ip(request))
+    return JSONResponse({"ok": True})
+
+
+# --- announcements, legal documents and the mail test (the owner, at config) -------
+# Reading needs the owner; a change needs the session unlocked.
+
+@app.get("/api/config/notices")
+async def config_notices(request: Request) -> dict:
+    """Every announcement, the maintenance switch, and what the console
+    and the storefront are showing right now."""
+    _owner_only(request)
+    notices.forget()
+    return {"announcements": await notices.everything(),
+            "maintenance": {"on": await bizsettings.get("maintenance.on"),
+                            "message": await bizsettings.get("maintenance.message")},
+            "showing": {door: await notices.current(door) for door in ("console", "home")},
+            "scopes": list(notices.SCOPES), "tones": list(notices.TONES),
+            "max_text": notices.MAX_TEXT, "unlock": await _unlock_state(request)}
+
+
+async def _notice_change(request: Request, what: str, work) -> Any:
+    actor = await _owner_unlocked(request, what)
+    try:
+        return actor, await work()
+    except notices.NoticeError as e:
+        await auth.audit(actor=actor["username"], action="config.notices",
+                         detail=f"{what}: refused: {e}", ip=_client_ip(request), ok=False)
+        raise
+
+
+@app.post("/api/config/notices")
+async def config_make_notice(request: Request, body: dict = Body(...)) -> Response:
+    """Write an announcement: `text`, `scope` (console, home or all), and
+    optionally `tone`, `starts`, `ends`."""
+    try:
+        actor, made = await _notice_change(request, "write an announcement",
+                                           lambda: notices.create(body))
+    except notices.NoticeError as e:
+        return JSONResponse({"detail": str(e)}, status_code=e.status)
+    await auth.audit(actor=actor["username"], action="config.notices",
+                     detail=f"wrote an announcement for {made['scope']}: {made['text']}",
+                     after={k: made[k] for k in ("scope", "text", "tone", "starts", "ends")},
+                     ip=_client_ip(request))
+    return JSONResponse({"announcement": made})
+
+
+@app.put("/api/config/notices/{notice_id}")
+async def config_change_notice(notice_id: int, request: Request,
+                               body: dict = Body(...)) -> Response:
+    """Change an announcement's text, where it shows, or when."""
+    try:
+        actor, (before, now_) = await _notice_change(
+            request, f"change announcement {notice_id}",
+            lambda: notices.update(notice_id, body))
+    except notices.NoticeError as e:
+        return JSONResponse({"detail": str(e)}, status_code=e.status)
+    if before:
+        await auth.audit(actor=actor["username"], action="config.notices",
+                         detail=f"changed announcement {notice_id}: "
+                                + ", ".join(sorted(before)),
+                         before=before, after={k: now_[k] for k in before},
+                         ip=_client_ip(request))
+    return JSONResponse({"announcement": now_, "changed": sorted(before)})
+
+
+@app.delete("/api/config/notices/{notice_id}")
+async def config_delete_notice(notice_id: int, request: Request) -> Response:
+    """Remove an announcement."""
+    try:
+        actor, gone = await _notice_change(request, f"remove announcement {notice_id}",
+                                           lambda: notices.delete(notice_id))
+    except notices.NoticeError as e:
+        return JSONResponse({"detail": str(e)}, status_code=e.status)
+    await auth.audit(actor=actor["username"], action="config.notices",
+                     detail=f"removed an announcement for {gone['scope']}: {gone['text']}",
+                     ip=_client_ip(request))
+    return JSONResponse({"ok": True})
+
+
+@app.get("/api/config/legal")
+async def config_legal(request: Request) -> dict:
+    """Each legal document: its current version and how many there were."""
+    _owner_only(request)
+    return {"documents": await legal.overview(), "max_body": legal.MAX_BODY,
+            "unlock": await _unlock_state(request)}
+
+
+@app.get("/api/config/legal/{document}")
+async def config_legal_document(document: str, request: Request,
+                                version: int | None = None) -> Response:
+    """One document: every version without its text, and the text of one
+    (`?version=`, else the current one)."""
+    _owner_only(request)
+    try:
+        return JSONResponse({"document": document, "label": legal.DOCUMENTS.get(document),
+                             "versions": await legal.versions(document),
+                             "shown": await legal.read(document, version)})
+    except legal.LegalError as e:
+        return JSONResponse({"detail": str(e)}, status_code=e.status)
+
+
+@app.post("/api/config/legal/{document}")
+async def config_publish_legal(document: str, request: Request,
+                               body: dict = Body(...)) -> Response:
+    """Publish the next version of a document: `title`, `body`, and a
+    `note` on what changed. Earlier versions are kept as they were; there
+    is no editing one and no taking one back."""
+    actor = await _owner_unlocked(request, f"publish the {document} document")
+    try:
+        made = await legal.publish(document, title=body.get("title"), body=body.get("body"),
+                                   note=body.get("note") or "", by=actor["id"])
+    except legal.LegalError as e:
+        await auth.audit(actor=actor["username"], action="config.legal",
+                         detail=f"{document}: refused: {e}", ip=_client_ip(request),
+                         ok=False)
+        return JSONResponse({"detail": str(e)}, status_code=e.status)
+    await auth.audit(actor=actor["username"], action="config.legal",
+                     detail=f"published version {made['version']} of {document} "
+                            f"({made['characters']} characters)"
+                            + (f": {made['note']}" if made["note"] else ""),
+                     after={"document": document, "version": made["version"],
+                            "title": made["title"]}, ip=_client_ip(request))
+    return JSONResponse({"published": made})
+
+
+@app.post("/api/config/mail/test")
+async def config_mail_test(request: Request, body: dict = Body(...)) -> Response:
+    """Send one test mail to `to`, now, and say whether the mail server
+    took it. One mailbox gets a few of these an hour."""
+    actor = await _owner_unlocked(request, "send a test mail")
+    try:
+        address = mail.normalise(body.get("to"))
+    except mail.MailError as e:
+        return JSONResponse({"detail": str(e)}, status_code=400)
+    wait = await throttle.attempt(throttle.MAIL_ADDRESS, address)
+    if wait:
+        return JSONResponse({"detail": "That address was sent mail a moment ago. Try "
+                                       f"again {throttle.words(wait)}."}, status_code=429)
+    why = await mail.send_test(address, brand=accounts.brand())
+    await auth.audit(actor=actor["username"], action="config.mail",
+                     detail=f"test mail to {mail.masked(address)}: "
+                            + (f"not sent: {why}" if why else "taken by the mail server"),
+                     ip=_client_ip(request), ok=not why)
+    return JSONResponse({"ok": not why, "problem": why, "mail": await mail.status()})
+
+
+# --- the config address: staff (app/staff.py), and the business's own log -----------
+
+def _staff_refusal(e: Exception) -> HTTPException:
+    return HTTPException(status_code=getattr(e, "status", 400), detail=str(e))
+
+
+async def _staff_change(request: Request, body: dict, what: str) -> dict:
+    """The owner, after a fresh code: every change to who works here needs
+    one of its own, whatever the session's unlock says."""
+    return await _owner_with_code(request, body, what, action="config.staff")
+
+
+@app.get("/api/config/staff")
+async def config_staff(request: Request) -> dict:
+    """Everybody who can open a business address: the owners, and the
+    billing and support staff, with whether each has two-factor on."""
+    if not request.state.user.get("owner"):
+        raise HTTPException(status_code=403, detail="Only an owner can see that.")
+    from app import staff
+    return {"staff": await staff.everyone(),
+            "roles": auth.STAFF_ROLES,
+            "password_hours": staff.PASSWORD_HOURS,
+            # Where each of them signs in, to pass on with the password.
+            "addresses": {door: surfaces.origin(door)
+                          for door in (surfaces.DASH, surfaces.SUPPORT)}}
+
+
+@app.post("/api/config/staff")
+async def config_staff_create(request: Request, body: dict = Body(...)) -> Response:
+    """A new member of staff. The answer holds their first password, made
+    up here and shown this once: they replace it when they first sign in,
+    and then set up two-factor before anything else."""
+    from app import staff
+    try:
+        name = auth.normalise_username(str(body.get("username") or ""))
+        staff._role(body.get("role"))
+    except (auth.AuthError, staff.StaffError) as e:
+        raise _staff_refusal(e)
+    actor = await _staff_change(request, body, f"add {name} to the staff")
+    try:
+        made, password = await staff.create(username=name, role=body.get("role"),
+                                            display=body.get("display") or "")
+    except staff.StaffError as e:
+        await auth.audit(actor=actor["username"], action="config.staff",
+                         detail=f"add {name}: {e}", ip=_client_ip(request), ok=False)
+        raise _staff_refusal(e)
+    await auth.audit(actor=actor["username"], action="config.staff",
+                     detail=f"added {made['username']} to the staff as {made['role']}",
+                     after={"username": made["username"], "role": made["role"]},
+                     ip=_client_ip(request))
+    return JSONResponse({"member": made, "password": password,
+                         "password_hours": staff.PASSWORD_HOURS},
+                        headers={"Cache-Control": "no-store"})
+
+
+@app.put("/api/config/staff/{username}")
+async def config_staff_change(username: str, request: Request,
+                              body: dict = Body(...)) -> dict:
+    """Change a member of staff: which role, the name shown, switched off
+    or on, or a lock from wrong passwords cleared."""
+    from app import staff
+    try:
+        target = await staff._staff(username)
+    except staff.StaffError as e:
+        raise _staff_refusal(e)
+    actor = await _staff_change(request, body, f"change {target['username']}")
+    try:
+        before, after, changed = await staff.change(
+            target["username"], role=body.get("role"), display=body.get("display"),
+            disabled=body.get("disabled"), unlock=body.get("unlock"))
+    except staff.StaffError as e:
+        await auth.audit(actor=actor["username"], action="config.staff",
+                         detail=f"change {target['username']}: {e}",
+                         ip=_client_ip(request), ok=False)
+        raise _staff_refusal(e)
+    kept = ("role", "display", "disabled")
+    await auth.audit(actor=actor["username"], action="config.staff",
+                     detail=f"changed {after['username']}: " + ", ".join(changed),
+                     before={k: before[k] for k in kept}, after={k: after[k] for k in kept},
+                     ip=_client_ip(request))
+    return {"member": after, "changed": changed}
+
+
+@app.post("/api/config/staff/{username}/password")
+async def config_staff_password(username: str, request: Request,
+                                body: dict = Body(...)) -> Response:
+    """A new made-up password for somebody who has lost theirs, shown this
+    once. Every session they had ends."""
+    from app import staff
+    try:
+        target = await staff._staff(username)
+    except staff.StaffError as e:
+        raise _staff_refusal(e)
+    actor = await _staff_change(request, body,
+                                f"replace the password of {target['username']}")
+    try:
+        password, ended = await staff.replace_password(target["username"])
+    except staff.StaffError as e:
+        raise _staff_refusal(e)
+    await auth.audit(actor=actor["username"], action="config.staff",
+                     detail=f"replaced the password of {target['username']}; "
+                            f"{ended} session(s) ended", ip=_client_ip(request))
+    return JSONResponse({"password": password, "password_hours": staff.PASSWORD_HOURS,
+                         "sessions_ended": ended, "member": await staff.one(target["username"])},
+                        headers={"Cache-Control": "no-store"})
+
+
+@app.delete("/api/config/staff/{username}/2fa")
+async def config_staff_two_factor(username: str, request: Request,
+                                  body: dict = Body(...)) -> dict:
+    """Turn a member of staff's two-factor off (a lost phone, no recovery
+    codes). Their sessions end, and the address they next sign in at shows
+    them the setup before anything else."""
+    from app import staff
+    try:
+        target = await staff._staff(username)
+    except staff.StaffError as e:
+        raise _staff_refusal(e)
+    actor = await _staff_change(request, body,
+                                f"reset two-factor for {target['username']}")
+    try:
+        was, ended = await staff.reset_two_factor(target["username"])
+    except staff.StaffError as e:
+        raise _staff_refusal(e)
+    await auth.audit(actor=actor["username"], action="config.staff",
+                     detail=f"reset two-factor for {target['username']} (it was "
+                            f"{'on' if was else 'off'}); {ended} session(s) ended",
+                     ip=_client_ip(request))
+    return {"was_enabled": was, "sessions_ended": ended,
+            "member": await staff.one(target["username"])}
+
+
+@app.delete("/api/config/staff/{username}/sessions")
+async def config_staff_sessions(username: str, request: Request,
+                                body: dict = Body(...)) -> dict:
+    """Sign a member of staff out everywhere."""
+    from app import staff
+    try:
+        target = await staff._staff(username)
+    except staff.StaffError as e:
+        raise _staff_refusal(e)
+    actor = await _staff_change(request, body, f"sign {target['username']} out")
+    ended = await staff.end_sessions(target["username"])
+    await auth.audit(actor=actor["username"], action="config.staff",
+                     detail=f"ended {ended} session(s) of {target['username']}",
+                     ip=_client_ip(request))
+    return {"sessions_ended": ended}
+
+
+@app.delete("/api/config/staff/{username}")
+async def config_staff_remove(username: str, request: Request,
+                              body: dict = Body(...)) -> dict:
+    """Take a member of staff's account away."""
+    from app import staff
+    try:
+        target = await staff._staff(username)
+    except staff.StaffError as e:
+        raise _staff_refusal(e)
+    actor = await _staff_change(request, body, f"remove {target['username']} from the staff")
+    try:
+        was = await staff.remove(target["username"])
+    except staff.StaffError as e:
+        raise _staff_refusal(e)
+    await auth.audit(actor=actor["username"], action="config.staff",
+                     detail=f"removed {was['username']} ({was['role']}) from the staff",
+                     before={"username": was["username"], "role": was["role"]},
+                     ip=_client_ip(request))
+    return {"removed": was["username"]}
+
+
+@app.get("/api/config/log")
+async def config_log(request: Request, limit: int = 200, actor: str = "", action: str = "",
+                     door: str = "", since: float = 0.0, q: str = "",
+                     bare: bool = False) -> dict:
+    """What was done at the addresses the business is run from, and at the
+    customers': who changed a price, who was given room, who signed in.
+    The panel's own log stays at the panel. `bare` also shows the guard's
+    note of each bare request beside the entry that says what it did."""
+    if not request.state.user.get("owner"):
+        raise HTTPException(status_code=403, detail="Only an owner can see that.")
+    doors = (door,) if door in auth.BUSINESS_LOG else auth.BUSINESS_LOG
+    without = () if bare else auth.BARE_CONFIG_REQUESTS
+    return {"items": await auth.audit_entries(limit=min(max(1, limit), 500), actor=actor,
+                                              action=action, since=since, query=q,
+                                              doors=doors, with_door=True, without=without),
+            "actions": await auth.audit_actions(doors=auth.BUSINESS_LOG, without=without),
+            "doors": list(auth.BUSINESS_LOG)}
+
+
+async def _tell_agent(node_id: str) -> dict:
+    """Push a machine's split to its agent. If it cannot be told now it
+    asks again by itself the next time it starts; say which happened."""
+    from app import pools
+    async with db.session() as s:
+        from app.db.models import Node
+        node = await s.get(Node, node_id)
+        split = pools.for_agent(node) if node is not None else {"configured": False}
+    answer = await engine.push_pools(node_id, split)
+    if answer is None:
+        return {"told": False, "detail": "The machine did not answer; it picks the "
+                                         "split up the next time its agent starts."}
+    return {"told": True, "kernel": bool(answer.get("kernel")),
+            "kernel_why": answer.get("kernel_why")}
+
+
 @app.delete("/api/admin/users/{username}/2fa")
 async def admin_reset_2fa(username: str, request: Request) -> dict:
     """Turn somebody's two-factor sign-in off (a lost phone and no recovery
     codes). Their sessions end; they sign in with the password and can set
     it up again."""
+    await _house_account(request, username)
     from app import access
     try:
         was = await access.admin_reset(username)
@@ -4572,8 +7455,8 @@ async def admin_reset_2fa(username: str, request: Request) -> dict:
 
 
 @app.get("/api/admin/users/{username}/servers")
-async def admin_user_grants(username: str) -> dict:
-    from app import access
+async def admin_user_grants(username: str, request: Request) -> dict:
+    await _house_account(request, username, change=False)
     try:
         return {"items": await access.grants_of(username), "grantable": access.GRANTABLE}
     except auth.AuthError as e:
@@ -4585,6 +7468,7 @@ async def admin_set_grant(username: str, server_id: str, request: Request,
                           body: dict = Body(...)) -> dict:
     """What `username` may do on this one server, on top of their role. An
     empty list takes it away."""
+    await _house_account(request, username)
     from app import access
     try:
         grant = await access.set_grant(username, server_id, body.get("permissions"))
@@ -4600,6 +7484,7 @@ async def admin_set_grant(username: str, server_id: str, request: Request,
 
 @app.delete("/api/admin/users/{username}/servers/{server_id}")
 async def admin_remove_grant(username: str, server_id: str, request: Request) -> dict:
+    await _house_account(request, username)
     from app import access
     try:
         await access.set_grant(username, server_id, [])
@@ -4637,12 +7522,14 @@ async def admin_revoke_token(token_id: int, request: Request) -> dict:
 
 
 @app.get("/api/admin/users/{username}/sessions")
-async def admin_user_sessions(username: str) -> dict:
+async def admin_user_sessions(username: str, request: Request) -> dict:
+    await _house_account(request, username, change=False)
     return {"items": await auth.sessions_for(username)}
 
 
 @app.delete("/api/admin/users/{username}/sessions")
 async def admin_end_sessions(username: str, request: Request) -> dict:
+    await _house_account(request, username)
     dropped = await auth.revoke_all(username)
     await auth.audit(actor=request.state.user["username"],
                action="admin.users.sessions",
@@ -4655,15 +7542,19 @@ async def admin_end_sessions(username: str, request: Request) -> dict:
 async def admin_audit(limit: int = 200, actor: str = "", action: str = "",
                       server_id: str = "", since: float = 0.0,
                       q: str = "") -> dict:
+    # The panel's own log: what customers do at the console and what the
+    # owner does at the business doors is kept from it (auth.PANEL_LOG).
     return {"items": await auth.audit_entries(limit=limit, actor=actor, action=action,
                                         server_id=server_id, since=since,
-                                        query=q)}
+                                        query=q, doors=auth.PANEL_LOG)}
 
 
 @app.get("/api/admin/audit/actions")
 async def admin_audit_actions() -> dict:
-    return {"actions": await auth.audit_actions(),
-            "actors": sorted({u["username"] for u in await auth.list_users()})}
+    return {"actions": await auth.audit_actions(doors=auth.PANEL_LOG),
+            "actors": sorted({u["username"]
+                              for u in await auth.list_users(realm=surfaces.HOUSE)
+                              if u["role"] not in auth.STAFF_ROLES})}
 
 
 # The backdrop, resolved server-side rather than probed from the browser.
@@ -4709,29 +7600,38 @@ if STATIC_DIR.exists():
                   name="assets")
 
 
-@app.get("/")
-async def index() -> Response:
-    """Serve the shell."""
+def _page(name: str, missing: int = 500) -> Response:
     try:
-        html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+        html = (STATIC_DIR / name).read_text(encoding="utf-8")
     except OSError:
-        raise HTTPException(500, "frontend is missing from this image")
-    return Response(
-        content=html,
-        media_type="text/html",
-        headers={"Cache-Control": "no-cache, must-revalidate"},
-    )
+        raise HTTPException(missing, "frontend is missing from this image"
+                            if missing == 500 else "Not found.")
+    return Response(content=html, media_type="text/html",
+                    headers={"Cache-Control": "no-cache, must-revalidate"})
+
+
+@app.get("/")
+async def index(request: Request) -> Response:
+    """Serve the shell of whichever door this is.
+
+    The panel's is the interface every install has had. The other doors get
+    one small page each until their own interface is built: enough to sign
+    in and see that the session belongs to that address alone.
+    """
+    door = _door(request)
+    if door == surfaces.PANEL:
+        return _page("index.html")
+    if door == surfaces.HOME:
+        return _page("home.html")
+    return _page("door.html")
 
 
 @app.get("/status")
-async def status_page() -> Response:
+async def status_page(request: Request) -> Response:
     """The public status page (its data is /api/status)."""
-    try:
-        html = (STATIC_DIR / "status.html").read_text(encoding="utf-8")
-    except OSError:
+    if _door(request) not in policy.doors_of("GET", "/api/status"):
         raise HTTPException(404, "Not found.")
-    return Response(content=html, media_type="text/html",
-                    headers={"Cache-Control": "no-cache, must-revalidate"})
+    return _page("status.html", missing=404)
 
 
 @app.get("/favicon.ico")
@@ -4740,3 +7640,36 @@ async def favicon():
     if not path.is_file():
         raise HTTPException(404, "no icon")
     return FileResponse(path, media_type="image/png")
+
+
+
+# --- one image, two processes ---------------------------------------------------
+#
+# The public process (BLESSFORGE_SERVE=public) answers the home page and the
+# customer console; the private one answers the panel and the business
+# doors. They are the same code, and the guard already refuses a route at a
+# door it does not belong to. This goes one step further for the process
+# that faces the internet: the routes of doors it does not serve are taken
+# out of its table altogether, so a mistake in the guard, a spoofed Host
+# header or a proxy that forwards the wrong name still finds nothing there
+# to call.
+
+def _prune_routes() -> int:
+    served = surfaces.served()
+    if not surfaces.split() or served >= frozenset(surfaces.ALL):
+        return 0
+    kept, dropped = [], 0
+    for route in app.router.routes:
+        path = getattr(route, "path", "")
+        if path.startswith("/api") and path != "/api/healthz":
+            concrete = re.sub(r"\{[^}]*\}", "x", path)
+            methods = (getattr(route, "methods", None) or {"GET"}) - {"HEAD", "OPTIONS"}
+            if not any(policy.doors_of(m, concrete) & served for m in methods):
+                dropped += 1
+                continue
+        kept.append(route)
+    app.router.routes[:] = kept
+    return dropped
+
+
+_PRUNED = _prune_routes()

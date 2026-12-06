@@ -134,15 +134,26 @@ async def pushed(a: str, b: str):
     await mine.__anext__()                      # retry:
     hello = await frames(mine, 1)
     check("a stream opens with hello", hello and hello[0]["type"] == "hello")
-    fleetbus.publish({"type": "status", "server": b, "state": "running"})
-    fleetbus.publish({"type": "crash", "server": a, "code": 1})
-    fleetbus.publish({"type": "stats", "servers": {a: {"cpu": 12.0}, b: {"cpu": 99.0}}})
+    fleetbus.publish({"type": "status", "server": b, "state": "running"}, sold=False)
+    # A sold server's events are not the panel's to hear (app/wall.py): the
+    # publisher has to say which side the server is on, and these go nowhere.
+    fleetbus.publish({"type": "crash", "server": a, "code": 9}, sold=True)
+    fleetbus.publish({"type": "crash", "server": a, "code": 1}, sold=False)
+    fleetbus.publish({"type": "stats", "servers": {a: {"cpu": 12.0}, b: {"cpu": 99.0}}},
+                     sold=False)
     got = await frames(mine, 2)
     check("a browser hears about its own servers and nothing about the others",
-          [g["type"] for g in got] == ["crash", "stats"]
+          [g["type"] for g in got] == ["crash", "stats"] and got[0]["code"] == 1
           and list(got[1]["servers"]) == [a], got)
+    try:
+        fleetbus.publish({"type": "crash", "server": a})
+        said = True
+    except TypeError:
+        said = False
+    check("nothing is published without saying which side of the wall it is about",
+          not said)
     for i in range(fleetbus.QUEUE + 10):
-        fleetbus.publish({"type": "status", "server": a, "state": f"s{i}"})
+        fleetbus.publish({"type": "status", "server": a, "state": f"s{i}"}, sold=False)
     got = await frames(mine, 1)
     check("a browser that falls behind is told it lagged, not fed a gap",
           got and got[0]["type"] == "lagged", got[:1])

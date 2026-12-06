@@ -11,7 +11,15 @@ env:
   IMAGE_NAME: ${{ github.repository }}
 
 jobs:
+  # Nothing below publishes from a commit whose tests fail: every image job
+  # waits for this one (tests.yml, the same run every branch gets).
+  tests:
+    uses: ./.github/workflows/tests.yml
+    permissions:
+      contents: read
+
   build-and-push:
+    needs: tests
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -59,6 +67,7 @@ jobs:
   # what docker-compose.yml's `agent` service runs, instead of the whole
   # panel image. Tagged as the panel's is.
   agent-image:
+    needs: tests
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -112,6 +121,7 @@ jobs:
   # the same Dockerfile. Only from main: the tag is the Java major, not a
   # release, and every node pulls the same one.
   runtime-images:
+    needs: tests
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:

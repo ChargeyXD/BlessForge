@@ -90,6 +90,13 @@ async def create_server(job: Job, **params) -> dict:
     return await _with_voice(job, (result or {}).get("server_id"), result)
 
 
+@task("start_over")
+async def start_over(job: Job, server_id: str, **params) -> dict:
+    from app import provision
+    result = await provision.start_over(job, server_id, **params)
+    return await _with_voice(job, (result or {}).get("server_id"), result)
+
+
 @task("reinstall_loader")
 async def reinstall_loader(job: Job, server_id: str) -> dict:
     from app import provision

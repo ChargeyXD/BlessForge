@@ -23,11 +23,22 @@ Fail closed
 route is unreachable until someone adds a rule, which is the safe
 direction to be wrong in: a locked-out admin files a bug, an open
 endpoint does not.
+
+A third question: at which door
+-------------------------------
+BlessForge answers on several addresses (app/surfaces.py), and a rule also
+names the doors it exists at. The default is the panel alone, so a new
+route is a panel route until somebody decides a customer or the public may
+reach it -- the same fail-closed direction, one level up. At any other door
+the route is `DENY`, and the guard answers "not found": the console does
+not have an /api/admin that refuses customers, it has no /api/admin.
 """
 from __future__ import annotations
 
 import re
 from typing import NamedTuple
+
+from app import surfaces
 
 # Sentinels. `PUBLIC` needs no session at all; `ANY` needs a session but no
 # particular permission; `ADMIN` needs the admin role; `DENY` is the
@@ -42,14 +53,34 @@ DENY = "@deny"
 NODE = "@node"
 
 
+# Where a rule exists. Nearly everything is the panel's and nobody else's.
+PANEL_ONLY = frozenset({surfaces.PANEL})
+# Signing in, out and looking after your own account: every door with a
+# sign-in needs these, and each keeps its own sessions.
+SIGN_IN = surfaces.SIGN_IN
+CONFIG_ONLY = frozenset({surfaces.CONFIG})
+CONSOLE_ONLY = frozenset({surfaces.CONSOLE})
+HOME_ONLY = frozenset({surfaces.HOME})
+# A server's own routes that its customer has at the console as well as the
+# house has at the panel. Which SERVERS each door has is not decided here
+# but by the wall (app/wall.py): the panel's are the house's, the console's
+# are the signed-in customer's own, and the two sets never meet. A route is
+# added to this set only after it has been read for what it says about the
+# machine and about other servers.
+PANEL_AND_CONSOLE = frozenset({surfaces.PANEL, surfaces.CONSOLE})
+EVERYWHERE = frozenset(surfaces.ALL)
+
+
 class Rule(NamedTuple):
     method: str          # "*" for any
     pattern: re.Pattern
     permission: str
     scoped: bool         # does the {server_id} in the path have to be in scope
+    doors: frozenset[str] = PANEL_ONLY
 
 
-def _r(method: str, path: str, permission: str, scoped: bool = False) -> Rule:
+def _r(method: str, path: str, permission: str, scoped: bool = False,
+       doors: frozenset[str] = PANEL_ONLY) -> Rule:
     """Build a rule from a FastAPI-style path.
 
     `{name}` becomes a segment wildcard, so the table reads like the route
@@ -57,32 +88,105 @@ def _r(method: str, path: str, permission: str, scoped: bool = False) -> Rule:
     """
     escaped = re.escape(path)
     escaped = re.sub(r"\\\{[a-z_]+\\\}", r"[^/]+", escaped)
-    return Rule(method.upper(), re.compile(f"^{escaped}$"), permission, scoped)
+    return Rule(method.upper(), re.compile(f"^{escaped}$"), permission, scoped,
+                frozenset(doors))
 
 
 # Order matters: the first match wins, so the specific rules come before
 # the catch-alls for the same prefix.
 RULES: list[Rule] = [
     # --- open, because they are what the login screen itself needs ------
-    _r("GET", "/api/healthz", PUBLIC),
+    _r("GET", "/api/healthz", PUBLIC, doors=EVERYWHERE),
     # The public status page: off (404) until an admin switches it on, and
     # then only the servers they chose (app/statuspage.py).
-    _r("GET", "/api/status", PUBLIC),
-    _r("POST", "/api/auth/login", PUBLIC),
-    _r("POST", "/api/auth/login/2fa", PUBLIC),  # the code step (challenge-bound)
-    _r("GET", "/api/auth/session", PUBLIC),     # answers "are you logged in"
-    _r("POST", "/api/auth/logout", ANY),
-    _r("POST", "/api/auth/password", ANY),      # changing your OWN password
+    _r("GET", "/api/status", PUBLIC,
+       doors=frozenset({surfaces.PANEL, surfaces.HOME})),
+    # The home page (app/storefront.py): what is for sale, the legal
+    # documents' current versions, who sells. Nobody signs in there.
+    _r("GET", "/api/home", PUBLIC, doors=HOME_ONLY),
+    _r("GET", "/api/home/legal/{document}", PUBLIC, doors=HOME_ONLY),
+    _r("POST", "/api/auth/login", PUBLIC, doors=SIGN_IN),
+    # The first account, made with the setup code from the server log.
+    # At the panel only: an install is not set up from a public address.
+    _r("POST", "/api/auth/setup", PUBLIC),
+    # the code step (challenge-bound)
+    _r("POST", "/api/auth/login/2fa", PUBLIC, doors=SIGN_IN),
+    # answers "are you logged in"
+    _r("GET", "/api/auth/session", PUBLIC, doors=SIGN_IN),
+    _r("POST", "/api/auth/logout", ANY, doors=SIGN_IN),
+    # changing your OWN password
+    _r("POST", "/api/auth/password", ANY, doors=SIGN_IN),
     # Your own two-factor sign-in and API tokens (app/access.py). The guard
-    # refuses everything under /api/auth to an API token.
-    _r("GET", "/api/auth/2fa", ANY),
-    _r("POST", "/api/auth/2fa/setup", ANY),
-    _r("POST", "/api/auth/2fa/enable", ANY),
-    _r("POST", "/api/auth/2fa/disable", ANY),
-    _r("POST", "/api/auth/2fa/recovery", ANY),
+    # refuses everything under /api/auth to an API token. Two-factor is the
+    # account's, wherever it signs in; API tokens are a panel feature.
+    _r("GET", "/api/auth/2fa", ANY, doors=SIGN_IN),
+    _r("POST", "/api/auth/2fa/setup", ANY, doors=SIGN_IN),
+    _r("POST", "/api/auth/2fa/enable", ANY, doors=SIGN_IN),
+    _r("POST", "/api/auth/2fa/disable", ANY, doors=SIGN_IN),
+    _r("POST", "/api/auth/2fa/recovery", ANY, doors=SIGN_IN),
     _r("GET", "/api/auth/tokens", ANY),
     _r("POST", "/api/auth/tokens", ANY),
     _r("DELETE", "/api/auth/tokens/{token_id}", ANY),
+    # Where your own account is signed in, and signing a device out.
+    _r("GET", "/api/auth/devices", ANY, doors=SIGN_IN),
+    _r("POST", "/api/auth/devices/end-others", ANY, doors=SIGN_IN),
+    _r("DELETE", "/api/auth/devices/{device_id}", ANY, doors=SIGN_IN),
+
+    # --- a customer's account, before there is one (app/accounts.py) ----
+    # Open, and at the console only: asking for an account, the emailed
+    # link, a forgotten password. None of them says whether an address has
+    # an account, and each is counted per network and per mailbox.
+    _r("GET", "/api/account/options", PUBLIC, doors=CONSOLE_ONLY),
+    _r("POST", "/api/account/signup", PUBLIC, doors=CONSOLE_ONLY),
+    _r("POST", "/api/account/link", PUBLIC, doors=CONSOLE_ONLY),
+    _r("POST", "/api/account/finish", PUBLIC, doors=CONSOLE_ONLY),
+    _r("POST", "/api/account/reset", PUBLIC, doors=CONSOLE_ONLY),
+    _r("POST", "/api/account/reset/finish", PUBLIC, doors=CONSOLE_ONLY),
+    # Stripe's notices (app/paynotices.py). No session to check: the proof
+    # is the signature on the body, and it is the route that checks it.
+    _r("POST", "/api/hooks/stripe/{mode}", PUBLIC, doors=CONSOLE_ONLY),
+
+    # --- the console: a customer's allowances, and making a server in one
+    # (the routes look everything up as the caller's own) ----------------
+    _r("GET", "/api/console/overview", ANY, doors=CONSOLE_ONLY),
+    _r("GET", "/api/console/loaders", ANY, doors=CONSOLE_ONLY),
+    _r("POST", "/api/console/allowances/{allowance_id}/server", ANY, doors=CONSOLE_ONLY),
+    _r("GET", "/api/console/servers/{server_id}", ANY, doors=CONSOLE_ONLY),
+    _r("POST", "/api/console/servers/{server_id}/start-over", ANY, doors=CONSOLE_ONLY),
+    _r("GET", "/api/console/jobs", ANY, doors=CONSOLE_ONLY),
+    _r("GET", "/api/console/jobs/{job_id}", ANY, doors=CONSOLE_ONLY),
+    # Ordering (app/orders.py): every order is looked up as the caller's own.
+    _r("GET", "/api/console/shop", ANY, doors=CONSOLE_ONLY),
+    _r("POST", "/api/console/shop/quote", ANY, doors=CONSOLE_ONLY),
+    _r("GET", "/api/console/orders", ANY, doors=CONSOLE_ONLY),
+    _r("POST", "/api/console/orders", ANY, doors=CONSOLE_ONLY),
+    _r("GET", "/api/console/orders/{number}", ANY, doors=CONSOLE_ONLY),
+    _r("POST", "/api/console/orders/{number}/pay", ANY, doors=CONSOLE_ONLY),
+    _r("POST", "/api/console/orders/{number}/cancel", ANY, doors=CONSOLE_ONLY),
+    _r("POST", "/api/console/orders/{number}/check", ANY, doors=CONSOLE_ONLY),
+    # What the caller's own subscriptions are waiting for, and "Pay now"
+    # (app/billing.py).
+    _r("GET", "/api/console/billing", ANY, doors=CONSOLE_ONLY),
+    _r("POST", "/api/console/billing/{number}/pay", ANY, doors=CONSOLE_ONLY),
+    # Cancelling and resuming, the card on file (Stripe's portal), and the
+    # invoices with their PDFs (app/billing.py). Each finds the caller's own.
+    _r("POST", "/api/console/billing/{number}/cancel", ANY, doors=CONSOLE_ONLY),
+    _r("POST", "/api/console/billing/{number}/resume", ANY, doors=CONSOLE_ONLY),
+    _r("POST", "/api/console/billing/{number}/card", ANY, doors=CONSOLE_ONLY),
+    _r("GET", "/api/console/billing/invoices", ANY, doors=CONSOLE_ONLY),
+    _r("POST", "/api/console/billing/invoices/{invoice_id}/pdf", ANY, doors=CONSOLE_ONLY),
+    # Changing the plan (app/planchange.py): what it can move to, what a
+    # move comes to, yes, Stripe's page for its charge, and taking it back.
+    _r("GET", "/api/console/billing/{number}/plans", ANY, doors=CONSOLE_ONLY),
+    _r("POST", "/api/console/billing/{number}/quote", ANY, doors=CONSOLE_ONLY),
+    _r("POST", "/api/console/billing/{number}/change", ANY, doors=CONSOLE_ONLY),
+    _r("POST", "/api/console/billing/{number}/change/pay", ANY, doors=CONSOLE_ONLY),
+    _r("POST", "/api/console/billing/{number}/change/withdraw", ANY, doors=CONSOLE_ONLY),
+    # Money back (app/refunds.py): the first order's refund, and withdrawal
+    # under the EU's 14-day rule. Each finds the caller's own.
+    _r("POST", "/api/console/billing/{number}/refund", ANY, doors=CONSOLE_ONLY),
+    _r("POST", "/api/console/billing/{number}/withdraw", ANY, doors=CONSOLE_ONLY),
+    _r("GET", "/api/console/legal/{document}", ANY, doors=CONSOLE_ONLY),
 
     # --- the node agents (node token, checked in the route) -------------
     _r("GET", "/api/agent/servers", NODE),
@@ -95,6 +199,9 @@ RULES: list[Rule] = [
     _r("*", "/api/admin/users", ADMIN),
     _r("*", "/api/admin/users/{username}", ADMIN),
     _r("*", "/api/admin/users/{username}/password", ADMIN),
+    # Who owns the install. The route itself asks for an owner and their
+    # password again; ADMIN here is the floor, not the whole check.
+    _r("POST", "/api/admin/users/{username}/owner", ADMIN),
     _r("*", "/api/admin/users/{username}/sessions", ADMIN),
     _r("*", "/api/admin/users/{username}/2fa", ADMIN),
     _r("*", "/api/admin/users/{username}/servers", ADMIN),
@@ -107,6 +214,84 @@ RULES: list[Rule] = [
     _r("*", "/api/admin/join-host", ADMIN),
     _r("GET", "/api/admin/audit/actions", ADMIN),
     _r("GET", "/api/admin/permissions", ADMIN),
+
+    # --- the config address: the owner's, and nobody else's ---------------
+    # The machine's RAM split (app/pools.py). ADMIN here is the floor; the
+    # routes themselves ask for an owner and a fresh two-factor code.
+    _r("GET", "/api/config/pools", ADMIN, doors=CONFIG_ONLY),
+    _r("PUT", "/api/config/pools/{node_id}", ADMIN, doors=CONFIG_ONLY),
+    _r("DELETE", "/api/config/pools/{node_id}", ADMIN, doors=CONFIG_ONLY),
+    _r("POST", "/api/config/pools/{node_id}/network", ADMIN, doors=CONFIG_ONLY),
+    # Customers and their allowances. ADMIN is the floor: each route asks for
+    # the owner, and the ones that change something for a fresh code.
+    _r("GET", "/api/config/customers", ADMIN, doors=CONFIG_ONLY),
+    _r("POST", "/api/config/customers/invite", ADMIN, doors=CONFIG_ONLY),
+    _r("POST", "/api/config/customers/{user_id}/billing", ADMIN, doors=CONFIG_ONLY),
+    _r("GET", "/api/config/orders", ADMIN, doors=CONFIG_ONLY),
+    _r("GET", "/api/config/subscriptions", ADMIN, doors=CONFIG_ONLY),
+    _r("POST", "/api/config/subscriptions/{sub_id}/compare", ADMIN, doors=CONFIG_ONLY),
+    _r("POST", "/api/config/subscriptions/{sub_id}/more-time", ADMIN, doors=CONFIG_ONLY),
+    _r("GET", "/api/config/subscriptions/{sub_id}/prices", ADMIN, doors=CONFIG_ONLY),
+    _r("POST", "/api/config/subscriptions/{sub_id}/move", ADMIN, doors=CONFIG_ONLY),
+    _r("POST", "/api/config/subscriptions/{sub_id}/call-off", ADMIN, doors=CONFIG_ONLY),
+    _r("GET", "/api/config/subscriptions/{sub_id}/money", ADMIN, doors=CONFIG_ONLY),
+    _r("POST", "/api/config/subscriptions/{sub_id}/refund", ADMIN, doors=CONFIG_ONLY),
+    _r("GET", "/api/config/disputes", ADMIN, doors=CONFIG_ONLY),
+    _r("GET", "/api/config/disputes/{dispute_id}", ADMIN, doors=CONFIG_ONLY),
+    _r("POST", "/api/config/disputes/{dispute_id}/refund-and-end", ADMIN,
+       doors=CONFIG_ONLY),
+    _r("POST", "/api/config/allowances", ADMIN, doors=CONFIG_ONLY),
+    _r("DELETE", "/api/config/allowances/{allowance_id}", ADMIN, doors=CONFIG_ONLY),
+    _r("DELETE", "/api/config/allowances/{allowance_id}/server", ADMIN, doors=CONFIG_ONLY),
+    # A fresh code unlocks the session for ten minutes (app/unlock.py); the
+    # business's settings (app/settings.py) and the keys other services
+    # issue, sealed and never read back (app/vault.py).
+    _r("GET", "/api/config/unlock", ADMIN, doors=CONFIG_ONLY),
+    _r("POST", "/api/config/unlock", ADMIN, doors=CONFIG_ONLY),
+    _r("DELETE", "/api/config/unlock", ADMIN, doors=CONFIG_ONLY),
+    _r("GET", "/api/config/settings", ADMIN, doors=CONFIG_ONLY),
+    _r("PUT", "/api/config/settings", ADMIN, doors=CONFIG_ONLY),
+    _r("GET", "/api/config/keys", ADMIN, doors=CONFIG_ONLY),
+    _r("PUT", "/api/config/keys/{name}", ADMIN, doors=CONFIG_ONLY),
+    _r("DELETE", "/api/config/keys/{name}", ADMIN, doors=CONFIG_ONLY),
+    # Stripe: what is connected, and connecting it (app/stripelink.py).
+    _r("GET", "/api/config/payments", ADMIN, doors=CONFIG_ONLY),
+    _r("POST", "/api/config/payments/{mode}/check", ADMIN, doors=CONFIG_ONLY),
+    _r("POST", "/api/config/payments/{mode}/connect", ADMIN, doors=CONFIG_ONLY),
+    _r("POST", "/api/config/payments/{mode}/missed", ADMIN, doors=CONFIG_ONLY),
+    _r("GET", "/api/config/payments/notices", ADMIN, doors=CONFIG_ONLY),
+    _r("POST", "/api/config/payments/notices/{notice_id}/again", ADMIN, doors=CONFIG_ONLY),
+    # What is for sale (app/catalogue.py): plans, their prices, coupons.
+    _r("GET", "/api/config/plans", ADMIN, doors=CONFIG_ONLY),
+    _r("POST", "/api/config/plans", ADMIN, doors=CONFIG_ONLY),
+    _r("PUT", "/api/config/plans/{plan_id}", ADMIN, doors=CONFIG_ONLY),
+    _r("DELETE", "/api/config/plans/{plan_id}", ADMIN, doors=CONFIG_ONLY),
+    _r("PUT", "/api/config/plans/{plan_id}/prices", ADMIN, doors=CONFIG_ONLY),
+    _r("DELETE", "/api/config/prices/{price_id}", ADMIN, doors=CONFIG_ONLY),
+    _r("GET", "/api/config/coupons", ADMIN, doors=CONFIG_ONLY),
+    _r("POST", "/api/config/coupons", ADMIN, doors=CONFIG_ONLY),
+    _r("PUT", "/api/config/coupons/{coupon_id}", ADMIN, doors=CONFIG_ONLY),
+    _r("DELETE", "/api/config/coupons/{coupon_id}", ADMIN, doors=CONFIG_ONLY),
+    # Announcements (app/notices.py), legal documents (app/legal.py), and a
+    # test of the mail settings.
+    _r("GET", "/api/config/notices", ADMIN, doors=CONFIG_ONLY),
+    _r("POST", "/api/config/notices", ADMIN, doors=CONFIG_ONLY),
+    _r("PUT", "/api/config/notices/{notice_id}", ADMIN, doors=CONFIG_ONLY),
+    _r("DELETE", "/api/config/notices/{notice_id}", ADMIN, doors=CONFIG_ONLY),
+    _r("GET", "/api/config/legal", ADMIN, doors=CONFIG_ONLY),
+    _r("GET", "/api/config/legal/{document}", ADMIN, doors=CONFIG_ONLY),
+    _r("POST", "/api/config/legal/{document}", ADMIN, doors=CONFIG_ONLY),
+    _r("POST", "/api/config/mail/test", ADMIN, doors=CONFIG_ONLY),
+    # Who works at the business addresses (app/staff.py): every change needs
+    # a fresh code of its own. And the log of what was done at them.
+    _r("GET", "/api/config/staff", ADMIN, doors=CONFIG_ONLY),
+    _r("POST", "/api/config/staff", ADMIN, doors=CONFIG_ONLY),
+    _r("PUT", "/api/config/staff/{username}", ADMIN, doors=CONFIG_ONLY),
+    _r("DELETE", "/api/config/staff/{username}", ADMIN, doors=CONFIG_ONLY),
+    _r("POST", "/api/config/staff/{username}/password", ADMIN, doors=CONFIG_ONLY),
+    _r("DELETE", "/api/config/staff/{username}/2fa", ADMIN, doors=CONFIG_ONLY),
+    _r("DELETE", "/api/config/staff/{username}/sessions", ADMIN, doors=CONFIG_ONLY),
+    _r("GET", "/api/config/log", ADMIN, doors=CONFIG_ONLY),
 
     # --- reading the fleet ---------------------------------------------
     _r("GET", "/api/health", ANY),
@@ -125,8 +310,10 @@ RULES: list[Rule] = [
     # --- one server: power ---------------------------------------------
     _r("GET", "/api/instances/{server_id}", "server.view", True),
     _r("DELETE", "/api/instances/{server_id}", "server.delete", True),
-    _r("POST", "/api/instances/{server_id}/action/{action}", "server.power", True),
-    _r("GET", "/api/instances/{server_id}/stats", "server.view", True),
+    _r("POST", "/api/instances/{server_id}/action/{action}", "server.power", True,
+       doors=PANEL_AND_CONSOLE),
+    _r("GET", "/api/instances/{server_id}/stats", "server.view", True,
+       doors=PANEL_AND_CONSOLE),
     _r("GET", "/api/instances/{server_id}/history", "server.view", True),
     _r("GET", "/api/instances/{server_id}/jar", "server.view", True),
     _r("GET", "/api/instances/{server_id}/voicechat", "server.view", True),
@@ -148,14 +335,20 @@ RULES: list[Rule] = [
     _r("POST", "/api/instances/{server_id}/worlds/reset", "server.delete", True),
 
     # --- console --------------------------------------------------------
-    _r("GET", "/api/instances/{server_id}/console", "console.read", True),
-    _r("GET", "/api/instances/{server_id}/console/socket", "console.read", True),
-    _r("GET", "/api/instances/{server_id}/console/stream", "console.read", True),
+    _r("GET", "/api/instances/{server_id}/console", "console.read", True,
+       doors=PANEL_AND_CONSOLE),
+    _r("GET", "/api/instances/{server_id}/console/socket", "console.read", True,
+       doors=PANEL_AND_CONSOLE),
+    _r("GET", "/api/instances/{server_id}/console/stream", "console.read", True,
+       doors=PANEL_AND_CONSOLE),
     # The websocket the browser follows the console on (checked in the
     # handler itself: a websocket never passes through the http guard).
-    _r("GET", "/api/instances/{server_id}/console/ws", "console.read", True),
-    _r("GET", "/api/instances/{server_id}/logs", "console.read", True),
-    _r("POST", "/api/instances/{server_id}/command", "console.command", True),
+    _r("GET", "/api/instances/{server_id}/console/ws", "console.read", True,
+       doors=PANEL_AND_CONSOLE),
+    _r("GET", "/api/instances/{server_id}/logs", "console.read", True,
+       doors=PANEL_AND_CONSOLE),
+    _r("POST", "/api/instances/{server_id}/command", "console.command", True,
+       doors=PANEL_AND_CONSOLE),
 
     # --- files ----------------------------------------------------------
     _r("GET", "/api/instances/{server_id}/files", "files.read", True),
@@ -359,13 +552,34 @@ def server_id_of(path: str) -> str | None:
     return m.group(1) if m else None
 
 
-def required(method: str, path: str) -> tuple[str, bool]:
-    """(permission, scoped) for one request. DENY if nothing matches."""
+def rule_for(method: str, path: str) -> Rule | None:
+    """The rule a request falls under, whatever door it came in by."""
     method = (method or "GET").upper()
     path = (path or "").rstrip("/") or "/"
     for rule in RULES:
         if rule.method not in ("*", method):
             continue
         if rule.pattern.match(path):
-            return rule.permission, rule.scoped
-    return DENY, False
+            return rule
+    return None
+
+
+def required(method: str, path: str,
+             door: str | None = surfaces.PANEL) -> tuple[str, bool]:
+    """(permission, scoped) for one request at one door. DENY if nothing
+    matches, or if the rule that matches does not exist at that door.
+
+    The door is checked on the FIRST rule that matches, not by searching on
+    for one that allows it: a catch-all further down must not be able to
+    open at the console what a specific rule kept to the panel.
+    """
+    rule = rule_for(method, path)
+    if rule is None or door not in rule.doors:
+        return DENY, False
+    return rule.permission, rule.scoped
+
+
+def doors_of(method: str, path: str) -> frozenset[str]:
+    """The doors a route exists at; empty for a route with no rule."""
+    rule = rule_for(method, path)
+    return rule.doors if rule else frozenset()

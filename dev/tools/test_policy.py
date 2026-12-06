@@ -54,7 +54,10 @@ for route in app.routes:
             start = concrete.index("{")
             end = concrete.index("}", start)
             concrete = concrete[:start] + "x" + concrete[end + 1:]
-        perm, _scoped = policy.required(method, concrete)
+        # At whichever door the route lives: most are the panel's, a few
+        # (the config address's) exist nowhere else.
+        doors = sorted(policy.doors_of(method, concrete)) or ["panel"]
+        perm, _scoped = policy.required(method, concrete, doors[0])
         if perm == policy.DENY:
             uncovered.append(f"{method} {path}")
         else:

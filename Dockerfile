@@ -73,4 +73,9 @@ HEALTHCHECK --interval=20s --timeout=4s --start-period=10s --retries=3 \
   CMD curl -fsS "http://127.0.0.1:${PORT:-8710}/api/healthz" > /dev/null || exit 1
 
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
-CMD ["sh", "-c", "exec uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8710} --proxy-headers --forwarded-allow-ips='*'"]
+# --no-proxy-headers on purpose. X-Forwarded-For, -Proto and -Host are
+# things anybody can send; which of them to believe is decided in one place,
+# app/surfaces.py, from TRUSTED_PROXIES. Letting uvicorn rewrite the peer
+# address first (it did, for every sender) would hand the app a "client" the
+# sender chose, and with it the audit log and the right to name the address.
+CMD ["sh", "-c", "exec uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8710} --no-proxy-headers"]

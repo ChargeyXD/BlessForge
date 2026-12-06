@@ -31,8 +31,21 @@ function levelOf(line) {
   return '';
 }
 
+/* `ctx.customer`: this is a customer's own console (views/console.js). The
+   same pane, with words that do not send them to screens they do not have. */
 export async function render(ctx) {
   const node = h('div');
+  const SOURCE = ctx.customer
+    ? { live: ['live', 'Lines arrive as the server writes them'],
+      buffer: ['live console', 'The output since this server last started'],
+      file: ['from the log', 'Read from the log of the last time this server ran'] }
+    : { live: ['live from the node', 'Live from the node, relayed over a websocket'],
+      buffer: ['live console', 'The node started this server and is holding its output'],
+      file: ['logs/latest.log', 'Read from the log file — the node has not started this '
+        + 'server since it came up'] };
+  const sourced = (which) => {
+    [sourcePill.textContent, sourcePill.title] = SOURCE[which];
+  };
   const term = h('div.term', {
     role: 'log', 'aria-live': 'off', 'aria-label': 'Server console',
     tabIndex: 0,
@@ -194,8 +207,7 @@ export async function render(ctx) {
       socket.onopen = () => {
         opened = true;
         socketFailures = 0;
-        sourcePill.textContent = 'live from the node';
-        sourcePill.title = 'Live from the node, relayed over a websocket';
+        sourced('live');
         resolve(true);
       };
       socket.onmessage = (event) => {
@@ -250,14 +262,7 @@ export async function render(ctx) {
         statusPill.textContent = 'stream error';
         return;
       }
-      if (frame.source) {
-        sourcePill.textContent = frame.source === 'buffer'
-          ? 'live console' : 'logs/latest.log';
-        sourcePill.title = frame.source === 'buffer'
-          ? 'The node started this server and is holding its output'
-          : 'Read from the log file — the node has not started this server '
-            + 'since it came up';
-      }
+      if (frame.source) sourced(frame.source === 'buffer' ? 'buffer' : 'file');
       if (typeof frame.running === 'boolean') {
         statusPill.className = `pill ${frame.running ? 'ok' : 'dead'}`;
         statusPill.textContent = frame.running ? 'running' : 'stopped';
@@ -323,15 +328,15 @@ export async function render(ctx) {
     const snap = await api.get(`/api/instances/${ctx.id}/console`);
     lines = snap.lines || [];
     repaint();
-    sourcePill.textContent = snap.source === 'buffer'
-      ? 'live console' : 'logs/latest.log';
+    sourced(snap.source === 'buffer' ? 'buffer' : 'file');
     statusPill.className = `pill ${snap.running ? 'ok' : 'dead'}`;
     statusPill.textContent = snap.running ? 'running' : 'stopped';
     if (!lines.length) {
-      term.append(h('div.ln.info',
-        'No output yet. If this server has never started, its log does not '
-        + 'exist — a boot test from Overview is the quickest way to find out '
-        + 'what it does.'));
+      term.append(h('div.ln.info', ctx.customer
+        ? 'No output yet. It appears here once the server has been started.'
+        : 'No output yet. If this server has never started, its log does not '
+          + 'exist — a boot test from Overview is the quickest way to find out '
+          + 'what it does.'));
     }
   } catch (e) {
     term.append(h('div.ln.err', `Could not read the console: ${e.message}`));

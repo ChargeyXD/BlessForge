@@ -1,0 +1,164 @@
+# BlessForge on six addresses: an overlay for the repository's docker-compose.yml.
+#
+#   cp deploy/doors/.env.example deploy/doors/.env && $EDITOR deploy/doors/.env
+#   docker compose --env-file deploy/doors/.env \
+#       -f docker-compose.yml -f deploy/doors/docker-compose.yml up -d
+#
+# Needs Docker Compose 2.24 or newer (for `!reset`).
+#
+# What it changes:
+#
+#   * The `blessforge` service becomes the PRIVATE process: the panel and the
+#     three business addresses. Its port is no longer published on the host --
+#     the only way in is through Caddy, which is what keeps the business
+#     addresses to your LAN and VPN.
+#   * A second process from the same image, `public`, answers the home page
+#     and the customer console. It does not load the private doors' routes,
+#     does not see the node agent's config, and runs no background work.
+#   * Caddy terminates TLS and sends each name to its process.
+#
+# On the first start, with no accounts yet, the private process prints a
+# one-time setup code:   docker logs blessforge 2>&1 | grep -A3 "setup code"
+# Open https://panel.<your domain> and enter it to make the owner's account.
+# The home page and the console answer "not open yet" until that owner has
+# turned two-factor sign-in on.
+#
+# Then check it from the outside:   python3 deploy/doors/check.py --domain <your domain>
+
+name: blessforge
+
+x-doors: &doors
+  # door=host pairs (app/config.py). An address that is not listed is not
+  # answered at all.
+  BLESSFORGE_HOSTS: >-
+    home=${BF_DOMAIN:?set BF_DOMAIN in deploy/doors/.env},
+    home=www.${BF_DOMAIN},
+    console=console.${BF_DOMAIN},
+    panel=panel.${BF_DOMAIN},
+    config=config.${BF_DOMAIN},
+    dash=dash.${BF_DOMAIN},
+    support=support.${BF_DOMAIN}
+  # Believe X-Forwarded-* from Caddy's address on the edge network, and from
+  # nobody else.
+  TRUSTED_PROXIES: "10.210.47.2"
+  # Every process must hold the SAME secret: it seals node tokens and
+  # two-factor secrets and signs request tokens. Never let one be generated
+  # per container here.
+  BLESSFORGE_SECRET: &secret "${BLESSFORGE_SECRET:?set BLESSFORGE_SECRET in deploy/doors/.env}"
+
+services:
+  blessforge:
+    environment:
+      <<: *doors
+      BLESSFORGE_SERVE: "private"
+    networks:
+      blessforge:
+      # Caddy knows this process as `private`, and Caddy is on `edge` only.
+      edge:
+        aliases: [private]
+    # Not on the host any more: Caddy is the only door.
+    ports: !reset []
+
+  worker:
+    environment:
+      # The worker opens the same sealed node tokens the panel wrote.
+      BLESSFORGE_SECRET: *secret
+
+  public:
+    # The same image and settings as the panel (database, queue, engine),
+    # then narrowed.
+    extends:
+      # Paths in an overlay are read from the first file's folder: the repository root.
+      file: docker-compose.yml
+      service: blessforge
+    container_name: blessforge-public
+    environment:
+      <<: *doors
+      BLESSFORGE_SERVE: "public"
+      # This process registers no agent and writes no agent config.
+      LOCAL_AGENT_URL: ""
+      LOCAL_AGENT_CONFIG: ""
+      LOCAL_PANEL_URL: ""
+      LOCAL_SERVERS_ROOT: ""
+      # It starts as uid 1000 (below), so the entrypoint's own step down from
+      # root never runs; say where home is, as that step would have.
+      HOME: "/home/studio"
+    # Nothing of the house's on its disk: no download cache, no uploads, and
+    # above all not /node, which holds the agent's token.
+    volumes: !reset []
+    # Scratch space in memory, gone with the container. Owned by the app's
+    # user: a plain tmpfs here comes up root's, and the app could not write it.
+    tmpfs:
+      - /data:uid=1000,gid=1000,mode=0700
+      - /tmp
+    ports: !reset []
+    networks:
+      - blessforge
+      - edge
+    depends_on:
+      # After the private process: it runs the migrations.
+      blessforge:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    user: "1000:1000"
+    x-casaos: !reset {}
+
+  caddy:
+    image: caddy:2
+    container_name: blessforge-caddy
+    restart: unless-stopped
+    environment:
+      BF_DOMAIN: "${BF_DOMAIN}"
+      # A whole Caddyfile line, or nothing: see the Caddyfile's first block.
+      BF_ACME_LINE: "${BF_ACME_EMAIL:+email ${BF_ACME_EMAIL}}"
+      BF_TLS: "${BF_TLS:-}"
+      BF_PANEL_NETWORKS: "${BF_PANEL_NETWORKS:-private_ranges}"
+      BF_STAFF_NETWORKS: "${BF_STAFF_NETWORKS:-private_ranges}"
+    # On IPv4 only, and that is on purpose. The edge network below has no IPv6,
+    # so a port published on every address ("443:443") would have Docker's own
+    # proxy carry each IPv6 visitor in, and Caddy would see all of them as one
+    # local address: the network's gateway. "LAN and VPN only" would then let
+    # the whole IPv6 internet in to the private names (the Caddyfile refuses
+    # that address as well, so two things have to go wrong), and every IPv6
+    # visitor would share one rate limit and one line in the log.
+    # To serve IPv6, give `edge` an IPv6 range first, so Caddy sees who calls.
+    ports:
+      - "0.0.0.0:80:80"
+      - "0.0.0.0:443:443"
+      - "0.0.0.0:443:443/udp"
+    volumes:
+      - ./deploy/doors/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      edge:
+        ipv4_address: 10.210.47.2
+    depends_on:
+      - blessforge
+      - public
+
+networks:
+  # Caddy and the two processes, and nothing else. A fixed range so Caddy's
+  # address can be named in TRUSTED_PROXIES; the database and the queue stay
+  # on the app's own network, where Caddy is not.
+  #
+  # ip_range is what keeps Caddy's address Caddy's: Docker hands the two
+  # processes addresses from .4 upward, and without it gives the first
+  # container to start the first free one -- .2 -- and Caddy then cannot start.
+  edge:
+    ipam:
+      config:
+        - subnet: 10.210.47.0/29
+          gateway: 10.210.47.1
+          ip_range: 10.210.47.4/30
+
+volumes:
+  caddy_data:
+  caddy_config:

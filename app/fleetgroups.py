@@ -273,7 +273,11 @@ async def assign(server_ids: list[str], group_id: str | None,
     for server_id in server_ids:
         sid = str(server_id)
         if group_id:
-            state["assign"][sid] = group_id
+            # Only a server the caller's list has: an id that is not there
+            # (deleted, or not the house's to hang anywhere -- app/wall.py)
+            # is not written into the layout.
+            if known is None or sid in known:
+                state["assign"][sid] = group_id
         else:
             state["assign"].pop(sid, None)
     await _save()
@@ -303,7 +307,8 @@ async def plan(groups: list[Any], known: set[str] | None = None) -> dict[str, An
         made.append(cleaned["id"])
         ids = raw.get("server_ids") if isinstance(raw, dict) else None
         for server_id in (ids or []):
-            state["assign"][str(server_id)] = cleaned["id"]
+            if known is None or str(server_id) in known:
+                state["assign"][str(server_id)] = cleaned["id"]
     await _save()
     doc = document(known)
     doc["made"] = made

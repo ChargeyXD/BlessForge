@@ -35,7 +35,7 @@ from pathlib import Path
 from fastapi import Body, FastAPI, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from agent import auth, clients, files
+from agent import auth, clients, files, pools
 from agent.config import AgentConfig, load
 from agent.containers import RuntimeError_, runtime_for
 from agent.events import Events
@@ -94,6 +94,9 @@ def create_app(cfg: AgentConfig | None = None) -> FastAPI:
         events = Events(c)
         sup = Supervisor(c, runtime_for(c), events)
         sup.load()
+        # How Docker arranges cgroups, before the first container is made:
+        # it decides whether servers go into their pool's kernel group.
+        await sup.refresh_cgroups(force=True)
         state.update(cfg=c, events=events, sup=sup,
                      tokens=auth.BrowserTokens(c.panel_public_key, c.node_id))
         # Before anything can auto-start them: the servers that kept running
@@ -161,6 +164,16 @@ def create_app(cfg: AgentConfig | None = None) -> FastAPI:
     async def health():
         return {"ok": True, "version": VERSION}
 
+    async def _pools_report() -> dict:
+        s = sup()
+        # Whether the kernel holds the pools is read now, every time.
+        await s.refresh_cgroups()
+        s.kernel_verify()
+        return {**s.pools.report({p: s.committed_mb(pool=p) for p in pools.POOLS}),
+                # The servers those sums are made of: up, booting or queued.
+                "active": sorted(x.uuid for x in s.servers.values()
+                                 if x.running is not None or x.uuid in s.queued)}
+
     @app.get("/v1/system")
     async def system(lag_since: float = 0.0):
         c: AgentConfig = state["cfg"]
@@ -186,6 +199,10 @@ def create_app(cfg: AgentConfig | None = None) -> FastAPI:
         except Exception as e:  # noqa: BLE001 -- a down Docker is worth saying
             rt = {"error": str(e)}
         return {"node": c.node_id, "agent_version": VERSION,
+                "memory_mode": c.memory_mode, "pools": await _pools_report(),
+                # The closed network sold servers run on (agent/soldnet.py):
+                # what is known now. Asking never waits on the check itself.
+                "sold_network": sup().sold_network(),
                 "cpu_threads": os.cpu_count(), "cpu_cores": cores,
                 "cpu_model": _cpu_model(), "ram_bytes": mem,
                 "ram_available_bytes": available, "swap_bytes": swap,
@@ -261,7 +278,46 @@ def create_app(cfg: AgentConfig | None = None) -> FastAPI:
 
     @app.post("/v1/servers/{uuid}/power")
     async def power(uuid: str, body: dict = Body(...)):
-        return await sup().power(uuid, str(body.get("action") or ""))
+        # confirm: a person chose to start past the house pool (agent/pools.py).
+        return await sup().power(uuid, str(body.get("action") or ""),
+                                 confirm=body.get("confirm") is True)
+
+    @app.put("/v1/pools")
+    async def set_pools(body: dict = Body(...)):
+        """The machine's RAM split, from the panel. One that cannot be read
+        changes nothing: the split in force stays (agent/pools.clean)."""
+        s = sup()
+        changed = s.pools.set(body)
+        if changed and s.pools.configured:
+            # The host's unit puts a new split into the kernel a moment after
+            # pools.env changes. Give it that moment, so the answer says what
+            # holds from here on rather than "not yet".
+            await s.refresh_cgroups()
+            for _ in range(12):
+                if not s.pools.groups_exist() or s.kernel_verify():
+                    break
+                await asyncio.sleep(0.25)
+        return {"changed": changed, **await _pools_report()}
+
+    @app.post("/v1/sold-network/check")
+    async def check_sold_network():
+        """Look at the closed network now (the two-container check, a few
+        seconds) and say what was found: for the owner who has just
+        installed its firewall table, and for the panel before it makes a
+        sold server here."""
+        s = sup()
+        if s.soldnet is not None:
+            await s.soldnet.state(force=True)
+        return s.sold_network()
+
+    @app.get("/v1/sold-network")
+    async def get_sold_network(wait: bool = False):
+        """What is known about the closed network. With wait, a check is
+        run first if what is known is stale."""
+        s = sup()
+        if wait and s.soldnet is not None:
+            await s.soldnet.state()
+        return s.sold_network()
 
     @app.post("/v1/servers/{uuid}/command")
     async def command(uuid: str, body: dict = Body(...)):
@@ -613,7 +669,13 @@ async def _reconcile(cfg: AgentConfig, sup: Supervisor, events: Events) -> None:
                                          headers=events.headers(), timeout=30)
             if r.status_code >= 400:
                 raise RuntimeError(f"the panel answered {r.status_code}")
-            desired = r.json().get("servers") or []
+            answer = r.json()
+            desired = answer.get("servers") or []
+            # The split rides along, so a push that was missed while this
+            # agent was down is made up here. A panel from before pools
+            # sends none, and what is held stays as it is.
+            if "pools" in answer:
+                sup.pools.set(answer.get("pools"))
             break
         except Exception as e:      # noqa: BLE001 -- the node runs without the panel
             log.warning("cannot fetch desired state yet: %s", e)

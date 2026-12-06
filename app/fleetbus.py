@@ -24,8 +24,15 @@ KEEPALIVE = 20                  # seconds between comments on a quiet stream
 _subs: set[asyncio.Queue] = set()
 
 
-def publish(event: dict[str, Any]) -> None:
-    """Hand one event to every open stream. Never blocks, never raises."""
+def publish(event: dict[str, Any], *, sold: bool) -> None:
+    """Hand one event to every open stream. Never blocks, never raises.
+
+    `sold` has no default on purpose: these streams are the panel's fleet
+    page, and an event about a sold server is not the panel's to hear
+    (app/wall.py). Whoever publishes has to have asked which side of the
+    wall the server is on, and an event from the sold side goes nowhere."""
+    if sold:
+        return
     event = {**event, "at": event.get("at") or time.time()}
     for q in list(_subs):
         try:

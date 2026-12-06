@@ -152,6 +152,12 @@ async def claim(server_id: str, username: str | None, *, rack_id: str | None = N
         user = await auth.find_user(username)
         if not user:
             return out
+        if (user.get("realm") or "house") == "customer":
+            # A customer's server was made theirs in the transaction that
+            # made it (app/allowances.py `bind`), with a customer's rights:
+            # there is no scope to name it in and no rack to hang it on.
+            out["owner"] = username
+            return out
         async with db.session() as s:
             row = await s.get(Server, server_id)
             if row is None:

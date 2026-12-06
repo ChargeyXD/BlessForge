@@ -223,6 +223,28 @@ check("signing out works", status == 200, status)
 status, _ = admin.call("GET", "/api/instances")
 check("...and the cookie stops working", status == 401, status)
 
+# --- the pages on a one-panel install -----------------------------------------
+def _raw(path):
+    try:
+        with urllib.request.urlopen(BASE + path, timeout=25) as r:
+            return r.status, r.headers, r.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        return e.code, e.headers, ""
+
+
+status, heads, text = _raw("/")
+check("the shell is served with a content policy: scripts from here only, no framing",
+      status == 200 and "script-src 'self'" in heads.get("content-security-policy", "")
+      and heads.get("x-frame-options") == "DENY", status)
+check("...and carries no inline script for that policy to block",
+      "<script>" not in text and "onload=" not in text)
+check("a home box on plain HTTP is not told to insist on HTTPS",
+      "strict-transport-security" not in {k.lower() for k in heads.keys()})
+status, heads, text = _raw("/docs")
+check("the interactive API page still works on a home box",
+      status == 200 and "content-security-policy" not in {k.lower() for k in heads.keys()},
+      status)
+
 passed = sum(out)
 print(f"\n{passed}/{len(out)} checks passed")
 sys.exit(0 if passed == len(out) else 1)

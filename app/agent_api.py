@@ -19,7 +19,7 @@ import time
 from fastapi import APIRouter, Body, Header, HTTPException
 from sqlalchemy import select
 
-from app import auth, db, nodes
+from app import auth, db, nodes, pools, wall
 from app.db.models import Node, Server
 from app.engine.agent import spec_of
 
@@ -34,7 +34,12 @@ LIVE: dict[str, dict] = {}
 # Events worth a line in the audit log -- the operator needs to be able to
 # find out afterwards that a server crash-looped at 3am.
 _AUDITED = {"crash", "crash_loop", "disk_full", "drift", "agent_started",
-            "port_changed", "events_dropped"}
+            "port_changed", "events_dropped",
+            # The memory guard (agent/memory.py): a server close to its limit,
+            # and one restarted before the kernel stopped it. Rare by design,
+            # and the first thing to look for when a plan is too small for
+            # what its customer runs.
+            "memory_tight", "memory_restart"}
 # What the fleet page is told the moment it happens (app/fleetbus.py), and
 # the numbers it shows live.
 _PUSHED = {"status", "crash", "crash_loop", "port_changed", "disk_full"}
@@ -58,7 +63,11 @@ async def agent_servers(authorization: str | None = Header(None)) -> dict:
     async with db.session() as s:
         rows = (await s.execute(select(Server).where(Server.node_id == node.id)))\
             .scalars().all()
-        return {"node": node.id, "servers": [spec_of(r) for r in rows]}
+        # With the machine's RAM split, so an agent that was down when it
+        # was set still learns it (agent/pools.py).
+        fresh = await s.get(Node, node.id)
+        return {"node": node.id, "servers": [spec_of(r) for r in rows],
+                "pools": pools.for_agent(fresh or node)}
 
 
 @router.post("/api/agent/events")
@@ -68,7 +77,11 @@ async def agent_events(body: dict = Body(...),
     events = body.get("events") or []
     if not isinstance(events, list):
         raise HTTPException(400, "events must be a list")
-    from app import fleetbus
+    from app import fleetbus, surfaces
+    # Which of this machine's servers are sold: their events are not the
+    # panel's (its fleet page, its log), so they are told apart once, here,
+    # where every event arrives.
+    sold = await wall.sold_ids(node.id)
     statuses: dict[str, str] = {}
     moved: dict[str, int] = {}
     version = None
@@ -84,7 +97,8 @@ async def agent_events(body: dict = Body(...),
                                       "node": node.id}
             fleetbus.publish({"type": "stats", "node": node.id, "servers": {
                 str(sid): {k: st.get(k) for k in _LIVE_KEYS if k in st}
-                for sid, st in ev["servers"].items() if isinstance(st, dict)}})
+                for sid, st in ev["servers"].items()
+                if isinstance(st, dict) and str(sid) not in sold}}, sold=False)
         elif kind == "status" and server:
             statuses[str(server)] = _STATUS.get(str(ev.get("state")), "stopped")
         elif kind == "port_changed" and server and isinstance(ev.get("port"), int):
@@ -95,13 +109,17 @@ async def agent_events(body: dict = Body(...),
         if kind in _PUSHED and server:
             fleetbus.publish({"type": kind, "server": str(server), "node": node.id,
                               **{k: ev[k] for k in ("state", "port", "code", "oom")
-                                 if k in ev}})
+                                 if k in ev}}, sold=str(server) in sold)
         if kind in _AUDITED:
             detail = ", ".join(f"{k}={v}" for k, v in ev.items()
                                if k not in ("type", "server", "at"))[:400]
+            # A sold server's crash is written where its customer's own
+            # doings are, which the panel's log does not show.
             await auth.audit(actor=f"node:{node.id}", action=f"agent.{kind}",
                              server_id=str(server or ""), detail=detail,
-                             ok=kind not in ("crash", "crash_loop", "disk_full"))
+                             ok=kind not in ("crash", "crash_loop", "disk_full",
+                                             "memory_restart"),
+                             door=surfaces.CONSOLE if str(server or "") in sold else None)
     async with db.session() as s:
         row = await s.get(Node, node.id)
         row.last_seen_at = dt.datetime.now(dt.timezone.utc)
@@ -115,7 +133,11 @@ async def agent_events(body: dict = Body(...),
                 srv.status = status
         for sid, port in moved.items():
             srv = await s.get(Server, sid)
-            if srv is not None and srv.node_id == node.id and 1024 <= port <= 65535:
+            # Never a sold server's: its port is the one it was made with,
+            # which nobody else is given (app/allowances.py), and "Port:
+            # automatic" is not something a sold server has.
+            if srv is not None and srv.node_id == node.id and 1024 <= port <= 65535 \
+                    and srv.kind != wall.SOLD:
                 srv.port = port
     return {"accepted": len(events)}
 
@@ -158,7 +180,12 @@ async def agent_sftp_auth(body: dict = Body(...),
     async with db.session() as s:
         rows = (await s.execute(select(Server).where(
             Server.node_id == node.id, Server.uuid.startswith(m.group(2))))).scalars().all()
-    if len(rows) != 1 or not auth.in_scope(user, rows[0].uuid) \
+    # SFTP is the house's for now: a sold server is behind the wall
+    # (app/wall.py) and no house account, whatever it was granted, logs in to
+    # one. (Customers have no SFTP login yet: auth.authenticate does not know
+    # them.)
+    if len(rows) != 1 or rows[0].kind == wall.SOLD \
+            or not auth.in_scope(user, rows[0].uuid) \
             or not auth.may(user, "files.read", rows[0].uuid):
         raise HTTPException(403, "that login is not accepted")
     perms = [p for p in ("files.read", "files.write") if auth.may(user, p, rows[0].uuid)]

@@ -598,8 +598,9 @@ defaults that are right for a Linux node running Docker (`agent/config.py`).
 | `max_concurrent_boots` | `2` | Servers booting at once; the rest wait their turn ("Waiting to start") |
 | `boot_timeout` | `900` | Seconds a boot holds its slot at most |
 | `max_concurrent_installs` | `2` | Installs at once, apart from boots |
-| `memory_mode` | `"hard"` | `"soft"`: a reservation and no hard memory limit, Crafty-like. Self-hosted only, never on a node that hosts others |
+| `memory_mode` | `"hard"` | `"soft"`: a reservation and no hard memory limit, Crafty-like. Self-hosted only, never on a node that hosts others: such a node cannot have a commercial pool, and no sold server starts on it |
 | `refuse_overcommit` | `false` | Refuse a start that commits more memory than the node has, instead of asking |
+| `sold_dns` | `["1.1.1.1", "9.9.9.9"]` | The name servers a sold server is given. Public IPv4 addresses only: the agent refuses to load with a private one, since a sold server cannot reach it |
 | `ping_host` | *(blank)* | Where player pings go. Blank: the game address, or this machine (`host.docker.internal` for an agent in a container) |
 
 ### Trying it on one box
@@ -655,6 +656,697 @@ CurseForge key containing `$` survives. CasaOS never sees the override file — 
 > ownership, so `blessforge-cache` just works.
 
 Anything still missing is listed in a banner at the top of the app.
+
+### Several addresses (a public install)
+
+A box on a home network is one panel on one address, and nothing below is
+needed for it. An install that strangers can reach is split across six
+addresses, each a front door onto one part of the system:
+
+| Address | Door | Who |
+|---|---|---|
+| `example.com` | `home` | Anyone. The public site; nobody signs in |
+| `console.example.com` | `console` | Customers |
+| `panel.example.com` | `panel` | The owner, admins and friends: the house's own servers |
+| `config.example.com` | `config` | The owner only |
+| `dash.example.com` | `dash` | The owner and staff |
+| `support.example.com` | `support` | The owner and staff |
+
+`deploy/doors/` has a Caddyfile and a compose overlay that run it:
+
+```bash
+cp deploy/doors/.env.example deploy/doors/.env && $EDITOR deploy/doors/.env
+docker compose --env-file deploy/doors/.env \
+    -f docker-compose.yml -f deploy/doors/docker-compose.yml up -d
+```
+
+Then ask it whether the walls are standing. `deploy/doors/check.py` is one
+file with no dependencies; it walks the running install from the outside and
+says what held:
+
+```bash
+python3 deploy/doors/check.py --domain example.com             # from your LAN or VPN
+python3 deploy/doors/check.py --domain example.com --outside   # from anywhere else
+```
+
+Run the second one from a phone hotspot or a rented server before you trust
+"LAN and VPN only": rootless Docker and Docker Desktop hand Caddy every
+connection from one internal address, and the private names are then open to
+everyone. If `--outside` reaches them, run Caddy on the host network or on
+the machine itself. On a new install it can also walk the first run, from the
+setup code to an owner with two-factor on (`--new-install-code`; the top of
+the file says how). The same walk runs against a real Caddy and both
+processes on every push (`.github/workflows/tests.yml`).
+
+Two things about where a visitor seems to come from. The front doors are
+published on **IPv4 only**: the network Caddy sits on has no IPv6, so Docker's
+own proxy would carry every IPv6 visitor in from one local address, and "LAN
+and VPN only" would then mean the whole IPv6 internet. Do not publish them on
+IPv6 until that network has an IPv6 range of its own. And whatever that proxy
+does hand over is never let in to the private names, whatever
+`BF_PANEL_NETWORKS` and `BF_STAFF_NETWORKS` say, so on the install's own
+machine `https://panel.…` through `127.0.0.1` answers nothing: use the
+machine's LAN address (which is what the names point at anyway), also for
+`check.py --ip`.
+
+What that changes, and why (`app/surfaces.py` has the long version):
+
+- **One codebase, two processes.** `BLESSFORGE_SERVE=public` answers `home`
+  and `console`; `private` answers the other four. The public process does
+  not load the private doors' routes at all, so there is no admin API there
+  to find a hole in.
+- **A session belongs to one address.** Each door has its own host-only
+  cookie (`__Host-bf_<door>` over HTTPS). Signing in at the panel does not
+  sign you in at config, and a script on one address cannot use another's
+  session.
+- **Two kinds of account that never cross.** House accounts (the roles you
+  already have, plus `billing` and `support` staff) and customer accounts. A
+  customer cannot sign in at the panel, nor the owner at the console; the
+  right password at the wrong address is answered exactly like a wrong one.
+- **An owner.** One admin (more if you choose) is the owner: the only
+  account `config` opens for, and the only one that can change another
+  owner. The Gate → Keepers has the control; it asks for your password again.
+- **No shipped password.** With addresses set there is no `admin` /
+  `password`. The first start prints a one-time setup code in the log
+  (`docker logs blessforge`), and whoever enters it at the panel address
+  chooses the owner's name and password.
+- **The public addresses stay shut** ("not open yet") until an owner has
+  turned two-factor sign-in on.
+- **Requests are checked for where they came from.** Every change needs the
+  `X-BF-CSRF` token the page reads from `/api/auth/session`, and is refused
+  outright if another address's page started it. API tokens (`Authorization:
+  Bearer`) are not affected, and work at the panel address only.
+- **Forwarded headers are believed only from the proxy** named in
+  `TRUSTED_PROXIES`.
+
+The panel address behaves as it always has. The config address has its first
+screen (memory, below); the other four serve a small sign-in page each until
+their own interface is built.
+
+### Whose memory is whose
+
+A machine that runs both your own servers and servers you sell has its memory
+shared out once, by the owner, at the config address:
+
+```
+installed, as the machine's agent reports it
+- kept for the system        Linux, Docker, the agent (and the panel, on one box)
+- safety headroom            handed to nobody
+= shared out
+    the house pool           your own servers, and your friends'
+    the commercial pool      whatever is left: what may be sold
+```
+
+Which pool a server draws on is decided by what it is (a customer's server is
+commercial, everything else is the house's), never by anything a request
+says. The rules (`app/pools.py` has the long version):
+
+- **Sold memory is never promised twice.** Every sold server's whole
+  container (not just its Java heap) is counted when it is created or
+  enlarged, running or not, so all of them can run at the same time. Two
+  orders for the last gigabyte cannot both fit: the check runs with the
+  machine's row locked.
+- **Your own servers share the house pool.** You may have more of them than
+  fit at once; what is checked is each one against the pool, and at every
+  start the ones running. Past the pool a start is refused. It becomes a
+  "start anyway" question only on a machine whose kernel holds the two pools
+  apart, where the squeeze can only land on your own servers.
+- **The machine has the last word.** The agent checks its pool at every
+  start, including its own auto-starts and restarts after a crash, so a start
+  the panel never saw is held to the same sums. A "start anyway" covers that
+  one start and nothing after it.
+- **Repair stays inside the pool.** After an out-of-memory kill it grows one
+  of your containers only as far as the house pool goes, and never grows a
+  sold one: that server's size is what was bought, so its heap is fitted
+  inside it instead.
+- **A pool cannot be set smaller than what its servers hold**, and the answer
+  names the servers in the way. Nor can the house pool be made smaller than
+  what is running in it at that moment: stop a server first. A machine whose
+  containers have no hard memory limit (`memory_mode = "soft"`) cannot have a
+  commercial pool.
+- **Changing the split takes the owner, at the config address, with a new
+  two-factor code**, and is written to the audit log with the old figures and
+  the new. The machine's size is never typed in: its agent is asked.
+
+A machine nobody has shared out behaves exactly as it did before: all of it is
+for your own servers, with the old "start anyway" question against its RAM,
+and nothing on it can be sold. At the panel, the memory meter of a shared-out
+machine shows the house pool only.
+
+#### Having Linux hold the two apart
+
+The sums above are enough to never oversell. One more step lets the kernel
+itself keep each side inside its share, and that is what makes "start anyway"
+safe to offer: run this once on each machine that runs servers, as root.
+
+```
+sh deploy/pools/install.sh --show      # prints everything it would install; changes nothing
+sudo sh deploy/pools/install.sh        # --state DIR if the agent's state is not in the standard place
+```
+
+It needs systemd, cgroup v2 and Docker on its systemd cgroup driver (what a
+current Debian or Ubuntu with Docker gives you). It installs two systemd
+slices, one per pool, and a small root-owned unit that sets each slice's
+memory ceiling (and no swap, and the CPU weights) from the split whenever it
+changes. `--remove` takes it all out.
+
+Who does what is deliberately narrow:
+
+- **The agent never writes a cgroup and never makes a privileged container.**
+  It writes the split as seven `name=number` lines in its state folder, asks
+  Docker to put each server's container under its pool's slice (one of exactly
+  two names; any other is refused by the same check that refuses a privileged
+  container), and **reads the ceilings back from the kernel** before it says
+  they hold. An agent in a container gets the machine's cgroups mounted
+  read-only for that (`docker-compose.yml` does it).
+- **The root unit trusts nothing in that file.** It is never run or sourced;
+  anything but those seven lines, exactly, changes nothing and is never
+  printed; the only thing done with the numbers is `systemctl set-property` on
+  the two slices named in the script. The most the file can say is how large
+  the two ceilings are.
+- **The config screen says which it is** for each machine: "kernel holds the
+  two apart", or "counted at every start" with the reason in a sentence (the
+  installer was not run, servers started before it need a restart, the agent
+  cannot see the cgroups, cgroup v1).
+
+With the kernel holding the pools, a house start past the house pool is a
+"start anyway" question. Confirmed, your own servers may together be allowed
+more than the house pool holds; if they all use it, Linux squeezes or stops
+one of *them*. A sold server is never started past its pool, and nothing the
+house does reaches its memory. Without the installer nothing is worse than
+before: the start is simply refused.
+
+### Customers, and the servers they are given
+
+A customer is somebody with an account at the **console** address. They are a
+different kind of account from yours and your friends': a customer cannot sign
+in at the panel, and none of you can sign in at the console.
+
+**How an account is made.** The owner invites an address from the config
+address (Customers, with the page unlocked: see below), or, with new accounts
+switched on, anybody may ask for one at the console. Either way the address is emailed a link that works once, for
+two days, and the password is chosen on the page it opens. No account and no
+password exist for an address until somebody who can read its mail has been
+there, and nobody else ever sets or sees the password. A forgotten password
+is the same: a link, good for one hour, and setting the new one signs every
+device out. The pages never say whether an address has an account. Wrong
+passwords make the next try wait (a minute at most) rather than lock a
+customer out, and each account can see and sign out the browsers it is
+signed in on.
+
+This needs mail. Any SMTP service will do: set `MAIL_FROM` and `SMTP_HOST`
+(and `SMTP_USER` / `SMTP_PASSWORD` if it wants them). Without it the console
+still signs existing customers in, and the config address says what is
+missing.
+
+**How a customer comes to have a server.** Until billing exists, by hand: at
+the config address the owner gives an account *room for one server*, of one
+size, on one machine, with a new two-factor code. That memory is taken out of
+what the machine has left to sell from that moment, whether or not the
+customer has made the server yet, so nothing is ever promised that could not
+all run at once. The customer then makes the server at the console: they
+choose its name, its kind (Paper, Fabric, ...) and its Minecraft version, and
+nothing else. Its size, its machine, its port and whose it is come from the
+room they were given. They can start, stop and restart it, read its console
+and type commands, and start it over from nothing in the same room. The owner
+can take unused room back, or end a server (both with a new code).
+
+**Who sees what.** A sold server answers its own customer, at the console
+address, and nobody else anywhere: not another customer, and not the panel,
+whose lists, searches, logs, jobs, status page and live feed do not contain
+it even for the owner. The owner sees that it exists (whose, how large, on
+which machine) at the config address, and can end it there. A customer is
+never shown the machine's name, a folder on it, another server, or how much
+memory is left. Asking for somebody else's server gets the same "not found"
+as asking for one that does not exist.
+
+**A sold server's memory.** A sold server has the memory that was bought,
+not a megabyte more or less: that figure *is* its container's limit, with no
+swap beside it. Java's heap is a share of it and not an extra on top, because
+a JVM needs memory outside its heap (threads, metaspace, the JIT, native
+buffers, more with every mod), and a container whose heap is its whole limit
+is killed under load with no Java error at all. The machine's agent decides
+the share (`agent/memory.py`):
+
+- **The heap is fitted at every start**, to the largest that leaves Java its
+  room for the mods in the folder at that moment. It is set where the JVM
+  reads it: in the startup command, or in `user_jvm_args.txt` for Forge and
+  NeoForge. A larger heap is brought down, a smaller one somebody chose is
+  left alone, and a server moved to a bigger size gets the bigger heap at its
+  next start with nobody editing a flag. The first lines of the console say
+  how the memory is split.
+- **What Java takes outside the heap is bounded too**: its direct buffers to
+  the room that is left (`-XX:MaxDirectMemorySize`), and glibc to two malloc
+  arenas (every game container, yours as well).
+- **Before the limit, a warning; at the edge, a proper restart.** The agent
+  watches what each server holds that the kernel cannot take back, which is
+  not the figure with the file cache in it. With about 3% of the server left
+  the console says so. With about 1.5% left the players are told, the server
+  is stopped the way a person stops it, with its world saved, and started
+  again with a heap one step smaller.
+- **If the kernel kills it anyway** (memory taken in one gulp is gone before
+  anything can look), the server is started again by itself, its heap gives
+  one step back (down to half the server, and no further), and its console
+  and its customer's page say what happened in words they can act on. Three
+  kills in ten minutes and it stays down, as any crash loop does. Pressing
+  stop while it is down means it stays down.
+
+Your own servers keep the heap you typed and the container that follows it.
+Of the above they get the warning only, unless one asks for the saved restart
+as well (Rules, "When it is almost out of memory").
+
+Optional: [Cloudflare Turnstile](https://www.cloudflare.com/application-services/products/turnstile/).
+With `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET` set, asking for an account or
+a new password needs its "are you a person" check, and after too many wrong
+passwords passing it stands in for the wait. Only then, and only at the
+console address, are the pages allowed to load Cloudflare's script; once
+somebody has signed in the page is loaded afresh without it.
+
+### What a sold server can reach
+
+A customer runs their own code on your machine: a plugin, a mod, a jar they
+uploaded. The container already keeps that code away from the machine's files
+and from other servers' folders. This is the other half: what it can reach
+over the network.
+
+A sold server may **be reached by its players and reach the internet** (to
+download what it installs, to check a player's account). It may reach nothing
+else: not the machine it is on, on any of its addresses; not another server,
+yours or another customer's; not your home or office network, a VPN, or a
+cloud provider's metadata service (every private, link-local and reserved
+range); not IPv6; and not port 25 anywhere, so a rented server cannot be made
+to send mail. Your own servers are not changed by any of this.
+
+Two things make it so, and only one of them needs root:
+
+- **The agent** puts every sold server (and its installer) on a Docker
+  network of its own, `blessforge-sold`, with container-to-container traffic
+  off and name servers that are public (`sold_dns`). Which network a
+  container gets is decided by what the server is, never by a request, and
+  the same check that refuses a privileged container refuses a sold server
+  anywhere else. The agent makes that network itself and refuses a
+  look-alike with other settings.
+- **The owner** loads the firewall table that closes the rest, once on each
+  machine that will run sold servers:
+
+  ```
+  sh deploy/net/install.sh --show      # prints everything it would install; changes nothing
+  sudo sh deploy/net/install.sh
+  ```
+
+  It needs systemd and nftables (the `nft` command). It installs one script
+  and a systemd unit with a timer; `--remove` takes it all out. The script
+  takes no input at all: no file is read and nothing comes from the agent or
+  the panel, so the worst a compromised agent can do to it is nothing. The
+  rules are a table of their own (`inet blessforge_sold`) about one
+  interface, the sold network's bridge. Docker's rules and a firewall you
+  already run are not touched, and it holds whether Docker writes its rules
+  with iptables or nftables. The table is loaded before Docker at boot and
+  put back every minute, in case something flushes it.
+
+**The agent does not take anybody's word for it.** Before a sold server is
+installed or started it runs two throwaway containers on that network, as
+locked down as a server's, and has one try four connections: to an address
+the table refuses at once, to one it drops, to the machine itself, and to the
+other container. Only "refused, nothing, nothing, nothing" counts as closed
+(for the other container, "not even found" is nothing too).
+Anything else, including no table, half a table, a different firewall or a
+network that somebody changed, means **no sold server is installed or started
+on that machine**, by a customer, by the panel, or by the agent's own
+auto-start. A good answer is believed for five minutes and a bad one for
+twenty seconds.
+
+What each side is told:
+
+- **The customer**: that the server cannot be started just now and that it is
+  on your side, not theirs. Never why, and nothing about the machine.
+- **The owner**, at the config address (Memory): for each machine that sells,
+  "walled in, checked from inside *n* minutes ago", or the reason in a
+  sentence, with **Check again**. Room for a server cannot be granted on a
+  machine whose wall is not up, a machine's memory cannot be shared out by
+  an agent too old to check, and each refusal is in the audit log.
+
+What it does not do, so that nobody assumes it:
+
+- A sold server that is **already running** is not stopped when the table
+  goes missing. The timer puts the table back within a minute; until then
+  the config address says so, and nothing new starts.
+- A sold server cannot reach **its own public address** when that address is
+  a private one (a machine behind a home router). Players are not affected;
+  a plugin that calls its own server by its outside address is.
+- Customers still get **one port**, the game's. Voice chat, Bedrock and web
+  maps need ports of their own and are not open to them yet.
+- Sold servers on one machine share that network's name service. A
+  customer's code can look up the internal names of the other sold servers
+  running there (random ids, nothing a customer chose) and so count them. It
+  cannot send them anything. A network per sold server would close this too.
+- Nothing here limits **how much** a sold server sends to the internet.
+- An agent on the development-only process runtime isolates nothing, and the
+  config address says that instead.
+
+### Running the business: the config address
+
+Everything that decides what is sold, to whom and for how much is set at the
+**config** address, by the owner and nobody else. None of it needs a restart
+or a deploy. (A visitor sees the plans on the home page and orders from
+there; a customer pays on Stripe's page, gets it the moment Stripe
+says the payment arrived, keeps it for as long as the renewals are paid, can
+cancel it, can change its plan, can take a first order back or withdraw from
+it; the owner can refund and answer chargebacks; tax is Stripe Tax's, checked
+here before anything is sold. Live mode takes orders once the business's
+name, address, email and tax country are set and, with tax collected, Stripe
+Tax is ready there.)
+
+**Two locks.** The config, dashboard and support addresses do nothing for an
+account without two-factor sign-in except offer to set it up, the owner's
+included; the panel offers it under Settings. Signed in, the owner *reads*
+everything, and *changes* nothing until the page is unlocked with a new code
+from the authenticator app, which lasts ten minutes and can be locked again by
+hand. A few changes ask for a code of their own every time, unlocked or not:
+a key, the switch between Stripe's test and live modes, anything about staff,
+a machine's memory split, giving a customer room and ending their server.
+Five wrong codes in a row end the session.
+
+**Plans, prices and coupons.** A plan is a size (memory, CPU, disk, backups,
+databases). It has a price per currency and billing term, and a price is never
+edited: saying what a plan costs from now on retires the old price and makes a
+new one, so whoever pays the old one is not moved and the past stays readable.
+A plan or coupon that was ever used is taken off offer, never deleted. A
+coupon takes a percentage or an amount off, and no discount can bring a price
+under the **floor**, one setting, which is held when a coupon is made and again
+when one is used. A coupon says how many payments it comes off: the first
+only (the default), the first few, or every one. Room can be given to a
+customer by plan, and they keep the size the plan had on that day.
+
+**Settings.** Whether checkout is open, Stripe's mode and publishable keys,
+tax, which countries are sold to (none until you choose; one button fills in
+the EU), how many unpaid orders an account may have at once, how long a
+server is kept after a payment fails, and whether anybody may ask for a
+customer account. Live mode is refused until the live keys are in place.
+
+**Mail.** A mail server set here stands in for the `SMTP_*` variables, and the
+two are never mixed: a server typed at config never gets the environment's
+password. Each mail a customer receives has a built-in text, and the owner can
+write their own (a text that loses its link is refused) or go back to the
+built-in one. A test mail says whether the server took it.
+
+**Announcements and maintenance.** One line of plain text at the top of the
+console and the home page, from when to when, shown exactly as typed.
+Maintenance mode is a banner and a closed checkout; servers keep running.
+
+**Legal documents.** Terms, privacy, acceptable use and refunds are published
+as numbered versions. A version is never edited or removed, so what somebody
+agreed to on a given day can always be shown.
+
+**Keys.** The secrets (Stripe's, the mail password, Turnstile, CurseForge, and
+slots for DNS and backup storage) are sealed with a key derived from
+`BLESSFORGE_SECRET` when they are saved, and no page or route gives one back:
+the screen shows that a key is in place, since when, and its last four
+characters. One set here stands in for its environment variable.
+
+**Payments.** Stripe has a test mode and a live mode, and each is connected
+on its own: save that mode's secret key under Keys, then press **Connect**,
+which asks for a new code. Connecting asks Stripe whose key it is and registers
+one address there for payment notices, the console's
+(`/api/hooks/stripe/test` or `/live`), for exactly the kinds of notice
+BlessForge acts on. The signing secret Stripe answers with goes straight into
+the sealed store; nobody copies it by hand and no page shows it. Connecting
+again when all is in order changes nothing, and repairs what is not (the
+address moved, the secret is gone, an earlier attempt was cut short) without
+ever leaving two addresses behind. A key that belongs to a different Stripe
+account is refused once anything has been made with the first. A restricted
+key works if it may manage webhook endpoints and read events.
+
+**Payment notices.** A browser is never believed about money: what opens,
+renews or takes back a server is a notice from Stripe. The address they come
+to is the one route here that is called by a machine that is not ours, so it
+takes nothing on trust. The body is capped in size, its signature is checked
+on the exact bytes with that mode's secret and must be less than five minutes
+old, and a notice that disagrees with its address about test or live is
+refused. A caller that is refused is told nothing about why. A notice is
+stored under Stripe's own id for it, so one delivered twice is one notice,
+and Stripe is answered at once. It is applied afterwards by a worker in
+every process: at most one notice per customer at a time, each tried again
+with growing pauses for about two days if it cannot be applied, then left as
+failed in the log on the Payments page, where the owner can run it again.
+Every hour Stripe is asked what it could not deliver, and after a new address
+is registered what the last three days held, so an outage on either side
+loses nothing. What a notice said holds names and addresses: it is in no page
+and no log line, and is blanked ninety days after the notice was dealt with.
+Stripe publishes the addresses its notices come from; limiting the notice
+address to them at the proxy is a sound extra, and not what BlessForge relies
+on.
+
+**Orders.** A customer picks a plan at the console, sees what it comes to
+(a discount code is typed there, not at Stripe), ticks the documents in force
+and presses **Pay**. Room on a machine is kept for them at that moment, out of
+the same sum every allowance is counted in, so two people can never be sold
+the last gap. Only then is Stripe asked for a payment page, on Stripe's own
+site: no card is ever typed into a BlessForge page, and no Stripe script runs
+on one. The page is open for half an hour. The order becomes **paid** when
+Stripe's signed notice says so, or when BlessForge asks Stripe itself (the
+waiting page does, at most twice a minute, so a lost notice costs seconds),
+and never because a browser came back saying so. Before a payment is believed
+the page has to be the one made for that order: its number, the mark BlessForge
+put on it, its customer and its currency. An unpaid order gives its room back
+by itself, but only after Stripe has confirmed the page is closed, so a payment
+made in the last second is not lost; one that arrives after the room went to
+somebody else is refunded in full, and the customer is told. What was agreed
+(the plan as it was, the price, the discount, each document's version, the
+time and the address it came from) is kept with the order. The **Orders**
+section lists every order and what became of it, marks the few that need a
+look, and says per mode what, if anything, stands between the shop and an
+order being taken.
+
+**Renewals and missed payments.** Stripe charges each subscription again
+every term. BlessForge keeps its own record in step: on every notice Stripe
+sends about one, and once a day for each whether anything was heard or not, it
+reads the subscription from Stripe with its own key and makes the record, the
+room and the server match what Stripe says now. A renewal that is paid moves
+"paid until" and mails nobody (the receipt is Stripe's). A payment that is
+missed gives the subscription three dates, worked out once from the owner's
+timings (Settings, under Selling): when the server is suspended, when the last
+warning goes out, and when it is deleted. The customer is mailed the dates and
+where to pay, and the console shows them with **Pay now**, which goes to
+Stripe's page for that invoice. A date that was told never comes sooner,
+whatever the settings become: only the owner moves one, only later, with a
+fresh code (**More time** on the **Subscriptions** page), and the customer is
+mailed the new one. Paying at any time before the deletion puts everything
+back at once.
+
+A suspended server cannot be started by anybody or anything. The panel refuses,
+and so does its machine (which restarts crashed servers and starts servers at
+boot by itself, so it is told); nothing can be made in its room; and one found
+running is asked to stop, then killed if it has not two minutes later. Its room
+keeps its place in the pool, so paying finds it there, and its files are kept
+until the deletion. Nothing is suspended or deleted unless Stripe was asked
+that minute and said it is still unpaid: while Stripe cannot be reached, both
+wait. Deleting goes in an order that cannot take money for nothing: the waiting
+invoice is voided first (if it turns out to have been paid, nothing is taken
+down), then the subscription is ended at Stripe, then the server and its files
+are deleted, and last the room goes back to the pool. A step that fails is
+tried again every minute, and the owner is told if one still stands an hour
+after its time. The **Subscriptions** page lists every subscription, where its
+clock stands, and **Compare**, which reads one from Stripe now.
+
+*In Stripe, once:* under **Billing > Revenue recovery > Retries**, set what
+happens when all retries for a payment fail to **leave the subscription
+past-due**. BlessForge's dates, not Stripe's retries, decide what becomes of a
+server. A subscription Stripe cancels can never be paid for again: its server
+still goes on the dates already told, and the owner's log says what to change.
+"Mark as unpaid" works like past-due. "Pause" stops the clock (BlessForge has
+no rule for a paused subscription, so it takes nothing away and tells the owner
+once), which is why it is not the setting to choose.
+
+**Billing at the console.** A customer's **Billing** page lists each of their
+subscriptions: the plan, what each term costs, until when it is paid, what it
+is paid with, and their invoices. **Cancel** asks Stripe to end the
+subscription when its paid time is up; the server runs until then, the
+customer is mailed the date, and **Resume** takes it back until that date.
+When it ends, its memory goes back to the pool at once and its server is
+**kept**: stopped, unable to start, with all its files, until a date worked
+out from the same timings as a missed payment's (the time a suspended server
+is kept, and the last warning before it is deleted). Ordering again before
+that date (**Order again** on the server's card) brings back that very server,
+files and port, on its own machine, sized by the plan just paid for; a kept
+server is not deleted while such an order waits to be paid. A subscription
+that Stripe ends while a payment is owed (an open invoice, a dispute) is not
+a cancellation: its server keeps its room and runs on the missed-payment
+clock. **Change** beside the card opens Stripe's own page for a new payment
+method, set up by BlessForge for that one thing; the card chosen there pays
+for every server of theirs, and what the page shows is read back from Stripe.
+Invoices are Stripe's: BlessForge keeps a copy of each (number, amounts, tax,
+state) to list them, and a **PDF** press asks Stripe for its address each
+time.
+
+*In Stripe, nothing more to set for these:* BlessForge makes the customer
+portal's setup itself (only "update payment method" is on), the first time a
+customer presses **Change**; its name in Stripe's dashboard is "BlessForge:
+payment method". Leave it as it is: cancelling and changing plans are
+BlessForge's own, because they need the capacity check and the withdrawal
+rule. If it is deleted at Stripe, the next press makes it again.
+
+**Changing plan.** **Change plan** on a subscription lists the other plans
+sold at its currency and term. A **bigger** one is had at once, once it is
+paid for: the page shows what is charged now (Stripe works it out for the time
+left in the term, on the price after any discount that still runs) and what
+each renewal costs after, and the charge is made for that same moment, so what
+was shown is what is taken. Before Stripe is asked, the extra memory is held
+on the server's own machine; a plan the machine has no room for cannot be
+chosen. The change is made only if the charge goes through (Stripe's "pending
+updates"): a card that is turned down, or a bank that wants the customer to
+confirm, leaves an invoice that can be paid on Stripe's page for half an hour,
+after which it is voided and nothing changes. The server takes its new size at
+its next start. A **smaller** one is had from the next renewal: nothing is
+charged now, the server's files must fit the smaller disk when it is asked for
+and again three days before the renewal (if they no longer do, it is called
+off and the customer is mailed), and at the renewal a running server is
+restarted once to move to its new size. **Keep my plan** takes it back until
+then. One change at a time, only on a subscription that is paid up and not set
+to end. A coupon that runs on is worked out again on the new price, for the
+renewals it had left. At config, **New price** on the Subscriptions page moves
+one subscription to another price of its own plan from its next renewal (a
+plan's old price stays with whoever bought it until the owner does this), and
+**Call off** undoes any change that is waiting; both take a fresh code, and the
+customer is mailed at once. A plan's disk size is now enforced on its machine:
+a server over it is stopped by the machine's disk watchdog.
+
+*In Stripe, nothing to set:* upgrades use pending updates, which need no
+setting, and a downgrade is a price change with nothing prorated.
+
+**Money going back.** Every refund is a credit note on the invoice at Stripe,
+with the refund on it, so the invoice, the customer's copy and BlessForge's
+record all say the same; never more goes back than is left of a payment,
+counting refunds somebody made in Stripe's dashboard.
+
+- **A first order taken back.** For a few days after a customer's very first
+  order is paid (**Refunds** under Selling sets how many hours; 0 turns it
+  off), the console offers **Refund my order**: all of it goes back, the
+  subscription ends at once, and the server is stopped and kept with its files
+  for the time a suspended server is kept, so ordering again brings it back.
+  Once per customer.
+- **Withdrawal.** A consumer may withdraw from a contract made online within 14
+  days without giving a reason. **Withdraw from contract here** is on each
+  subscription for those 14 days: it asks for their name and where the
+  confirmation goes, shows what comes back, and only **Confirm withdrawal**
+  sends it. The statement is kept with the date and time it was received and
+  mailed at once to the address given and to the account's, even while Stripe
+  cannot be reached (the money then follows by itself). What comes back is the
+  owner's rule (**Refunds** under Selling): everything, or what was paid less
+  the share of the paid time already used, rounded in the customer's favour,
+  per invoice. The days used are only deducted when the customer ticked that
+  the server should start at once, and never inside the first-order window. A
+  customer who bought with a VAT number is a business and is not offered it.
+- **The owner's refunds.** **Refund** on the Subscriptions page at config
+  shows every payment with what is left of it, and every refund, withdrawal and
+  dispute so far; any part of one payment can go back, with or without ending
+  the subscription now. It takes a fresh code. The customer is mailed the
+  amount.
+- **A refund made in Stripe's dashboard** is recorded once, as made outside
+  BlessForge, and changes nothing else: ending a subscription is done here.
+- **A refund that fails later** (an expired card) is marked failed and the
+  owner is told; Stripe returns the money to the balance.
+
+**Chargebacks and fraud warnings.** When a customer's bank takes a payment back
+the server is suspended at once (its memory kept), Stripe stops charging it
+(collection is paused, so a renewal is voided rather than charged), and the
+account may not order. Won, all of it is back as it was. Lost, the subscription
+ends at Stripe and the server is deleted on the missed-payment clock, with its
+last warning. An inquiry (the bank asking first) and a card network's fraud
+warning stop nothing and tell the owner. The **Disputes** page at config lists
+them with what banks usually ask for: the order as agreed (every box ticked,
+when, and from where), the account's sign-ins and what was done with the
+server. A chargeback is answered in Stripe's dashboard, by its date. After a
+fraud warning, **Refund and end** gives the payment back before it turns into a
+chargeback (which costs a fee), ends the subscription and stops the account
+ordering; it takes a fresh code.
+
+*In Stripe, nothing to set:* the notices these need (refunds, credit notes,
+disputes, early fraud warnings) are part of the list BlessForge registers when
+it connects. An address connected before this version gets them after
+**Connect** is pressed again under Payments.
+
+**Tax and countries.** Stripe Tax works the tax out, on Stripe's payment
+page, from the billing address typed there; a business types its tax number
+there too and Stripe checks it. No rate or registration is decided in
+BlessForge. What it does:
+
+- **Before anything is sold with tax on** (Settings, Tax, "Collect tax at
+  checkout"), each mode checks with Stripe that Stripe Tax is set up there (a
+  head office), that the head office is in the country the business is set
+  as registered in, and that at least one registration is active. Until then
+  that mode takes no order, and the **Orders** and **Payments** pages say
+  what is missing. A country sold to that no registration covers is said
+  beside it, and stands in nobody's way. Stripe Tax's setup is read at
+  Connect, when Stripe says it changed, and once a day; the Payments page
+  shows it per mode.
+- **Live selling waits for the business's tax country** (Settings, Tax),
+  whether or not tax is collected; with collection off, live mode says that
+  no tax is charged.
+- **The billing country decides.** Stripe's page cannot be told which
+  countries to accept, so the billing country a payment came with is checked
+  here: one that is neither the country the customer said at the order nor
+  a country sold to is refunded in full before any server is made, its room
+  goes back, and the customer is told why by mail and on the order.
+- **A business's tax number** is copied from Stripe with what Stripe's check
+  said (being checked, valid, not valid, could not be checked) and shown on
+  the **Customers** page. One found not valid is told to the owner once:
+  Stripe Tax still treats a correctly written number as a business's. An
+  account with a tax number buys as a business and is not offered the
+  consumer's withdrawal. The street address stays at Stripe.
+- **Invoices say why.** Our copy of each invoice keeps Stripe's reason when
+  it is not the plain rate (a reverse charge, no tax collected there), and
+  the customer's invoice list shows it.
+- **Prices with tax in them** ("Prices shown already include tax"): what is
+  shown is what a customer pays. A business that pays no tax here (the EU's
+  reverse charge) then pays that same price, with no tax on it; with the
+  setting off, tax is added on the payment page and such a business pays the
+  price shown.
+
+*In Stripe:* switch Stripe Tax on, set the head office, add the registrations
+your accountant confirms, in each mode you sell in. The settings notice is
+part of the list BlessForge registers; an address connected before this
+version gets it after **Connect** is pressed again (the Orders page says so).
+
+**The home page.** The home address shows what is for sale, read live: the
+plans on offer with every price, "sold out" when a plan no longer fits the
+memory set aside for selling, the countries sold to, where the machines are,
+whether prices include tax, the owner's announcements, the current version of
+each legal document, and **About us** with the business's details (Selling,
+The business). A plan or a price changed at config is there within a few
+seconds. **Order** leads to the console with the plan chosen; the customer
+signs in or makes an account there, and the order page starts on that plan.
+Nobody signs in at home and nothing is paid there. While ordering is closed
+(checkout off, maintenance, or something still missing) the plans are shown
+and say so, and the home page never says what is missing; while the shop is on
+Stripe's test mode it says that only test accounts can order. The page is
+kept out of search engines (`noindex`) until the site is launched with its
+own look.
+
+- **Live selling waits for who sells:** the business's name, postal address
+  and email for customers (Selling, The business). They are what About us
+  shows, with the company and tax numbers when set.
+
+**Test and live.** An account marked **tester** (Customers, Billing) always
+orders through Stripe's test mode: no money moves and the server is real,
+which is how the whole path is rehearsed on a running shop. While the shop's
+own switch is on test only testers can order, and everybody else finds it
+closed: Stripe's test cards are public, so "test" must never hand a stranger a
+server. Everything paid for is marked test or live, and Stripe's names for
+plans, prices and customers are kept apart per mode. An account can also be
+marked **may not order**, which stops new orders and touches nothing it has.
+
+**Staff.** Billing and support staff are made at config and nowhere else. A
+new one gets a password the program makes up, shown to the owner once: it has
+to be replaced at the first sign-in, stops working after 72 hours if it was
+not, and two-factor comes before anything else. They can open the dashboard
+and support addresses, not the panel and not config, and the panel neither
+lists them nor can change them. An account has one role.
+
+**The log.** Everything done at config, the dashboard, support, the console
+and the storefront: who changed a price, who was given room, who signed in,
+with the before and after of each change. The panel's own log stays at the
+panel.
 
 ### Updating from 2.1 (Crafty)
 
@@ -715,6 +1407,17 @@ report says every server booted here.
 | `JOB_TIMEOUT_SECONDS` | `21600` | The longest one job may run |
 | `BLESSFORGE_SECRET` | *(empty — generated, dev only)* | Encrypts node tokens and the browser-signing key. Required in production; keep it |
 | `PUBLIC_API_URL` | `http://127.0.0.1:<PORT>` | How node agents reach this panel; written into each agent's config |
+| `BLESSFORGE_HOSTS` | *(empty — one panel on any address)* | The six addresses, as `door=host` pairs: `home=example.com,console=console.example.com,panel=…`. Set, an address that is not listed is not answered |
+| `BLESSFORGE_SERVE` | `all` | Which doors this process answers: `all`, `public` (home, console), `private` (panel, config, dash, support) or a list |
+| `TRUSTED_PROXIES` | *(this machine; plus private ranges on a one-panel install)* | Addresses or networks whose `X-Forwarded-*` headers are believed. `none` believes nobody |
+| `BLESSFORGE_FIRST_RUN` | `code` with `BLESSFORGE_HOSTS`, else `default` | `default` ships `admin` / `password` with a forced change; `code` ships no account and prints a one-time setup code in the log |
+| `CUSTOMER_SIGNUP` | `false` | Whether anybody may ask for a customer account at the console address. Off, accounts are made by the owner's invitation only. Closed whatever it says while mail is not set up |
+| `MAIL_FROM` | *(empty)* | The sender of account mail: `Name <no-reply@example.com>` or a bare address. The name is what the console calls itself. With `SMTP_HOST`, "mail is set up" |
+| `SMTP_HOST` / `SMTP_PORT` | *(empty)* / `587` | The SMTP server (port `465` with `SMTP_TLS=tls`) |
+| `SMTP_TLS` | `starttls` | `starttls`, `tls` (encrypted from the first byte) or `none`. `none` is for a relay on the same machine: a name and password are never sent over it |
+| `SMTP_USER` / `SMTP_PASSWORD` | *(empty)* | If the server wants them. `SMTP_PASSWORD_FILE` is a file holding the password (a Docker secret) |
+| `TURNSTILE_SITE_KEY` / `TURNSTILE_SECRET` | *(empty)* | Cloudflare Turnstile for the console's sign-up, reset and sign-in forms. Both, or it is off |
+| `BLESSFORGE_LINK_SCHEME` | `https` | The scheme of links put in emails. `http` exists for a test rig on one machine |
 | `GAME_PORT_RANGE` | `25500-25600` | Game ports a node's edge forwards; the Port control warns outside it |
 | `CURSEFORGE_API_KEY` | — | Your CurseForge Core API key. Never commit it |
 | `CURSEFORGE_API_KEY_FILE` | — | Path to a file holding the key (a Docker secret); wins over the variable |
@@ -733,6 +1436,11 @@ report says every server booted here.
 | `MAX_UPLOAD_MB` | `4096` | Size ceiling for a single imported pack archive |
 | `MAX_UPLOADS` | `12` | Imported archives kept on disk; the oldest are pruned |
 | `UPLOAD_DIR` | `/data/uploads` | Where imported archives are stored |
+
+> **Set at the config address, some of these need no variable.** The mail
+> server and sender, whether anybody may ask for a customer account, the
+> Turnstile pair and the CurseForge key can each be set there instead, and what
+> is set there wins. Each group comes from one place: the variables, or config.
 
 > **`PUBLIC_API_URL` must be reachable from the nodes** — the control plane's
 > WireGuard address, not `127.0.0.1`, which on a node is the node itself.
@@ -986,6 +1694,7 @@ framework, no bundler:
 index.html          the shell — a <link> for each stylesheet, one module script
 css/theme.css       tokens, ornament, motion — shared with the Project Fox page
 css/app.css         the shell and the screens
+css/shrine.css      the shrine's objects (seals, plaques, the gate), and the business screens
 js/core.js          h(), icons, the API client, toasts, modals, formatting
 js/app.js           the router, the rail, boot
 js/jobs.js          long operations and the activity drawer
@@ -995,6 +1704,13 @@ js/views/*.js       one module per screen, loaded on demand
 
 Every screen is a dynamic `import()`, so opening the app downloads the shell
 and one view rather than the whole application.
+
+**Looks live in the stylesheets, not in the screens.** The config screens are
+the pattern for everything new: `js/views/config/kit.js` is a small set of
+parts (a page, a card, a table, a row of facts, a form in a dialog), a view
+says only what a thing *is* by class name, and every colour, type size and gap
+comes from a token in `theme.css`. No view sets a style. A new look for those
+screens is then a change to one block of `shrine.css` and the tokens.
 
 **Caching is a header, not a filename.** A `?v=` fingerprint cannot work
 here: a module's own `import './core.js'` carries no query string and nothing
@@ -1053,19 +1769,62 @@ immediately rather than waiting out a DNS timeout on a font.
 ### Checks
 
 ```bash
-for t in test_loader_detection test_job_stream test_install_decisions \
-         test_roulette test_boot_verdict test_fleet_state test_auth test_policy \
-         test_blocked_downloads test_engine test_db test_jobs_redis \
-         test_templates test_import_crafty test_agent_security test_agent_api; do
-  python dev/tools/$t.py | tail -1
-done
-python dev/tools/run_http_tests.py
-python dev/tools/check_frontend.py
+python dev/tools/run_all_tests.py              # every suite, over HTTP too, and the front end
+python dev/tools/run_all_tests.py test_doors   # or one, by name
+python dev/tools/test_doors.py                 # each is also its own program
 ```
 
+That is what CI runs on every branch (`.github/workflows/tests.yml`), on
+SQLite and again on Postgres, and no image is published from a commit that
+fails it. `test_doors.py` asks for every route at every address as every kind
+of account; `test_doors_http.py` walks a new public install from the setup
+code to an owner with two-factor on; `test_pools.py` holds the memory split
+to its rules, down to six orders racing for room for three;
+`test_pool_units.py` feeds the root-run pools script every wrong file it could
+be handed. `test_config.py`, `test_catalogue.py`, `test_site.py` and
+`test_staff.py` hold the config address to its rules: the unlock and the codes,
+prices that are never edited, the floor under every discount, sealed keys,
+mail texts, legal versions published eight at once, and that an admin, billing
+staff, support staff and a customer cannot change a price from any address.
+`test_stripeapi.py`, `test_stripelink.py` and `test_paynotices.py` are the
+payment side, against a stand-in Stripe (`dev/tools/_fakestripe.py`) that can
+be told to fail, hang up or answer twice: requests that are never sent twice
+by mistake, keys that reach no log, the signature check held against values
+made with Stripe's own library, one notice address per mode whatever goes
+wrong while connecting, every way a forged notice is turned away, and six
+workers applying thirty-six notices exactly once each with never two of one
+customer in flight. `test_orders.py` is an order from "Pay" to a paid server
+and every way it can go otherwise: two customers after the last gap, a lost
+notice, a lost answer from Stripe, a payment in the last second, a payment
+after the room has gone (refunded), a page that claims to be an order's and
+is not, test and live kept apart, and who may not order at all.
+`test_billing.py` runs a dozen subscriptions through weeks in seconds:
+renewals, missed payments, the three dates, suspension held by the panel and by
+the machine, a payment in the instant before the invoice is voided, Stripe
+down or a machine refusing in the middle of a deletion, Stripe ending one by
+itself, and "Pay now" for nobody else's invoice. The guards of both suites
+were removed once, one at a time, to see the suite notice. CI also runs the pools on a real kernel (`dev/tools/live_pools.py`:
+the installer as root, the agent's own code, containers that really take
+memory, and Linux made to choose who gives way). And it runs two customers
+side by side for real (`dev/tools/live_soldnet.py`: the firewall installer as
+root, the agent's own code, and from inside each customer's container an
+attempt on the machine, on the other customer, on your own server and on
+private addresses, then the same with the table taken away).
+`test_soldnet.py` and `test_net_units.py` are the offline halves of that: the
+agent against a pretend Docker, and the root-run script in four shells. The
+same job ends with a customer's first day as one run
+(`dev/tools/live_customer.py`): a new install with the panel and the agent as
+two real processes, mail over SMTP, one customer who signs up and one who is
+invited, room given by the owner, and a real Paper server downloaded, booted
+on the closed network, pinged from outside and looked at from inside, from
+the other customer's console and from the panel. Before that the job does to
+a sold server what a heavy modpack does (`dev/tools/live_memory.py`): fills
+its file cache, takes its memory to within a few megabytes of the limit, then
+past it, and reads back what the JVM was really given, what the agent said
+and did, and who the kernel killed. `test_memory.py` is the offline half.
+
 `TEST_DATABASE_URL=postgresql+asyncpg://...` runs the database-backed ones
-(`test_auth`, `test_fleet_state`, `test_policy`, `test_db`, `run_http_tests`)
-against a real Postgres — one that exists only for tests, because they empty
+(`run_all_tests.py --database` picks them out) against a real Postgres — one that exists only for tests, because they empty
 it. `test_agent_security.py --live` adds real containers trying to get out
 (Linux and Docker only), and `boot_templates.py` downloads and boots every
 loader for real; neither is part of the quick loop.

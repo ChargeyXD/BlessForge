@@ -19,6 +19,15 @@ export const session = {
   defaultPasswordInUse: false,
   roles: {},
   sessionDays: 30,
+  // Which address this page was served at (app/surfaces.py). A session
+  // belongs to one of them and is not a session at any other.
+  door: 'panel',
+  // A new install with no accounts: the panel asks for the setup code from
+  // the server's log instead of a sign-in.
+  setupRequired: false,
+  // Signed in at an address that does nothing until two-factor sign-in is
+  // on (config, dashboard, support): the page shows the setup and no more.
+  twoFactorRequired: false,
 };
 
 const listeners = new Set();
@@ -33,6 +42,9 @@ export async function refreshSession() {
     session.defaultPasswordInUse = !!data.default_password_in_use;
     session.roles = data.roles || {};
     session.sessionDays = data.session_days || 30;
+    session.door = data.door || 'panel';
+    session.setupRequired = !!data.setup_required;
+    session.twoFactorRequired = !!data.two_factor_required;
   } catch {
     // An unreachable server is not the same as a rejected session, and
     // guessing "signed out" here would throw somebody back to the login
@@ -81,9 +93,51 @@ export async function logout() {
    It is the first thing anybody sees of this app, so it carries
    the theme rather than being a centred box on a grey field.  */
 
-export function loginScreen({ onSignedIn, mustChangeFor = null } = {}) {
+/* The gate itself, without a form: the sky, the torii, the fox and the
+   name over the door. The panel's sign-in fills it below; the console's
+   own screens (views/console.js) fill it with theirs. `fill` may be called
+   again to put another form on the same card. */
+export function gateFrame({ mode = 'login', name = 'BlessForge' } = {}) {
+  const node = h('div#gate', { 'data-mode': mode });
+  const fox = mascot('wave', 84, { cls: 'gate-fox' });
+  const look = (which) => { fox.src = `/assets/mascot/${which}.gif`; };
+  const sub = h('p.gate-sub');
+  const said = h('div.gate-said');
+  const slot = h('div.gate-slot');
+  const foot = h('p.gate-foot');
+  mount(node,
+    h('div.gate-sky', { 'aria-hidden': 'true' }),
+    h('div.gate-card',
+      h('div.gate-torii', { 'aria-hidden': 'true' },
+        h('span.g-kasagi'), h('span.g-nuki'),
+        h('span.g-post.l'), h('span.g-post.r'),
+        h('span.g-rope'),
+        h('span.g-shide.a'), h('span.g-shide.b'), h('span.g-shide.c')),
+      h('div.gate-mark', { 'aria-hidden': 'true' }, fox),
+      h('h1.gate-name', name),
+      sub, said, slot, foot));
+  return {
+    node, slot, look,
+    /* Something everyone at this door is told before they sign in:
+       maintenance, an announcement. Nothing, and the space closes. */
+    say(notice) { mount(said, notice || null); },
+    fill({ line, form, footer } = {}) {
+      if (line !== undefined) mount(sub, line);
+      if (form !== undefined) mount(slot, form);
+      if (footer !== undefined) mount(foot, ...[].concat(footer ?? []));
+    },
+    shake() {
+      node.classList.remove('shaking');
+      void node.offsetWidth;                 // restart, not resume
+      node.classList.add('shaking');
+    },
+  };
+}
+
+export function loginScreen({ onSignedIn, mustChangeFor = null, setup = false } = {}) {
   const changing = !!mustChangeFor;
-  const node = h('div#gate', { 'data-mode': changing ? 'change' : 'login' });
+  const frame = gateFrame({ mode: changing ? 'change' : setup ? 'setup' : 'login' });
+  const { node } = frame;
 
   const err = h('div.gate-err', { role: 'alert', hidden: true });
   const user = h('input.inp', {
@@ -107,22 +161,28 @@ export function loginScreen({ onSignedIn, mustChangeFor = null } = {}) {
     'aria-label': 'Confirm the new password',
   });
 
+  // First run, when the install ships no account: the code from the
+  // server's log, and the name and password the owner wants.
+  const code = h('input.inp', {
+    type: 'text', name: 'setup-code', autocomplete: 'off',
+    placeholder: 'Setup code', 'aria-label': 'The setup code from the server log',
+    autocapitalize: 'none', spellcheck: 'false',
+  });
+
   const submit = h('button.btn.primary.block', { type: 'submit' },
-    hl(), h('span', changing ? 'Set it and continue' : 'Enter'));
+    hl(), h('span', changing ? 'Set it and continue'
+      : setup ? 'Create the owner account' : 'Enter'));
 
   /* The mascot at the gate says what is happening without a word: waving
      while it waits, running while the password is checked, hurt when it
      was wrong, shaking its head when the account is locked. */
-  const fox = mascot('wave', 84, { cls: 'gate-fox' });
-  const look = (name) => { fox.src = `/assets/mascot/${name}.gif`; };
+  const { look } = frame;
 
   const fail = (message, locked = false) => {
     err.textContent = message;
     err.hidden = false;
     look(locked ? 'shake' : 'hurt');
-    node.classList.remove('shaking');
-    void node.offsetWidth;                 // restart, not resume
-    node.classList.add('shaking');
+    frame.shake();
   };
 
   const enter = (data) => {
@@ -241,46 +301,69 @@ export function loginScreen({ onSignedIn, mustChangeFor = null } = {}) {
     }
   }
 
-  const form = h('form.gate-form', { onsubmit: changing ? change : signIn },
-    changing ? null : user,
-    pass,
-    changing ? next : null,
-    changing ? again : null,
-    err,
-    submit);
+  async function setUp(e) {
+    e.preventDefault();
+    err.hidden = true;
+    if (next.value !== again.value) {
+      fail('The two passwords do not match.');
+      again.focus();
+      return;
+    }
+    submit.classList.add('busy');
+    look('run');
+    try {
+      const data = await api.post('/api/auth/setup', {
+        code: code.value.trim(), username: user.value.trim(), password: next.value,
+      });
+      submit.classList.remove('busy');
+      enter(data);
+    } catch (ex) {
+      submit.classList.remove('busy');
+      fail(ex.message || 'That did not work.');
+    }
+  }
+
+  const form = setup
+    ? h('form.gate-form', { onsubmit: setUp }, code, user, next, again, err, submit)
+    : h('form.gate-form', { onsubmit: changing ? change : signIn },
+      changing ? null : user,
+      pass,
+      changing ? next : null,
+      changing ? again : null,
+      err,
+      submit);
   // The form's place on the card: the code step replaces it there.
-  const slot = h('div.gate-slot', form);
+  const { slot } = frame;
 
   if (changing) {
     pass.placeholder = 'Current password';
     pass.setAttribute('aria-label', 'Current password');
   }
+  if (setup) {
+    next.placeholder = 'Password';
+    next.setAttribute('aria-label', 'Password');
+    again.placeholder = 'Password again';
+    again.setAttribute('aria-label', 'Confirm the password');
+  }
 
-  mount(node,
-    h('div.gate-sky', { 'aria-hidden': 'true' }),
-    h('div.gate-card',
-      h('div.gate-torii', { 'aria-hidden': 'true' },
-        h('span.g-kasagi'), h('span.g-nuki'),
-        h('span.g-post.l'), h('span.g-post.r'),
-        h('span.g-rope'),
-        h('span.g-shide.a'), h('span.g-shide.b'), h('span.g-shide.c')),
-      h('div.gate-mark', { 'aria-hidden': 'true' }, fox),
-      h('h1.gate-name', 'BlessForge'),
-      h('p.gate-sub',
-        changing
-          ? `Set a password for ${mustChangeFor}. This one cannot be skipped.`
-          : 'Shrine of servers'),
-      slot,
-      changing
-        ? h('p.gate-foot',
-          'At least 10 characters. It cannot be the default.')
-        : h('p.gate-foot',
+  frame.fill({
+    line: changing
+      ? `Set a password for ${mustChangeFor}. This one cannot be skipped.`
+      : setup ? 'A new install. Make the owner account.' : 'Shrine of servers',
+    form,
+    footer: changing
+      ? ['At least 10 characters. It cannot be the default.']
+      : setup ? [
+        'The setup code was printed in the server log when BlessForge started. ',
+        h('br'),
+        'The password needs at least 10 characters.']
+        : [
           'No account? There is no sign-up — an admin makes accounts. ',
           h('br'),
-          'Forgotten it? An admin can set you a new one.')),
-  );
+          'Forgotten it? An admin can set you a new one.'],
+  });
 
   // Focus the first thing you would type in, once the screen exists.
-  setTimeout(() => (changing ? pass : user).focus(), 60);
+  setTimeout(() => (changing ? pass : setup ? code : user).focus(), 60);
   return node;
 }

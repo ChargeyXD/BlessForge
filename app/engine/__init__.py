@@ -168,9 +168,16 @@ def default_node() -> str:
 # --- servers ------------------------------------------------------------------
 
 
-async def list_servers() -> list[dict]:
-    """Every server on every node. A node that does not answer is skipped,
-    not fatal: one unplugged box must not blank the whole fleet."""
+async def list_servers(side: str = "house") -> list[dict]:
+    """The servers on every node. A node that does not answer is skipped,
+    not fatal: one unplugged box must not blank the whole fleet.
+
+    The house's own servers unless told otherwise: everything that lists
+    servers was written for the people who run the house, and a sold server
+    is not theirs to see (app/wall.py). `side="sold"` is the other side of
+    the wall, `side="all"` both, for the few sums that are about the machine
+    rather than about anybody's servers."""
+    from app import wall
     _ensure()
     out: list[dict] = []
     errors: list[str] = []
@@ -190,7 +197,7 @@ async def list_servers() -> list[dict]:
             s.setdefault("node", node)
             remember(s.get("server_id"), node)
             out.append(s)
-    return out
+    return wall.side(out, side)
 
 
 async def get_server(server_id: str) -> dict:
@@ -205,15 +212,31 @@ async def create_server(*, name: str, port: int, memory_mb: int,
                         mc_version: str = "", loader: str = "",
                         java_major: int | None = None, node: str | None = None,
                         server_id: str | None = None,
-                        limits: dict | None = None) -> str:
+                        limits: dict | None = None,
+                        kind: str = "personal",
+                        allowance: dict | None = None) -> str:
+    """`kind` decides the pool the server's memory comes from (app/pools.py):
+    "customer" is sold memory, anything else the house's. The caller sets it
+    from what the server is for -- never from a request's body.
+
+    `allowance` is the customer's allowance the server is made in
+    (app/allowances.py); only a node's agent engine can spend one."""
     _ensure()
     node = node or default_node()
     drv = _drivers.get(node)
     if drv is None:
         raise EngineError(f"unknown node {node!r}", 404)
+    extra: dict = {} if kind == "personal" else {"kind": kind}
+    if allowance is not None:
+        from app.engine.agent import AgentEngine
+        if not isinstance(drv, AgentEngine) or kind != "customer":
+            raise EngineError("An allowance is spent on a sold server, on a real "
+                              "machine.", 409)
+        extra["allowance"] = allowance
     sid = await drv.create_server(
         name=name, port=port, memory_mb=memory_mb, mc_version=mc_version,
-        loader=loader, java_major=java_major, server_id=server_id, limits=limits)
+        loader=loader, java_major=java_major, server_id=server_id, limits=limits,
+        **extra)
     remember(sid, node)
     return sid
 
@@ -227,8 +250,41 @@ async def update_server(server_id: str, fields: dict) -> None:
     await (await _driver(server_id)).update_server(server_id, fields)
 
 
-async def power(server_id: str, action: str) -> None:
-    await (await _driver(server_id)).power(server_id, power_action(action))
+async def refresh(server_id: str) -> None:
+    """Send the server's record, as it stands, to its machine again."""
+    await (await _driver(server_id)).update_server(server_id, {})
+
+
+# What stops a server may always be done; everything else starts one.
+_STOPS = ("stop", "kill")
+
+
+async def _suspended(drv: ServerEngine, server_id: str) -> bool:
+    """Whether this server's record says it is not being paid for. Only a
+    sold server can be, and a sold server is only ever made on a real
+    machine (`create_server` takes an allowance for no other driver). The
+    mock engine writes no record of its own and runs where there is no
+    database at all, so a start on it must not need one."""
+    from app.engine.agent import AgentEngine
+    if not isinstance(drv, AgentEngine):
+        return False
+    from app import allowances
+    return await allowances.suspended(server_id)
+
+
+async def power(server_id: str, action: str, confirm: bool = False) -> None:
+    """Every start in the app comes through here (a person's, a schedule's,
+    a world swap's, a jar update's), so this is where a server that is not
+    being paid for is refused (app/billing.py). Its machine refuses too."""
+    drv = await _driver(server_id)
+    if power_action(action) not in _STOPS and await _suspended(drv, server_id):
+        from app import allowances
+        raise EngineError(await allowances.held_why(server_id), 409, {"error": "suspended"})
+    if confirm:
+        # Only a driver that knows about pools is told (the mock does not).
+        await drv.power(server_id, power_action(action), confirm=True)
+    else:
+        await drv.power(server_id, power_action(action))
 
 
 async def install(server_id: str, spec: dict, on_progress=None) -> dict:
@@ -426,11 +482,107 @@ async def nodes_memory() -> list[dict]:
             sysinfo = await drv._call("GET", "/v1/system", timeout=3)
         except EngineError:
             return None
+        report = sysinfo.get("pools") if isinstance(sysinfo.get("pools"), dict) else {}
         return {"node": node_id, "total_mb": int((sysinfo.get("ram_bytes") or 0) // 1048576),
                 "committed_mb": int((sysinfo.get("committed_bytes") or 0) // 1048576),
-                "running": sysinfo.get("running")}
+                "running": sysinfo.get("running"),
+                # Which servers hold that memory, for the pools (app/pools.meters).
+                "active": [str(u) for u in report.get("active") or []]}
     found = await asyncio.gather(*(one(n, d) for n, d in list(_drivers.items())))
     return [f for f in found if f]
+
+
+async def node_of(server_id: str) -> str | None:
+    """The machine a server lives on, when a node agent runs it -- the only
+    kind of server that has a RAM pool (app/pools.py). None for the
+    in-memory engine, or a server nothing is known to hold."""
+    try:
+        drv = await _driver(server_id)
+    except EngineError:
+        return None
+    return getattr(drv, "node_id", None) if hasattr(drv, "_call") else None
+
+
+async def node_live(node_id: str, timeout: float = 5) -> dict | None:
+    """What one node's agent says now, for the RAM pools (app/pools.py):
+    its memory, whether it knows about pools, whether its kernel holds them,
+    and which servers are up or about to be. None if it cannot be asked."""
+    _ensure()
+    drv = _drivers.get(node_id)
+    if drv is None or not hasattr(drv, "_call"):
+        return None
+    try:
+        sysinfo = await drv._call("GET", "/v1/system", timeout=timeout)
+    except EngineError:
+        return None
+    report = sysinfo.get("pools") if isinstance(sysinfo.get("pools"), dict) else None
+    # The servers the agent counts as holding memory: up, booting or queued.
+    running = {str(u) for u in (report or {}).get("active") or []}
+    return {"total_mb": int((sysinfo.get("ram_bytes") or 0) // 1048576),
+            "memory_mode": sysinfo.get("memory_mode") or "hard",
+            "supported": bool(report and report.get("supported")),
+            "kernel": bool(report and report.get("kernel")),
+            "kernel_why": (report or {}).get("kernel_why"),
+            "agent": report, "running": running,
+            # The closed network sold servers run on (agent/soldnet.py), as
+            # the agent knows it now. None from an agent that has not got one.
+            "network": _network_report(sysinfo.get("sold_network")),
+            "agent_version": sysinfo.get("agent_version")}
+
+
+def _network_report(got) -> dict | None:
+    """An agent's word on its closed network, reduced to what the panel
+    uses, each in the type it is used as. It is shown to the owner and
+    written to the audit log, so nothing else an agent might send rides
+    along, and "closed" is only ever the literal true: anything else an
+    agent says there is not closed."""
+    if not isinstance(got, dict) or "closed" not in got:
+        return None
+    closed = got.get("closed")
+    checked = got.get("checked")
+    outside = got.get("outside")
+    return {"closed": True if closed is True else (None if closed is None else False),
+            "enforced": got.get("enforced") is not False,
+            "why": " ".join(str(got.get("why") or "").split())[:300],
+            "checked": float(checked) if isinstance(checked, (int, float))
+            and not isinstance(checked, bool) else None,
+            "outside": outside if isinstance(outside, int)
+            and not isinstance(outside, bool) and outside > 0 else 0}
+
+
+async def sold_network(node_id: str, *, check: bool = False,
+                       timeout: float = 75) -> dict | None:
+    """What a node's agent says about the closed network its sold servers
+    run on: {"closed", "enforced", "why", "checked", "outside"}. It looks
+    first if what it knows is stale (a few seconds), and `check` makes it
+    look now whatever it knows. None if the machine cannot be asked, or its
+    agent is not one that says."""
+    _ensure()
+    drv = _drivers.get(node_id)
+    if drv is None or not hasattr(drv, "_call"):
+        return None
+    try:
+        if check:
+            got = await drv._call("POST", "/v1/sold-network/check", timeout=timeout)
+        else:
+            got = await drv._call("GET", "/v1/sold-network", params={"wait": "true"},
+                                  timeout=timeout)
+    except EngineError:
+        return None
+    return _network_report(got)
+
+
+async def push_pools(node_id: str, split: dict) -> dict | None:
+    """Tell a node's agent its RAM split. Returns what it answered, or None
+    if it could not be told now -- it asks for it again whenever it starts."""
+    _ensure()
+    drv = _drivers.get(node_id)
+    if drv is None or not hasattr(drv, "_call"):
+        return None
+    try:
+        return await drv._call("PUT", "/v1/pools", json=split, timeout=15)
+    except EngineError:
+        return None
 
 
 async def folder_usage(server_id: str) -> dict | None:
@@ -493,7 +645,7 @@ async def host_ports(server_id: str) -> list[dict]:
     (other apps' containers too); empty where the driver cannot say."""
     drv = await _driver(server_id)
     fn = getattr(drv, "host_ports", None)
-    return [] if fn is None else await fn(server_id)
+    return [] if fn is None else await _unnamed(await fn(server_id), server_id)
 
 
 async def node_host_ports(node: str | None = None) -> list[dict]:
@@ -502,7 +654,31 @@ async def node_host_ports(node: str | None = None) -> list[dict]:
     _ensure()
     drv = _drivers.get(node or default_node()) if _drivers else None
     fn = getattr(drv, "host_ports", None)
-    return [] if fn is None else await fn("")
+    return [] if fn is None else await _unnamed(await fn(""), None)
+
+
+async def _unnamed(held: list[dict], viewer: str | None) -> list[dict]:
+    """A machine's held ports, as the one asking may know them.
+
+    The node names the server behind each port, which is right between two
+    of the house's own servers and wrong across the wall (app/wall.py): a
+    sold server's name is not the panel's to read, and nobody else's server
+    is a customer's. Those stay in the answer as a port that is taken, held
+    by "another server", so nothing is offered a port it cannot have."""
+    from app import wall
+    if not any(p.get("server") and p.get("server") != viewer for p in held):
+        return held
+    try:
+        sold = await wall.sold_ids()
+    except Exception:       # noqa: BLE001 -- cannot tell, so nobody is named
+        sold = None
+    out = []
+    for p in held:
+        sid = p.get("server")
+        if sid and sid != viewer and (sold is None or sid in sold or viewer in sold):
+            p = {**p, "by": wall.SOMEBODY, "server": None}
+        out.append(p)
+    return out
 
 
 async def console_since(server_id: str, after: int | None) -> dict | None:
