@@ -26,8 +26,13 @@ On a NEW install (no accounts yet) it can also walk the first run, with the
 one-time setup code from the log:
 
     docker logs blessforge 2>&1 | grep -A3 "setup code"
-    python3 deploy/doors/check.py --domain bf.test --ip 127.0.0.1 --insecure \\
+    python3 deploy/doors/check.py --domain bf.test --ip 192.168.1.50 --insecure \\
         --new-install-code xxxxx-xxxxx-xxxxx-xxxxx
+
+On the install's own machine, give --ip its LAN address and not 127.0.0.1.
+Docker's own proxy carries a connection to 127.0.0.1 in from an address
+inside the install, and the private names never answer that one: nobody can
+say where such a connection really came from.
 
 That MAKES THE OWNER'S ACCOUNT (and prints its password and two-factor
 secret at the end), so use it on an install you mean to throw away, or keep
@@ -38,6 +43,9 @@ really comes from. Rootless Docker and Docker Desktop hand every connection
 to the container from one internal address, and "LAN and VPN only" then
 means "everyone". If --outside, run from outside, reaches the private names,
 that is why: run Caddy on the host network or on the machine itself.
+The same goes for IPv6. The compose file publishes the front doors on IPv4
+only; if you publish them on IPv6 as well, run --outside from a machine that
+reaches the install over IPv6 before you rely on it.
 
 Exit status: 0 when everything held, 1 when something did not.
 """
@@ -202,7 +210,9 @@ def outside_checks(site, args):
         else:
             check(f"{name} answers with its page", status == 200,
                   f"HTTP {status}" + (": this machine is not in BF_PANEL_NETWORKS / "
-                                      "BF_STAFF_NETWORKS; run with --outside if that is right"
+                                      "BF_STAFF_NETWORKS (run with --outside if that is right), "
+                                      "or you asked through 127.0.0.1 on the install's own "
+                                      "machine (give --ip its LAN address)"
                                       if status == 404 else ""))
             if status == 200:
                 reachable[which] = status

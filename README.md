@@ -698,6 +698,17 @@ setup code to an owner with two-factor on (`--new-install-code`; the top of
 the file says how). The same walk runs against a real Caddy and both
 processes on every push (`.github/workflows/tests.yml`).
 
+Two things about where a visitor seems to come from. The front doors are
+published on **IPv4 only**: the network Caddy sits on has no IPv6, so Docker's
+own proxy would carry every IPv6 visitor in from one local address, and "LAN
+and VPN only" would then mean the whole IPv6 internet. Do not publish them on
+IPv6 until that network has an IPv6 range of its own. And whatever that proxy
+does hand over is never let in to the private names, whatever
+`BF_PANEL_NETWORKS` and `BF_STAFF_NETWORKS` say, so on the install's own
+machine `https://panel.…` through `127.0.0.1` answers nothing: use the
+machine's LAN address (which is what the names point at anyway), also for
+`check.py --ip`.
+
 What that changes, and why (`app/surfaces.py` has the long version):
 
 - **One codebase, two processes.** `BLESSFORGE_SERVE=public` answers `home`

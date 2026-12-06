@@ -61,6 +61,20 @@
 	reverse_proxy public:8710
 }
 
+# What Docker's own proxy hands over. A connection it carries reaches Caddy
+# from the gateway of the edge network (10.210.47.1 in docker-compose.yml:
+# change both together), whatever its real origin: one made to 127.0.0.1 on
+# this machine, one made over IPv6 if the ports are ever published there, and
+# every connection there is under a Docker that does no address translation of
+# its own. That address is inside "private_ranges", so without this the
+# private names would answer all of them. Nobody lives at the gateway, so it
+# is never let in to the private names, whatever the networks below say. On
+# the machine itself, ask through its LAN address instead of 127.0.0.1.
+(not_carried) {
+	@carried remote_ip 10.210.47.1
+	respond @carried 404
+}
+
 # --- the house ---------------------------------------------------------------------
 # Friends of the house use the panel. Leave BF_PANEL_NETWORKS at its default
 # to keep it to your LAN and VPN, or set it to 0.0.0.0/0 ::/0 to let them in
@@ -69,6 +83,7 @@
 
 panel.{$BF_DOMAIN} {
 	import common
+	import not_carried
 	@elsewhere not remote_ip {$BF_PANEL_NETWORKS:private_ranges}
 	respond @elsewhere 404
 	reverse_proxy private:8710
@@ -79,6 +94,7 @@ panel.{$BF_DOMAIN} {
 
 config.{$BF_DOMAIN}, dash.{$BF_DOMAIN}, support.{$BF_DOMAIN} {
 	import common
+	import not_carried
 	@elsewhere not remote_ip {$BF_STAFF_NETWORKS:private_ranges}
 	respond @elsewhere 404
 	reverse_proxy private:8710

@@ -121,10 +121,18 @@ services:
       BF_TLS: "${BF_TLS:-}"
       BF_PANEL_NETWORKS: "${BF_PANEL_NETWORKS:-private_ranges}"
       BF_STAFF_NETWORKS: "${BF_STAFF_NETWORKS:-private_ranges}"
+    # On IPv4 only, and that is on purpose. The edge network below has no IPv6,
+    # so a port published on every address ("443:443") would have Docker's own
+    # proxy carry each IPv6 visitor in, and Caddy would see all of them as one
+    # local address: the network's gateway. "LAN and VPN only" would then let
+    # the whole IPv6 internet in to the private names (the Caddyfile refuses
+    # that address as well, so two things have to go wrong), and every IPv6
+    # visitor would share one rate limit and one line in the log.
+    # To serve IPv6, give `edge` an IPv6 range first, so Caddy sees who calls.
     ports:
-      - "80:80"
-      - "443:443"
-      - "443:443/udp"
+      - "0.0.0.0:80:80"
+      - "0.0.0.0:443:443"
+      - "0.0.0.0:443:443/udp"
     volumes:
       - ./deploy/doors/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data

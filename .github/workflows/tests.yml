@@ -143,10 +143,20 @@ jobs:
       COMPOSE: >-
         docker compose --env-file deploy/doors/.env
         -f docker-compose.yml -f deploy/doors/docker-compose.yml
-      CHECK: python3 deploy/doors/check.py --domain bf.test --ip 127.0.0.1 --insecure
+      # $BOX is this machine's own address (set in the first step). Not
+      # 127.0.0.1: Docker's proxy carries that in from the edge network's
+      # gateway, and the private names never answer the gateway.
+      CHECK: python3 deploy/doors/check.py --domain bf.test --insecure
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      # The address this machine uses on its own network. Nothing is sent.
+      - name: Find this machine's own address
+        run: |
+          box=$(ip -4 route get 192.0.2.1 | grep -oE 'src [0-9.]+' | cut -d' ' -f2)
+          test -n "$box" || { echo "no address found"; ip -4 addr; exit 1; }
+          echo "BOX=$box" >> "$GITHUB_ENV"
 
       # Under the name the compose file asks for, so nothing is pulled.
       - name: Build the image from this commit
@@ -172,10 +182,25 @@ jobs:
           code=$(docker logs blessforge 2>&1 | grep -A3 "setup code" \
                  | grep -oE "[a-z2-7]{5}(-[a-z2-7]{5}){3}" | head -1)
           test -n "$code" || { echo "no setup code in the log"; exit 1; }
-          $CHECK --new-install-code "$code" --throwaway
+          $CHECK --ip "$BOX" --new-install-code "$code" --throwaway
 
       - name: The same install again, now that it is open
-        run: $CHECK
+        run: $CHECK --ip "$BOX"
+
+      # Found on a real machine: with the ports published on every address,
+      # Docker's proxy carried IPv6 visitors in from the edge network's own
+      # gateway, which the default "private" networks include, and the four
+      # private names answered them. Two things now stand in the way, and each
+      # is checked by itself: nothing is published over IPv6, and whatever the
+      # proxy does hand over (127.0.0.1 here) is not let in to a private name,
+      # while the public names still answer it.
+      - name: What Docker's own proxy carries in never reaches a private name
+        run: |
+          if curl -ksS -o /dev/null --connect-timeout 5 \
+               --resolve "config.bf.test:443:[::1]" https://config.bf.test/; then
+            echo "the front doors answer over IPv6"; exit 1
+          fi
+          $CHECK --ip 127.0.0.1 --outside
 
       # A range this machine is not in: the four private names must then
       # answer nothing, and the public ones must not notice.
@@ -183,7 +208,7 @@ jobs:
         run: |
           BF_PANEL_NETWORKS=192.0.2.0/24 BF_STAFF_NETWORKS=192.0.2.0/24 $COMPOSE up -d caddy
           sleep 5
-          $CHECK --outside
+          $CHECK --ip "$BOX" --outside
 
       - name: What the containers said, if any of that failed
         if: failure()
