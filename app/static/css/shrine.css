@@ -1446,8 +1446,8 @@ html .sec-head h2,html .adm-title{font-family:var(--brush);text-transform:none;l
 .cf-note-act{margin-top:var(--sp-3);justify-content:flex-start}
 .cf-centre{justify-content:center}
 
-/* What customers are told at the top of the page (the console and, later,
-   the storefront): maintenance, and announcements. Text, never markup. */
+/* What customers are told at the top of the page (the console and the
+   storefront): maintenance, and announcements. Text, never markup. */
 .notice-bar{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--sp-2);
   margin:0 0 var(--sp-4)}
 .notice-line{margin:0;padding:var(--sp-3) var(--sp-4);font-size:var(--fs-text);
@@ -1474,3 +1474,31 @@ html .sec-head h2,html .adm-title{font-family:var(--brush);text-transform:none;l
   font-family:var(--mono);font-size:var(--fs-text);
   background:var(--paper-2);border:var(--edge) solid var(--rule)}
 .tf-codes li{user-select:all;text-align:center}
+
+/* The home address (home.js): the storefront. Its own look is being
+   designed apart and will replace these rules; until then it is the kit's
+   parts, laid out here from the tokens. */
+body.sitepage{min-height:100dvh}
+body.sitepage #home{position:relative;z-index:2}
+.site-noscript{max-width:var(--measure);margin:var(--sp-6) auto;padding:0 var(--sp-4)}
+.site-top{display:flex;align-items:center;gap:var(--sp-3) var(--sp-5);flex-wrap:wrap;
+  margin-bottom:var(--sp-5);padding-bottom:var(--sp-3);border-bottom:var(--edge) solid var(--rule)}
+.site-brand{color:var(--text);text-decoration:none}
+.site-brand:hover{text-decoration:none}
+.site-brand b{font-family:var(--brush);font-size:var(--fs-title);font-weight:400;line-height:1}
+.site-nav{display:flex;gap:var(--sp-1);flex:1;flex-wrap:wrap}
+.site-pick{max-width:220px}
+.site-plans{display:grid;gap:var(--sp-4);grid-template-columns:repeat(auto-fill,minmax(260px,1fr))}
+.site-plan > .cf-card{height:100%}
+.site-plan .pad{display:grid;gap:var(--sp-3);align-content:start}
+.site-plan .cf-sub{margin:0}
+.site-sizes{margin:0;font-size:var(--fs-note);color:var(--faint)}
+.site-prices{display:grid;gap:var(--sp-1);margin:0;padding:0;list-style:none;font-size:var(--fs-text)}
+.site-prices li{display:flex;justify-content:space-between;gap:var(--sp-3)}
+.site-price{font-family:var(--num);font-weight:800;white-space:nowrap}
+.site-where{display:grid;gap:var(--sp-1)}
+.site-where .cf-sub{margin:0}
+.site-foot{display:grid;gap:var(--sp-2);margin-top:var(--sp-6);padding-top:var(--sp-4);
+  border-top:var(--edge) solid var(--rule);font-size:var(--fs-note);color:var(--faint)}
+.site-foot p{margin:0}
+.site-links{display:flex;flex-wrap:wrap;gap:var(--sp-2) var(--sp-4)}

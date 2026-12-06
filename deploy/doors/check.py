@@ -442,8 +442,12 @@ def _walk(site, panel, made):
           opened)
     for which in ("home", "www", "console", "config", "dash", "support"):
         status, _, text = site.request(which, "GET", "/")
+        script = "/static/js/home.js" if which in ("home", "www") else "/static/js/door.js"
         check(f"{site.name(which)} serves its own small page, not the panel's",
-              status == 200 and "/static/js/door.js" in text and "app.js" not in text, status)
+              status == 200 and script in text and "app.js" not in text, status)
+    status, _, text = site.request("home", "GET", "/api/home")
+    check("the home page reads what is for sale, with nobody signed in",
+          status == 200 and '"plans"' in text, status)
     status, _, text = site.request("panel", "GET", "/")
     check("the panel serves the full interface", status == 200 and "/static/js/app.js" in text, status)
 

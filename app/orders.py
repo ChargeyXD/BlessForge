@@ -196,6 +196,8 @@ async def _conf() -> dict[str, Any]:
         "tax_inclusive": bool(await settings.get("tax.inclusive")),
         "tax_country": str(await settings.get("tax.country") or ""),
         "live": await settings.get("stripe.mode") == "live",
+        "business": {key: str(await settings.get(f"business.{key}") or "")
+                     for key in ("name", "address", "email")},
     }
 
 
@@ -290,6 +292,16 @@ async def missing(mode: str, conf: dict[str, Any] | None = None) -> list[str]:
                    "press Connect again (Payments). Nothing else changes.")
     linked = await stripelink.ref(mode, "account") is not None
     out.extend(await taxes.problems(mode, conf, linked=linked))
+    if mode == "live":
+        unset = [what for key, what in (("name", "name"), ("address", "postal address"),
+                                        ("email", "email address"))
+                 if not conf["business"].get(key)]
+        if unset:
+            out.append("The business's " + " and ".join(unset) + " "
+                       + ("are" if len(unset) > 1 else "is")
+                       + " not set (Selling, The business). A customer has to see who "
+                       "they buy from before paying, so nothing is sold live until "
+                       + ("they are." if len(unset) > 1 else "it is."))
     published = await legal.current_versions()
     unpublished = [legal.DOCUMENTS[d] for d in AGREE if d not in published]
     if unpublished:
@@ -570,6 +582,34 @@ async def offer(user: dict) -> dict[str, Any]:
         "tax": conf["tax"], "tax_inclusive": conf["tax_inclusive"],
         "pay_minutes": PAY_SECONDS // 60})
     return out
+
+
+async def window() -> dict[str, Any]:
+    """What the home page shows of the shop (app/storefront.py), to anybody:
+    whether a stranger could order now (`open`, and `why` not: "maintenance"
+    or "closed", never the owner's list of what is missing), whether the
+    shop is on Stripe's test mode, the plans with "in stock" for each, the
+    countries sold to, where the machines are, and how tax is shown. Plans
+    are shown even while closed; the page says so beside them."""
+    conf = await _conf()
+    sell = await catalogue.selling()
+    mode = "live" if conf["live"] else "test"
+    why = "" if sell["open"] else sell["why"]
+    if not why and await missing(mode, conf):
+        why = "closed"
+    rooms = await _rooms()
+    most = max((r["free_mb"] for r in rooms), default=0)
+    async with db.session() as s:
+        names = dict((await s.execute(select(Region.code, Region.name))).all())
+    return {
+        "open": not why, "why": why, "test": mode == "test",
+        "plans": [p | {"in_stock": int(p["ram_mb"]) <= most}
+                  for p in await catalogue.offered()],
+        "countries": conf["countries"],
+        "regions": [names.get(code) or code
+                    for code in sorted({r["region"] for r in rooms if r["region"]})],
+        "tax": conf["tax"], "tax_inclusive": conf["tax_inclusive"],
+    }
 
 
 # --- "Pay" ----------------------------------------------------------------------------

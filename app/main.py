@@ -763,6 +763,27 @@ async def public_status() -> dict:
     return view
 
 
+# --- the home page (app/storefront.py): public, nobody signs in -----------------
+
+
+@app.get("/api/home")
+async def home_page_data() -> Response:
+    """What is for sale and whether it can be ordered now, the legal
+    documents, who sells, and what the owner has announced."""
+    from app import storefront
+    return JSONResponse(await storefront.page(), headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/api/home/legal/{document}")
+async def home_legal(document: str) -> Response:
+    """The current version of a legal document, to read."""
+    from app import storefront
+    shown = await storefront.document(document)
+    if shown is None:
+        raise HTTPException(404, "Not found.")
+    return JSONResponse(shown, headers={"Cache-Control": "no-cache"})
+
+
 @app.get("/api/admin/status-page")
 async def status_page_settings() -> dict:
     from app import statuspage
@@ -7597,8 +7618,11 @@ async def index(request: Request) -> Response:
     one small page each until their own interface is built: enough to sign
     in and see that the session belongs to that address alone.
     """
-    if _door(request) == surfaces.PANEL:
+    door = _door(request)
+    if door == surfaces.PANEL:
         return _page("index.html")
+    if door == surfaces.HOME:
+        return _page("home.html")
     return _page("door.html")
 
 

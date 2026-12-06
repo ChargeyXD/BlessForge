@@ -60,6 +60,7 @@ PANEL_ONLY = frozenset({surfaces.PANEL})
 SIGN_IN = surfaces.SIGN_IN
 CONFIG_ONLY = frozenset({surfaces.CONFIG})
 CONSOLE_ONLY = frozenset({surfaces.CONSOLE})
+HOME_ONLY = frozenset({surfaces.HOME})
 # A server's own routes that its customer has at the console as well as the
 # house has at the panel. Which SERVERS each door has is not decided here
 # but by the wall (app/wall.py): the panel's are the house's, the console's
@@ -100,6 +101,10 @@ RULES: list[Rule] = [
     # then only the servers they chose (app/statuspage.py).
     _r("GET", "/api/status", PUBLIC,
        doors=frozenset({surfaces.PANEL, surfaces.HOME})),
+    # The home page (app/storefront.py): what is for sale, the legal
+    # documents' current versions, who sells. Nobody signs in there.
+    _r("GET", "/api/home", PUBLIC, doors=HOME_ONLY),
+    _r("GET", "/api/home/legal/{document}", PUBLIC, doors=HOME_ONLY),
     _r("POST", "/api/auth/login", PUBLIC, doors=SIGN_IN),
     # The first account, made with the setup code from the server log.
     # At the panel only: an install is not set up from a public address.

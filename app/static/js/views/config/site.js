@@ -134,6 +134,11 @@ export async function sellingTab(body, repaint) {
     data.values['checkout.open'] ? null
       : note('Checkout is closed: the storefront can show the plans, and nothing can '
         + 'be bought until you open it.', 'warn'),
+    settingsCard(data, 'business', {
+      icon: 'user', title: 'The business',
+      lead: 'Who customers buy from. Shown on the home page under About us, with the tax '
+        + 'number from Tax below.',
+    }),
     settingsCard(data, 'shop', {
       icon: 'tag', title: 'The shop',
       presets: { 'orders.countries': ['Fill in the EU countries', EU] },

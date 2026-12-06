@@ -81,6 +81,24 @@ def listed(value: Any) -> list[str]:
 
 
 _SPECS = (
+    # --- who sells --------------------------------------------------------
+    # Shown on the home page under "About us" (app/storefront.py): who a
+    # customer buys from, where to write to them and how to reach them. The
+    # EU asks for all of it before a consumer pays, so live selling waits
+    # for the name, the address and the email (app/orders.py).
+    Spec("business.name", "text", "", "business", "Name of the business",
+         "As it is registered, such as Fox Hosting B.V. or a sole trader's own name. "
+         "Nothing is sold live until it is set.", max_len=120),
+    Spec("business.address", "text", "", "business", "Postal address",
+         "On one line, with commas: street and number, postcode and town, country. "
+         "Nothing is sold live until it is set.", max_len=300),
+    Spec("business.email", "text", "", "business", "Email address for customers",
+         "Where a customer writes to with a question or a complaint. Nothing is sold "
+         "live until it is set.", max_len=200,
+         pattern=r"[^@\s]+@[^@\s]+\.[^@\s]+", shape="that is not an email address."),
+    Spec("business.number", "text", "", "business", "Company registration number",
+         "Such as the Chamber of Commerce (KVK) number. Empty if there is none yet.",
+         max_len=40),
     # --- the shop ---------------------------------------------------------
     Spec("checkout.open", "bool", False, "shop", "Checkout is open",
          "Off, nobody can buy: the storefront shows the plans and says so."),
@@ -200,7 +218,7 @@ _SPECS = (
     for name in mailtext.BUILTIN
 )
 SPECS: dict[str, Spec] = {spec.key: spec for spec in _SPECS}
-GROUPS = ("shop", "payments", "tax", "timings", "refunds", "maintenance", "accounts",
+GROUPS = ("business", "shop", "payments", "tax", "timings", "refunds", "maintenance", "accounts",
           "mail", "mail texts")
 
 # How stale `peek` may be. The owner's change is in the database at once;

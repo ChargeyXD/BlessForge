@@ -1008,13 +1008,14 @@ What it does not do, so that nobody assumes it:
 
 Everything that decides what is sold, to whom and for how much is set at the
 **config** address, by the owner and nobody else. None of it needs a restart
-or a deploy. (Taking money is built up to the storefront. A customer can order
-room for a server and pay for it on Stripe's page, gets it the moment Stripe
+or a deploy. (A visitor sees the plans on the home page and orders from
+there; a customer pays on Stripe's page, gets it the moment Stripe
 says the payment arrived, keeps it for as long as the renewals are paid, can
 cancel it, can change its plan, can take a first order back or withdraw from
 it; the owner can refund and answer chargebacks; tax is Stripe Tax's, checked
-here before anything is sold. Live mode takes orders once the business's tax
-country is set and, with tax collected, Stripe Tax is ready there.)
+here before anything is sold. Live mode takes orders once the business's
+name, address, email and tax country are set and, with tax collected, Stripe
+Tax is ready there.)
 
 **Two locks.** The config, dashboard and support addresses do nothing for an
 account without two-factor sign-in except offer to set it up, the owner's
@@ -1050,7 +1051,7 @@ write their own (a text that loses its link is refused) or go back to the
 built-in one. A test mail says whether the server took it.
 
 **Announcements and maintenance.** One line of plain text at the top of the
-console (and later the storefront), from when to when, shown exactly as typed.
+console and the home page, from when to when, shown exactly as typed.
 Maintenance mode is a banner and a closed checkout; servers keep running.
 
 **Legal documents.** Terms, privacy, acceptable use and refunds are published
@@ -1306,6 +1307,25 @@ BlessForge. What it does:
 your accountant confirms, in each mode you sell in. The settings notice is
 part of the list BlessForge registers; an address connected before this
 version gets it after **Connect** is pressed again (the Orders page says so).
+
+**The home page.** The home address shows what is for sale, read live: the
+plans on offer with every price, "sold out" when a plan no longer fits the
+memory set aside for selling, the countries sold to, where the machines are,
+whether prices include tax, the owner's announcements, the current version of
+each legal document, and **About us** with the business's details (Selling,
+The business). A plan or a price changed at config is there within a few
+seconds. **Order** leads to the console with the plan chosen; the customer
+signs in or makes an account there, and the order page starts on that plan.
+Nobody signs in at home and nothing is paid there. While ordering is closed
+(checkout off, maintenance, or something still missing) the plans are shown
+and say so, and the home page never says what is missing; while the shop is on
+Stripe's test mode it says that only test accounts can order. The page is
+kept out of search engines (`noindex`) until the site is launched with its
+own look.
+
+- **Live selling waits for who sells:** the business's name, postal address
+  and email for customers (Selling, The business). They are what About us
+  shows, with the company and tax numbers when set.
 
 **Test and live.** An account marked **tester** (Customers, Billing) always
 orders through Stripe's test mode: no money moves and the server is real,

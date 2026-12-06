@@ -27,6 +27,7 @@ import {
 import { session, refreshSession, logout, gateFrame } from '../auth.js';
 import { noticeBanner } from '../notices.js';
 import { paintLate, keptNote, billingView } from './console/billing.js';
+import { rememberPlan, chosenPlan } from './plans.js';
 
 let host = null;
 let options = { signup: false, reset: false, turnstile: null, brand: 'BlessForge' };
@@ -65,6 +66,12 @@ function takeLink() {
    server what became of the order, or of the card. */
 function takeReturn() {
   const params = new URLSearchParams(location.search);
+  // "Order" on the home page: the plan chosen there (views/plans.js).
+  if (params.has('plan')) {
+    rememberPlan(params.get('plan'), params.get('currency'));
+    history.replaceState(null, '', `${location.pathname}#/order`);
+    return;
+  }
   if (params.get('billing') === 'card') {
     cameBack = true;
     history.replaceState(null, '', `${location.pathname}#/billing`);
@@ -97,6 +104,9 @@ async function route() {
   takeReturn();
   if (!session.authenticated) { gate(signInForm); return; }
   const [where, id] = location.hash.replace(/^#\/?/, '').split('/');
+  // Signed in (or just made an account) with a plan chosen on the home
+  // page: its order page, once (it forgets the plan when it opens).
+  if (!where && chosenPlan()) { go('#/order'); return; }
   if (where === 'server' && id) {
     await shell('servers', (el) => serverView(el, decodeURIComponent(id)));
   } else if (where === 'order') {

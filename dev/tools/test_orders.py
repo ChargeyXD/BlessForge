@@ -1032,7 +1032,9 @@ async def main_() -> bool:
     await vault.put("stripe.secret.live", SK_LIVE, by=owner["id"])
     await stripelink.connect("live", by=owner["id"])
     await settings.write({"stripe.publishable.live": "pk_live_" + "m1N2b3V4c5X6z7L8k9J0hGfD",
-                          "stripe.mode": "live"}, by=owner["id"])
+                          "stripe.mode": "live", "business.name": "Fox Hosting",
+                          "business.address": "1 Fox Lane, 1000 AA Amsterdam, Netherlands",
+                          "business.email": "hello@fox.example.org"}, by=owner["id"])
     shop = await orders.offer(ben)
     ready = await orders.readiness()
     r = await refused(orders.place(ben, want(first=800)))

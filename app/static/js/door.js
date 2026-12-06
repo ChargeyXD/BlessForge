@@ -1,6 +1,8 @@
 /* ============================================================
    door — the page at an address whose own interface is not
-   built yet (home, console, config, dash, support).
+   built yet (dash, support), and the way in to the console's
+   and config's. The home address has a page of its own
+   (home.js) and never loads this one.
 
    Each address is its own front door with its own sign-in and
    its own session (app/surfaces.py). Until the interface behind
@@ -20,7 +22,6 @@ import { h, hl, mount, mascot, applyTheme, readTheme } from './core.js';
 import { session, refreshSession, loginScreen, logout, gateFrame } from './auth.js';
 
 const DOORS = {
-  home: ['BlessForge hosting', 'The public site is being built. Nothing can be ordered here yet.'],
   console: ['Your servers', ''],
   config: ['Configuration', 'Memory, and later plans, prices and payment settings.'],
   dash: ['Dashboard', 'Every sold server, capacity and revenue will be shown here.'],
@@ -42,7 +43,7 @@ async function paint() {
   const [title, line] = DOORS[session.door] || ['BlessForge', 'There is nothing at this address.'];
   document.title = `${title} · BlessForge`;
 
-  if (session.door === 'home' || !DOORS[session.door]) {
+  if (!DOORS[session.door]) {
     mount(main, card(title, line));
     return;
   }

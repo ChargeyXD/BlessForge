@@ -326,8 +326,9 @@ check("...with the content policy on it",
 for door in ("console", "config", "dash", "support", "home"):
     status, page, heads = Client(door).call("GET", "/")
     text = page.get("text", "")
+    script = "/static/js/home.js" if door == "home" else "/static/js/door.js"
     check(f"{door} serves its own small page, not the panel's",
-          status == 200 and "/static/js/door.js" in text and "app.js" not in text, status)
+          status == 200 and script in text and "app.js" not in text, status)
 status, _, _ = Client("console").call("GET", "/status")
 check("the status page is not the console's", status == 404, status)
 status, _, heads = panel.call("GET", "/api/auth/session")

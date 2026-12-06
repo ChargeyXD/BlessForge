@@ -298,9 +298,15 @@ check("only the liveness probe is at every door",
 not_panel = [r for r in policy.RULES if "panel" not in r.doors]
 at_config = [r for r in not_panel if r.doors == frozenset({"config"})]
 at_console = [r for r in not_panel if r.doors == frozenset({"console"})]
-check("the rules away from the panel are each at one address: config's or the console's",
-      len(at_config) + len(at_console) == len(not_panel),
+at_home = [r for r in not_panel if r.doors == frozenset({"home"})]
+check("the rules away from the panel are each at one address: config's, the console's "
+      "or home's", len(at_config) + len(at_console) + len(at_home) == len(not_panel),
       f"{[(r.method, r.pattern.pattern, sorted(r.doors)) for r in not_panel]}")
+check("home's own are two reads open to anybody: what is for sale, and a legal document",
+      sorted((r.method, r.pattern.pattern, r.permission) for r in at_home) == sorted([
+          ("GET", "^/api/home$", policy.PUBLIC),
+          ("GET", "^/api/home/legal/[^/]+$", policy.PUBLIC)]),
+      f"{[(r.method, r.pattern.pattern) for r in at_home]}")
 pat = lambda method, path: (method, policy._r(method, path, policy.ANY).pattern.pattern)  # noqa: E731
 CONFIG = [pat(m, p) for m, p in (
     ("GET", "/api/config/pools"), ("PUT", "/api/config/pools/{node_id}"),
@@ -494,9 +500,10 @@ check("of a server's routes, only the eight the console shares are loaded there:
 check("first-run setup is not reachable from the public process",
       "/api/auth/setup" not in api(public))
 check("what is left there is signing in, a customer's account and own things, those "
-      "eight, liveness, the status page and the notice address",
+      "eight, liveness, the status page, the home page's two and the notice address",
       all(p.startswith(("/api/auth/", "/api/account/", "/api/console/", "/api/healthz",
-                        "/api/status")) or p in OPENED + ["/api/hooks/stripe/{mode}"]
+                        "/api/status", "/api/home/legal/"))
+          or p in OPENED + ["/api/hooks/stripe/{mode}", "/api/home"]
           for p in api(public)),
       ", ".join(api(public)))
 check("the private process keeps the panel whole",

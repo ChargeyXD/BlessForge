@@ -29,26 +29,9 @@ import {
   h, api, mount, page, card, sub, note, facts, button, state, field, selectInput,
   textInput, tick, choice, price, day, modal, refusal, sure, toastError, leaveFor,
 } from '../config/kit.js';
-
-const TERM = { month: 'Every month', quarter: 'Every 3 months', year: 'Every year' };
-const PER = { month: 'a month', quarter: 'every 3 months', year: 'a year' };
-const gb = (mb) => `${(Number(mb || 0) / 1024).toFixed(1).replace(/\.0$/, '')} GB`;
-
-function countryName(code) {
-  try {
-    return new Intl.DisplayNames(undefined, { type: 'region' }).of(code) || code;
-  } catch {
-    return code;
-  }
-}
-
-const cores = (pct) => {
-  const n = Number(pct || 0) / 100;
-  return `${String(n).replace(/\.0+$/, '')} CPU ${n === 1 ? 'core' : 'cores'}`;
-};
-
-const sizes = (plan) => [`${gb(plan.ram_mb)} memory`, cores(plan.cpu_pct),
-  `${plan.disk_gb} GB disk`, `${plan.backup_slots} backups kept`].join(' · ');
+import {
+  TERM, PER, sizes, countryName, chosenPlan, forgetPlan,
+} from '../plans.js';
 
 /* --- a legal document, to read before agreeing ----------------- */
 
@@ -102,6 +85,17 @@ async function chooseView(el, ctx) {
     plan: (plans.find((p) => p.in_stock) || plans[0]).code,
     currency: plans[0].prices[0].currency, term: '', coupon: '',
   };
+  // The plan chosen on the home page, once, if it can still be had.
+  const chosen = back ? null : chosenPlan();
+  if (chosen) {
+    forgetPlan();
+    const plan = byCode[chosen.plan];
+    if (plan?.in_stock && plan.prices.length) {
+      pick.plan = plan.code;
+      pick.currency = plan.prices.some((p) => p.currency === chosen.currency)
+        ? chosen.currency : plan.prices[0].currency;
+    }
+  }
   let quote = null;
   let asking = 0;
 

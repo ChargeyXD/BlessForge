@@ -241,8 +241,10 @@ async def run():
               all(not (reached_by(n, "config") - reached_by(None, "config"))
                   for n in users if n != "owner")
               and ("POST", "/api/auth/logout") in reached_by("owner", "config"))
-        check("nobody reaches anything at home but liveness and the status page",
-              all(p in ("/api/healthz", "/api/status")
+        check("nobody reaches anything at home but liveness, the status page and the home "
+              "page's own two (what is for sale, a legal document)",
+              all(p in ("/api/healthz", "/api/status", "/api/home")
+                  or p.startswith("/api/home/legal/")
                   for n in [None, *users] for _, p in reached_by(n, "home")))
         check("the admin routes are reached at the panel by admins, and nowhere else by anyone",
               ("GET", "/api/admin/users") in reached_by("admin", "panel")
