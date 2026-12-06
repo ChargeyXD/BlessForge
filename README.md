@@ -1009,11 +1009,11 @@ What it does not do, so that nobody assumes it:
 Everything that decides what is sold, to whom and for how much is set at the
 **config** address, by the owner and nobody else. None of it needs a restart
 or a deploy. (Taking money is being built. A customer can order room for a
-server and pay for it on Stripe's page, and gets it the moment Stripe says the
-payment arrived. What follows a first payment is not built yet: renewals,
-missed payments, changing plan, cancelling, refunds on request and tax
-reports. Until it is, orders in Stripe's live mode stay shut whatever the
-settings say, and the whole path works in test mode.)
+server and pay for it on Stripe's page, gets it the moment Stripe says the
+payment arrived, and keeps it for as long as the renewals are paid. Not built
+yet: changing plan, cancelling, refunds on request and tax reports. Until they
+are, orders in Stripe's live mode stay shut whatever the settings say, and the
+whole path works in test mode.)
 
 **Two locks.** The config, dashboard and support addresses do nothing for an
 account without two-factor sign-in except offer to set it up, the owner's
@@ -1115,6 +1115,46 @@ time and the address it came from) is kept with the order. The **Orders**
 section lists every order and what became of it, marks the few that need a
 look, and says per mode what, if anything, stands between the shop and an
 order being taken.
+
+**Renewals and missed payments.** Stripe charges each subscription again
+every term. BlessForge keeps its own record in step: on every notice Stripe
+sends about one, and once a day for each whether anything was heard or not, it
+reads the subscription from Stripe with its own key and makes the record, the
+room and the server match what Stripe says now. A renewal that is paid moves
+"paid until" and mails nobody (the receipt is Stripe's). A payment that is
+missed gives the subscription three dates, worked out once from the owner's
+timings (Settings, under Selling): when the server is suspended, when the last
+warning goes out, and when it is deleted. The customer is mailed the dates and
+where to pay, and the console shows them with **Pay now**, which goes to
+Stripe's page for that invoice. A date that was told never comes sooner,
+whatever the settings become: only the owner moves one, only later, with a
+fresh code (**More time** on the **Subscriptions** page), and the customer is
+mailed the new one. Paying at any time before the deletion puts everything
+back at once.
+
+A suspended server cannot be started by anybody or anything. The panel refuses,
+and so does its machine (which restarts crashed servers and starts servers at
+boot by itself, so it is told); nothing can be made in its room; and one found
+running is asked to stop, then killed if it has not two minutes later. Its room
+keeps its place in the pool, so paying finds it there, and its files are kept
+until the deletion. Nothing is suspended or deleted unless Stripe was asked
+that minute and said it is still unpaid: while Stripe cannot be reached, both
+wait. Deleting goes in an order that cannot take money for nothing: the waiting
+invoice is voided first (if it turns out to have been paid, nothing is taken
+down), then the subscription is ended at Stripe, then the server and its files
+are deleted, and last the room goes back to the pool. A step that fails is
+tried again every minute, and the owner is told if one still stands an hour
+after its time. The **Subscriptions** page lists every subscription, where its
+clock stands, and **Compare**, which reads one from Stripe now.
+
+*In Stripe, once:* under **Billing > Revenue recovery > Retries**, set what
+happens when all retries for a payment fail to **leave the subscription
+past-due**. BlessForge's dates, not Stripe's retries, decide what becomes of a
+server. A subscription Stripe cancels can never be paid for again: its server
+still goes on the dates already told, and the owner's log says what to change.
+"Mark as unpaid" works like past-due. "Pause" stops the clock (BlessForge has
+no rule for a paused subscription, so it takes nothing away and tells the owner
+once), which is why it is not the setting to choose.
 
 **Test and live.** An account marked **tester** (Customers, Billing) always
 orders through Stripe's test mode: no money moves and the server is real,
@@ -1586,8 +1626,13 @@ customer in flight. `test_orders.py` is an order from "Pay" to a paid server
 and every way it can go otherwise: two customers after the last gap, a lost
 notice, a lost answer from Stripe, a payment in the last second, a payment
 after the room has gone (refunded), a page that claims to be an order's and
-is not, test and live kept apart, and who may not order at all. Each of its
-guards was removed once, one at a time, to see the suite notice. CI also runs the pools on a real kernel (`dev/tools/live_pools.py`:
+is not, test and live kept apart, and who may not order at all.
+`test_billing.py` runs a dozen subscriptions through weeks in seconds:
+renewals, missed payments, the three dates, suspension held by the panel and by
+the machine, a payment in the instant before the invoice is voided, Stripe
+down or a machine refusing in the middle of a deletion, Stripe ending one by
+itself, and "Pay now" for nobody else's invoice. The guards of both suites
+were removed once, one at a time, to see the suite notice. CI also runs the pools on a real kernel (`dev/tools/live_pools.py`:
 the installer as root, the agent's own code, containers that really take
 memory, and Linux made to choose who gives way). And it runs two customers
 side by side for real (`dev/tools/live_soldnet.py`: the firewall installer as

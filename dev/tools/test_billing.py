@@ -1101,12 +1101,17 @@ async def main_() -> bool:
             ("home", c_jon))]
         check("...and nobody reads it signed out, or at another address",
               all(s in (401, 403, 404) for s, _b in seen), seen)
+        k0 = len(agent.calls)
         s_, no = await call("POST", f"/api/instances/{jon['sid']}/action/start_server",
                             "console", c_jon)
         check("starting a suspended server from the console is a 409 the page can act "
               "on: it says why, in words for a customer",
               s_ == 409 and no.get("error") == "suspended" and "payment" in no["detail"]
               and jon["sid"] not in agent.running, (s_, no))
+        touched = [(m, p) for m, p, _b in agent.calls[k0:] if p != "/v1/stats"]
+        check("...and nothing was prepared on its machine for a start that was never going "
+              "to happen (its Java, its EULA): the refusal comes first, and the machine is "
+              "only asked whether it is running", touched == [], touched)
         s_, no = await call("POST", f"/api/instances/{jon['sid']}/action/restart_server",
                             "console", c_jon)
         check("...restarting it too", s_ == 409 and no.get("error") == "suspended", (s_, no))
@@ -1185,7 +1190,168 @@ async def main_() -> bool:
               s_ == 409 and no.get("error") == "suspended"
               and (await row(Allowance, lee["room"])).server_id is None, (s_, no))
 
-    # --- 15. nothing leaked, nothing left over --------------------------------------------------------
+    # --- 15. guards that only a broken one shows ----------------------------------------------
+    # Each check here was written after the guard it covers was removed on
+    # purpose and the rest of this suite still passed.
+    d = billing.dates(1000.0, 1000.0, {"grace": 3, "kept": 2, "warn": 5})
+    d0 = billing.dates(1000.0, 1000.0, {"grace": 3, "kept": 0, "warn": 3})
+    check("the last warning is never before the suspension, even when the owner's warning "
+          "time is longer than a suspended server is kept",
+          d["warn"] == d["suspend"] < d["delete"] and d0["warn"] == d0["delete"], (d, d0))
+    hand = Subscription(status="suspended", mode="test", unpaid_since=db.from_epoch(1000),
+                        unpaid_why="ended", latest_invoice_id="in_kept")
+    check("one that Stripe has ended is never offered to be paid, whatever invoice is kept",
+          billing._view(hand, None, None, None)["unpaid"]["can_pay"] is False)
+    more = {n: await customer(f"{n}@example.org") for n in ("nia", "oli", "pam")}
+    nia, oli, pam = [await buy(more[n]) for n in ("nia", "oli", "pam")]
+    check("a notice is matched to a subscription of its own mode only",
+          await billing._ours("test", nia["theirs"]) == nia["id"]
+          and await billing._ours("live", nia["theirs"]) is None)
+    theirs(nia)["status"] = "trialing"
+    got = await billing.settle(nia["id"])
+    check("Stripe's \"trialing\" is paid for: nothing changes and nobody is told",
+          got == "active" and (await sub_(nia)).note == "", (got, (await sub_(nia)).note))
+    theirs(nia)["status"] = "active"
+    n0, k0 = len(fake.requests), len(agent.deleted)
+    got = await billing._end(nia["id"], T["t"])
+    check("taking one down starts by looking: one that is not being taken down is left "
+          "alone, and Stripe is asked nothing",
+          got == "active" and len(fake.requests) == n0 and len(agent.deleted) == k0
+          and await row(Server, nia["sid"]) is not None, got)
+    gone = await sub_(ann)
+    r1 = await billing._paid(ann["id"], {"status": "active"}, T["t"])
+    r2 = await billing._unpaid(ann["id"], {"status": "past_due"}, T["t"], why="failed",
+                               over=False)
+    now_ = await sub_(ann)
+    check("an answer from Stripe that arrives after the subscription was ended (another "
+          "process got there first) changes nothing: each step looks again under its lock",
+          gone.status == "ended" and r1 == r2 == "ended" and now_.status == "ended"
+          and now_.stripe_status == gone.stripe_status
+          and now_.checked_at == gone.checked_at
+          and (await row(Allowance, ann["room"])).revoked_at is not None,
+          (gone.status, r1, r2, now_.status, now_.stripe_status))
+
+    # "Pay now" against an invoice that is no longer the one to pay.
+    await miss(oli)
+    fake.pays("test", invoice(oli)["id"])          # its notices are late
+    link = await billing.pay_link(more["oli"], oli["number"])
+    check("\"Pay now\" on an invoice that was paid a moment ago (Stripe's news not here "
+          "yet) sends nobody to pay again: it finds it paid, and everything is back",
+          link["url"] is None and link["subscription"]["status"] == "active"
+          and link["subscription"]["unpaid"] is None, link)
+    await miss(pam)
+    kept_url = invoice(pam)["hosted_invoice_url"]
+    links = []
+    for odd in ("http://invoice.stripe.com/i/x", "javascript:alert(1)"):
+        invoice(pam)["hosted_invoice_url"] = odd
+        links.append((await billing.pay_link(more["pam"], pam["number"]))["url"])
+    invoice(pam)["hosted_invoice_url"] = kept_url
+    good = (await billing.pay_link(more["pam"], pam["number"]))["url"]
+    check("...and nobody is sent anywhere but to an https address",
+          links == [None, None] and good == kept_url, (links, good))
+
+    # The sweep does not ask Stripe about one it has just asked about.
+    later(days=3, seconds=120)
+    fake.fail(503, times=100, only=f"/v1/subscriptions/{pam['theirs']}")
+    await billing.sweep()
+    n0 = len(fake.requests)
+    await billing.sweep()
+    again_ = asked(pam["theirs"], since=n0)
+    later(seconds=61)
+    await billing.sweep()
+    after_ = asked(pam["theirs"], since=n0)
+    fake._script.clear()
+    check("one whose date has come but Stripe did not answer is asked about again a "
+          "minute later, not at every round in between",
+          again_ == [] and after_ and (await sub_(pam)).status == "past_due",
+          (len(again_), len(after_)))
+    later(seconds=61)
+    await billing.sweep()
+    check("...and is suspended once Stripe answers", (await sub_(pam)).status == "suspended")
+    k0 = len(agent.asked(pam["sid"], "start"))
+    r = await refused(drive("n1", agent).power(pam["sid"], "start"))
+    check("asked straight, its machine's driver takes the machine's \"suspended\" as the "
+          "answer when the record says so too: it does not send the record and ask again",
+          r and r[0] == 409 and len(agent.asked(pam["sid"], "start")) == k0 + 1, r)
+
+    # Its time runs out, and every step of the door is made to fail once.
+    later(days=11)
+    await billing.sweep()
+    later(days=3, seconds=120)
+    first = invoice(pam)["id"]
+    fake.fail(500, times=10, only="/void", method="POST")
+    await billing.sweep()
+    fake._script.clear()
+    n0 = len(fake.requests)
+    link = await billing.pay_link(more["pam"], pam["number"])
+
+    async def standing():
+        sub = await sub_(pam)
+        return (sub.status == "ending" and theirs(pam)["status"] != "canceled"
+                and await row(Server, pam["sid"]) is not None
+                and (await row(Allowance, pam["room"])).revoked_at is None
+                and pam["sid"] not in [x for x, _f in agent.deleted])
+    check("the invoice could not be voided (Stripe failed): nothing else is done, the "
+          "subscription is not ended at Stripe, the server stands",
+          await standing() and fake.worlds["test"].of("invoices")[first]["status"] == "open",
+          (await sub_(pam)).status)
+    check("...and one being taken down offers nothing to pay, without asking Stripe",
+          link["url"] is None and len(fake.requests) == n0, link)
+    # Meanwhile, at Stripe: a newer invoice whose notice never came, and the
+    # customer pays the older one from its mail.
+    world = fake.worlds["test"]
+    newer = fake._invoice(world, customer=theirs(pam)["customer"],
+                          currency=theirs(pam)["currency"], total=invoice(pam)["total"],
+                          paid=False, reason="subscription_cycle")
+    fake._belongs(newer, theirs(pam))
+    theirs(pam)["latest_invoice"] = newer["id"]
+    fake.pays("test", first)
+    later(seconds=61)
+    await billing.sweep()
+    check("at the door, the kept invoice turns out paid: the door is not gone through in "
+          "that round, and the next one starts from the newer invoice still waiting",
+          await standing() and (await sub_(pam)).latest_invoice_id == newer["id"]
+          and newer["status"] == "open", ((await sub_(pam)).status, newer["status"]))
+    fake.fail(400, times=10, only="/void", method="POST",
+              message="This invoice cannot be voided right now.")
+    later(seconds=61)
+    await billing.sweep()
+    fake._script.clear()
+    check("Stripe refusing the void of an invoice that is still open is not \"so it is\": "
+          "nothing goes on", await standing() and newer["status"] == "open")
+    fake.fail(400, times=10, only=f"/v1/subscriptions/{pam['theirs']}", method="DELETE")
+    later(seconds=61)
+    await billing.sweep()
+    fake._script.clear()
+    check("Stripe refusing to end a subscription it still calls living is not \"so it "
+          "is\" either: the server is not deleted", await standing()
+          and newer["status"] == "void", theirs(pam)["status"])
+    real_delete = engine.delete_server
+
+    async def says_done(*_a, **_k):
+        return None
+    engine.delete_server = says_done
+    later(seconds=61)
+    try:
+        await billing.sweep()
+    finally:
+        engine.delete_server = real_delete
+    sub = await sub_(pam)
+    check("a machine that says it deleted the server while its record is still there: "
+          "the room is not given back and the subscription is not ended",
+          sub.status == "ending" and await row(Server, pam["sid"]) is not None
+          and (await row(Allowance, pam["room"])).revoked_at is None
+          and await mails("server_deleted", "pam@example.org") == [], sub.status)
+    later(seconds=61)
+    await billing.sweep()
+    sub = await sub_(pam)
+    check("...and the next round finishes it, once",
+          sub.status == "ended" and await row(Server, pam["sid"]) is None
+          and theirs(pam)["status"] == "canceled"
+          and (await row(Allowance, pam["room"])).revoked_at is not None
+          and len(await mails("server_deleted", "pam@example.org")) == 1, sub.status)
+
+    # --- 16. nothing leaked, nothing left over --------------------------------------------------------
     async with db.session() as s:
         everything = " ".join(a.detail for a in (await s.execute(
             select(AuditEntry))).scalars().all())

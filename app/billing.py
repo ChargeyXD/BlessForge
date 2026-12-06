@@ -306,7 +306,8 @@ async def _enforce(stamp: float) -> int:
 async def _void(mode: str, invoice_id: str) -> str:
     """Make an invoice that is waiting impossible to pay. Returns what the
     invoice is afterwards: "void"; "paid" if the money got there first; or
-    whatever else it already was."""
+    whatever else it already was. Raises if it could not be voided and is
+    still payable."""
     path = f"/v1/invoices/{stripeapi.ident(invoice_id)}"
     state = str((await stripeapi.get(mode, path)).get("status") or "")
     if state not in ("open", "uncollectible"):
@@ -314,10 +315,13 @@ async def _void(mode: str, invoice_id: str) -> str:
     try:
         made = await stripeapi.post(mode, path + "/void", {},
                                     once=f"bf:{mode}:void:{invoice_id}")
-    except StripeError as e:
-        if e.kind != "invalid":
+    except StripeError:
+        # Refused, or the answer was lost. What the invoice is now says
+        # which: paid or voided meanwhile (and that is the answer), or
+        # still payable, and then nothing may go on.
+        made = await stripeapi.get(mode, path)
+        if made.get("status") in ("open", "uncollectible"):
             raise
-        made = await stripeapi.get(mode, path)      # it was paid, or voided, meanwhile
     return str(made.get("status") or "")
 
 
@@ -363,15 +367,14 @@ async def settle(sub_id: int, *, why: str | None = None, now: float | None = Non
             _busy.pop(int(sub_id), None)
 
 
-async def _settle(sub_id: int, why: str | None, stamp: float, again: bool = True,
-                  take_down: bool = True) -> str:
+async def _settle(sub_id: int, why: str | None, stamp: float, take_down: bool = True) -> str:
     async with db.session() as s:
         sub = await s.get(Subscription, sub_id)
         if sub is None:
             return "gone"
         status, mode, theirs_id = sub.status, sub.mode, sub.stripe_subscription_id
     if status == "ending":
-        return await _end(sub_id, stamp, again) if take_down else status
+        return await _end(sub_id, stamp) if take_down else status
     if status not in LIVING or not theirs_id:
         return status
     theirs = await stripeapi.get(mode, f"/v1/subscriptions/{stripeapi.ident(theirs_id)}")
@@ -385,7 +388,7 @@ async def _settle(sub_id: int, why: str | None, stamp: float, again: bool = True
     else:
         return await _odd(sub_id, said)
     if out == "ending" and take_down:
-        return await _end(sub_id, stamp, again)
+        return await _end(sub_id, stamp)
     return out
 
 
@@ -603,7 +606,7 @@ async def _tick(s, sub: Subscription, about: _About, stamp: float) -> list[str]:
 # --- taking one down ---------------------------------------------------------------------
 
 
-async def _end(sub_id: int, stamp: float, again: bool = True) -> str:
+async def _end(sub_id: int, stamp: float) -> str:
     """Take down a subscription whose time is up: see the module's rules
     for the order of the steps. Raises when a step could not be taken; the
     sweep comes back to it."""
@@ -631,7 +634,7 @@ async def _end(sub_id: int, stamp: float, again: bool = True) -> str:
                                              _id_of(theirs.get("latest_invoice"))]
         for one_ in dict.fromkeys(i for i in payable if i):
             if await _void(mode, one_) == "paid":
-                return await _turn_back(sub_id, stamp, again)
+                return await _turn_back(sub_id, stamp)
         if not over:
             await _cancel(mode, theirs_id)
     if server_id:
@@ -672,7 +675,7 @@ async def _end(sub_id: int, stamp: float, again: bool = True) -> str:
     return "ended"
 
 
-async def _turn_back(sub_id: int, stamp: float, again: bool) -> str:
+async def _turn_back(sub_id: int, stamp: float) -> str:
     """An invoice turned out to be paid when it was to be voided. Nothing
     has been taken down yet, so nothing is: the subscription goes back to
     suspended and is settled again as what Stripe now says it is (paid, and
@@ -684,7 +687,7 @@ async def _turn_back(sub_id: int, stamp: float, again: bool) -> str:
         if sub is None or sub.status != "ending":
             return "gone" if sub is None else sub.status
         sub.status = "suspended"
-    return await _settle(sub_id, None, stamp, again=False) if again else "suspended"
+    return await _settle(sub_id, None, stamp, take_down=False)
 
 
 # --- when Stripe tells us -------------------------------------------------------------
