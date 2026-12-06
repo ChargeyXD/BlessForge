@@ -163,6 +163,13 @@ RULES: list[Rule] = [
     # (app/billing.py).
     _r("GET", "/api/console/billing", ANY, doors=CONSOLE_ONLY),
     _r("POST", "/api/console/billing/{number}/pay", ANY, doors=CONSOLE_ONLY),
+    # Cancelling and resuming, the card on file (Stripe's portal), and the
+    # invoices with their PDFs (app/billing.py). Each finds the caller's own.
+    _r("POST", "/api/console/billing/{number}/cancel", ANY, doors=CONSOLE_ONLY),
+    _r("POST", "/api/console/billing/{number}/resume", ANY, doors=CONSOLE_ONLY),
+    _r("POST", "/api/console/billing/{number}/card", ANY, doors=CONSOLE_ONLY),
+    _r("GET", "/api/console/billing/invoices", ANY, doors=CONSOLE_ONLY),
+    _r("POST", "/api/console/billing/invoices/{invoice_id}/pdf", ANY, doors=CONSOLE_ONLY),
     _r("GET", "/api/console/legal/{document}", ANY, doors=CONSOLE_ONLY),
 
     # --- the node agents (node token, checked in the route) -------------

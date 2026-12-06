@@ -75,7 +75,7 @@ _connecting: dict[str, asyncio.Lock] = {}
 
 # Kinds of reference there is one of per mode; everything else is one per
 # thing of ours (a customer, a price) and means business has been done.
-_ONE_PER_MODE = ("account", "webhook_endpoint", "catchup")
+_ONE_PER_MODE = ("account", "webhook_endpoint", "catchup", "portal")
 
 
 class LinkError(Exception):
@@ -105,6 +105,17 @@ async def ref(mode: str, kind: str, local_id: Any = "") -> dict[str, Any] | None
         return None if row is None else {
             "stripe_id": row.stripe_id, "detail": dict(row.detail or {}),
             "updated_at": db.epoch(row.updated_at)}
+
+
+async def local_of(mode: str, kind: str, stripe_id: Any) -> str | None:
+    """Which thing of ours Stripe's `stripe_id` is, in `mode`; None if it
+    is nothing we made."""
+    if not isinstance(stripe_id, str) or not stripe_id:
+        return None
+    async with db.session() as s:
+        return (await s.execute(select(StripeRef.local_id).where(
+            StripeRef.mode == mode, StripeRef.kind == kind,
+            StripeRef.stripe_id == stripe_id[:128]))).scalar_one_or_none()
 
 
 async def remember(mode: str, kind: str, stripe_id: str, local_id: Any = "",

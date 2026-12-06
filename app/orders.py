@@ -59,8 +59,8 @@ from typing import Any
 from sqlalchemy import func, or_, select, text
 from sqlalchemy.exc import IntegrityError
 
-from app import (accounts, allowances, auth, catalogue, db, legal, mail, paynotices, pools,
-                 settings, stripeapi, stripelink, surfaces, throttle, vault)
+from app import (accounts, allowances, auth, billing, catalogue, db, legal, mail, paynotices,
+                 pools, settings, stripeapi, stripelink, surfaces, throttle, vault)
 from app.db.models import (Allowance, Consent, Coupon, Customer, Node, Order, Plan,
                            PlanPrice, Refund, Region, Subscription, User, now as _utcnow)
 from app.stripeapi import StripeError
@@ -498,7 +498,9 @@ def _view(order: Order, room: Allowance | None = None) -> dict[str, Any]:
         "allowance_id": room.id if room is not None and order.state == "paid"
         and room.revoked_at is None else None,
         "server_id": room.server_id if room is not None and order.state == "paid"
-        else None}
+        else None,
+        # The kept server it was ordered to bring back (app/billing.py).
+        "bring_back": order.bring_back}
 
 
 async def _mine(s, user_id: int, number: Any) -> Order:
@@ -606,6 +608,14 @@ async def place(user: dict, body: Any, *, ip: str = "", now: float | None = None
         raise OrderError("We do not sell to that country yet.", 400, "country")
     region = body.get("region") if isinstance(body.get("region"), str) \
         and body.get("region") else None
+    # Ordering again to bring back a server that is KEPT (app/billing.py):
+    # its room has to be on that server's machine.
+    back = None
+    if body.get("bring_back") is not None:
+        back = await billing.kept_for(user["id"], body.get("bring_back"), now=stamp)
+        if back is None:
+            raise OrderError("That server can no longer be brought back. You can order "
+                             "a new one.", 409, "bring_back")
     wait = await throttle.attempt(ORDER_ACCOUNT, str(user["id"]), stamp)
     if wait:
         raise OrderError("That is a lot of orders in an hour. Try again "
@@ -617,7 +627,9 @@ async def place(user: dict, body: Any, *, ip: str = "", now: float | None = None
             await throttle.waiting(COUPON_NETWORK, throttle.network(ip), stamp)):
         raise OrderError("That is a lot of codes. Try again in a little while.", 429,
                          "slow_down")
-    candidates = [r["id"] for r in await _rooms(region)]
+    candidates = [r["id"] for r in await _rooms(None if back else region)]
+    if back is not None:
+        candidates = [n for n in candidates if n == back["node"]]
     refused = await _closed_to_sold(candidates)
     candidates = [n for n in candidates if n not in refused]
 
@@ -644,7 +656,8 @@ async def place(user: dict, body: Any, *, ip: str = "", now: float | None = None
             same = next((o for o in waiting if o.price_id == deal.price.id
                          and o.coupon_id == (deal.coupon.id if deal.coupon else None)
                          and int(o.discount_minor) == deal.off_minor
-                         and o.country == country and o.mode == mode), None)
+                         and o.country == country and o.mode == mode
+                         and o.bring_back == (back["server_id"] if back else None)), None)
             if same is not None:
                 # The same order again (a second press, a second tab): it is
                 # the one that is already waiting, not another.
@@ -664,6 +677,10 @@ async def place(user: dict, body: Any, *, ip: str = "", now: float | None = None
                                          now=stamp))
                 _agreed(body.get("agree"), versions)
                 node = await _choose(s, candidates, int(deal.plan.ram_mb))
+                if node is None and back is not None:
+                    raise OrderError(
+                        f"The machine {back['name']} is on has no room for that plan "
+                        "right now. A smaller one may fit.", 409, "sold_out")
                 if node is None:
                     raise OrderError(
                         "That plan is sold out right now. A smaller one may not be.",
@@ -685,6 +702,7 @@ async def place(user: dict, body: Any, *, ip: str = "", now: float | None = None
                         "payments": int(deal.coupon.payments)},
                     country=country, region=node.region, node_id=node.id,
                     allowance_id=room.id, hold_until=until, ip=str(ip or "")[:64],
+                    bring_back=back["server_id"] if back else None,
                     created_at=db.from_epoch(stamp), note="")
                 s.add(order)
                 await s.flush()
@@ -1104,19 +1122,31 @@ async def _paid(order_id: int, page: dict[str, Any], stamp: float) -> str:
         before_tax = int(order.paid_minor or 0) - (0 if order.tax_inclusive
                                                     else int(order.tax_minor or 0))
         odd = before_tax != agreed
+        made, brought = None, None
         if cust is not None:
-            s.add(Subscription(
+            made = Subscription(
                 customer_id=cust.id, plan_id=order.plan_id, region=order.region,
                 status="active" if room is not None else "failed",
                 stripe_subscription_id=sub_id[:64], stripe_status=str(sub.get("status"))[:24],
                 current_period_end=db.from_epoch(paid_until),
                 cancel_at_period_end=bool(sub.get("cancel_at_period_end")),
                 mode=order.mode, order_id=order.id, price_id=order.price_id,
-                allowance_id=room.id if room is not None else None))
+                allowance_id=room.id if room is not None else None)
+            s.add(made)
+        if room is not None and order.bring_back and order.user_id is not None:
+            # Ordered to bring a kept server back: it moves into this room,
+            # if it still can (its time not up, on this machine).
+            await s.flush()
+            brought = await billing.bring_back(
+                s, room, order.bring_back, user_id=order.user_id,
+                sub_id=made.id if made is not None else None)
+            if brought is None:
+                order.note = "its server could not be brought back: the room is empty"
         if room is not None:
             order.state, order.allowance_id, order.closed_at = "paid", room.id, None
-            order.note = (f"Stripe charged {before_tax} before tax where {agreed} was "
-                          "agreed" if odd else "")
+            if odd or not order.note:
+                order.note = (f"Stripe charged {before_tax} before tax where {agreed} "
+                              "was agreed" if odd else "")
             if coupon is not None:
                 coupon.redeemed = int(coupon.redeemed or 0) + 1
             if user is not None and user.email:
@@ -1140,10 +1170,14 @@ async def _paid(order_id: int, page: dict[str, Any], stamp: float) -> str:
                          door=surfaces.CONSOLE)
         await _refund(order_id)
         return "setup_failed"
-    await auth.audit(actor="stripe", action="orders.paid",
+    if brought:
+        await billing.tell_machine(brought)
+    await auth.audit(actor="stripe", action="orders.paid", server_id=brought or "",
                      detail=f"order {number} ({mode}) was paid; its room is the "
                             "customer's" + (" (the hold had lapsed; room was found "
-                                            "again)" if late else ""),
+                                            "again)" if late else "")
+                            + (", and the server it was ordered for is back in it"
+                               if brought else ""),
                      door=surfaces.CONSOLE)
     if odd:
         await auth.audit(actor="stripe", action="orders.alert", ok=False,

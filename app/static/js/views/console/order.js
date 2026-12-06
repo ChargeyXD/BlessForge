@@ -5,6 +5,9 @@
 
      #/order            choose a plan, see what it comes to, tick
                         what has to be agreed, press "Pay".
+     #/bring/<SERVER>   the same, to bring back one of the
+                        customer's servers that is kept after its
+                        subscription ended (app/billing.py).
      #/order/<NUMBER>   one order: waiting for its payment, paid,
                         lapsed, or refunded.
 
@@ -24,23 +27,12 @@
 
 import {
   h, api, mount, page, card, sub, note, facts, button, state, field, selectInput,
-  textInput, tick, choice, money, day, modal, refusal, sure, toastError, leaveFor,
+  textInput, tick, choice, price, day, modal, refusal, sure, toastError, leaveFor,
 } from '../config/kit.js';
 
 const TERM = { month: 'Every month', quarter: 'Every 3 months', year: 'Every year' };
 const PER = { month: 'a month', quarter: 'every 3 months', year: 'a year' };
 const gb = (mb) => `${(Number(mb || 0) / 1024).toFixed(1).replace(/\.0$/, '')} GB`;
-
-/* An amount as this reader's own language writes it. */
-function price(minor, currency, decimals = 2) {
-  try {
-    return new Intl.NumberFormat(undefined, {
-      style: 'currency', currency: String(currency).toUpperCase(),
-    }).format(Number(minor || 0) / 10 ** decimals);
-  } catch {
-    return money(minor, currency, decimals);
-  }
-}
 
 function countryName(code) {
   try {
@@ -83,8 +75,16 @@ const CLOSED = {
   closed: 'Orders are not open right now.',
 };
 
+/* The kept server this order is to bring back, as the Billing page knows
+   it ({server_id, name, until}); null when it cannot come back any more. */
+async function keptServer(id) {
+  const subs = (await api.get('/api/console/billing')).subscriptions || [];
+  return subs.map((s) => s.kept).find((k) => k && k.server_id === id) || null;
+}
+
 async function chooseView(el, ctx) {
   const shop = await api.get('/api/console/shop');
+  const back = ctx.back ? await keptServer(ctx.back) : null;
   if (shop.waiting?.length && (!shop.open || shop.waiting.length >= (shop.limit || 1))) {
     // One unpaid order at a time: the one that is waiting is the page.
     ctx.go(`#/order/${shop.waiting[0].number}`);
@@ -157,7 +157,8 @@ async function chooseView(el, ctx) {
     .sort((a, b) => a[1].localeCompare(b[1]));
   const country = selectInput(shop.countries.includes(shop.country) ? shop.country : '',
     [['', 'Choose your country'], ...countries]);
-  const region = shop.regions?.length
+  // A server that comes back stays on its own machine: no choosing where.
+  const region = shop.regions?.length && !back
     ? selectInput('', [['', 'Wherever there is room'], ...shop.regions.map((r) => [r.code, r.name])])
     : null;
 
@@ -260,6 +261,7 @@ async function chooseView(el, ctx) {
         plan: pick.plan, term: pick.term, currency: pick.currency, country: country.value,
         ...(region?.value ? { region: region.value } : {}),
         ...(quote.coupon ? { coupon: quote.coupon.code } : {}),
+        ...(back ? { bring_back: back.server_id } : {}),
         // What this page showed. The server refuses anything else.
         expect: { first_minor: quote.first_minor },
         agree: Object.fromEntries(boxes.map((b) => [b.key, b.version])),
@@ -274,7 +276,8 @@ async function chooseView(el, ctx) {
       if (what === 'price_changed' && e.body.quote) {
         quote = e.body.quote;
         paintSummary();
-      } else if (what === 'legal_changed' || what === 'sold_out' || what === 'closed') {
+      } else if (what === 'legal_changed' || what === 'sold_out' || what === 'closed'
+        || what === 'bring_back') {
         // What is on offer, or what has to be agreed to, is not what
         // this page was drawn from any more: draw it again.
         await chooseView(el, ctx);
@@ -288,9 +291,15 @@ async function chooseView(el, ctx) {
   paintPlans();
   paintTerms();
   paintSummary();
-  mount(el, page('Order a server',
-    'Choose a plan and pay for it. The server is yours to set up the moment the '
-    + 'payment arrives.',
+  mount(el, page(back ? `Bring back ${back.name}` : 'Order a server',
+    back ? 'Choose a plan and pay for it. The moment the payment arrives the server is '
+      + 'yours again, as it was, with all its files, and runs on the plan you chose.'
+      : 'Choose a plan and pay for it. The server is yours to set up the moment the '
+      + 'payment arrives.',
+    back ? note(`${back.name} is kept until ${day(back.until)}. Pay before then and it `
+      + 'comes back; after that it is deleted.', 'warn') : null,
+    ctx.back && !back ? note('That server can no longer be brought back. You can order '
+      + 'a new one here.', 'warn') : null,
     shop.test ? note('Test mode: this order goes through Stripe\'s test system. No real '
       + 'money is taken, and the server you get is real.', 'warn') : null,
     card({ icon: 'box', title: 'The plan' },
@@ -424,9 +433,11 @@ async function statusView(el, number, ctx) {
     if (o.state === 'paid' || o.state === 'set_up') {
       return [
         card({ icon: 'shield', title: 'Paid. Thank you' },
-          note(o.state === 'set_up' ? 'Your server has been made.'
-            : 'Your room is ready. Choose what to install in it and your server is '
-              + 'made in a minute or two.', 'ok'),
+          note(o.state === 'set_up' && o.bring_back && o.server_id === o.bring_back
+            ? 'Your server is back, as it was, with all its files. Start it when you like.'
+            : o.state === 'set_up' ? 'Your server has been made.'
+              : 'Your room is ready. Choose what to install in it and your server is '
+                + 'made in a minute or two.', 'ok'),
           h('div.btnrow', o.state === 'set_up' && o.server_id
             ? button('Open your server',
               () => ctx.go(`#/server/${encodeURIComponent(o.server_id)}`),

@@ -783,17 +783,23 @@ async def main_() -> bool:
     n_stop = len(agent.asked(eve["sid"], "stop"))
     await tell(fake.ends("test", eve["theirs"]))
     over = await sub_(eve)
-    sent = await mails("sub_ended", "eve@example.org")
-    check("somebody ends a PAID subscription in Stripe's dashboard: there is nothing to "
-          "wait for, so the server is suspended at once and deleted after the time a "
-          "suspended server is kept",
-          over.status == "suspended" and over.unpaid_why == "ended"
-          and db.epoch(over.suspend_at) == T["t"]
-          and db.epoch(over.delete_at) == T["t"] + 14 * DAY
+    kept = await row(Server, eve["sid"])
+    sent = await mails("sub_lapsed", "eve@example.org")
+    check("somebody ends a PAID subscription in Stripe's dashboard: that is a "
+          "cancellation, not a missed payment. Its room goes back to the pool at once, "
+          "and its server is stopped and kept, with its files, for the time a suspended "
+          "server is kept",
+          over.status == "cancelled" and over.unpaid_since is None
+          and (await row(Allowance, eve["room"])).revoked_at is not None
+          and kept.shelved_at is not None and kept.suspended_at is not None
+          and db.epoch(kept.kept_until) == T["t"] + 14 * DAY
           and len(agent.asked(eve["sid"], "stop")) == n_stop + 1
           and eve["sid"] not in agent.running, (over.status, over.unpaid_why))
-    check("...one mail says both, not two; and the owner is told",
-          len(sent) == 1 and await mails("suspended", "eve@example.org") == []
+    check("...one mail says until when; and the owner is told it was not the customer's "
+          "own Cancel",
+          len(sent) == 1 and billing._day(T["t"] + 14 * DAY) in sent[0][2]
+          and await mails("suspended", "eve@example.org") == []
+          and await mails("sub_ended", "eve@example.org") == []
           and len(await audits("billing.alert", ok=False)) == n_alert + 1, sent)
     check("...its last invoice was paid long ago and is left alone",
           invoice(eve)["status"] == "paid")
@@ -979,12 +985,13 @@ async def main_() -> bool:
           and billing._day(db.epoch(more.delete_at))
           in (await mails("last_warning", "jon@example.org"))[-1][2])
     gone = await sub_(eve)
-    check("meanwhile the subscription that was ended in the dashboard while paid has "
-          "been warned and taken down in its turn (its paid last invoice does not turn "
-          "that back)",
+    check("meanwhile the server kept from the subscription that was ended in the "
+          "dashboard has been warned and deleted in its turn, and its customer was told "
+          "that its time was up, not that it went unpaid",
           gone.status == "ended" and await row(Server, eve["sid"]) is None
-          and len(await mails("last_warning", "eve@example.org")) == 1
-          and len(await mails("server_deleted", "eve@example.org")) == 1, gone.status)
+          and len(await mails("files_warning", "eve@example.org")) == 1
+          and len(await mails("files_deleted", "eve@example.org")) == 1
+          and await mails("server_deleted", "eve@example.org") == [], gone.status)
     bad = [await refused(billing.more_time(jon["id"], n)) for n in (0, 61, "3", True, None, 2.5)]
     bad += [await refused(billing.more_time(kim["id"], 3)),
             await refused(billing.more_time(987654, 3)),
@@ -1201,7 +1208,8 @@ async def main_() -> bool:
     hand = Subscription(status="suspended", mode="test", unpaid_since=db.from_epoch(1000),
                         unpaid_why="ended", latest_invoice_id="in_kept")
     check("one that Stripe has ended is never offered to be paid, whatever invoice is kept",
-          billing._view(hand, None, None, None)["unpaid"]["can_pay"] is False)
+          billing._view(billing._Row(hand, None, None, None, None))["unpaid"]["can_pay"]
+          is False)
     more = {n: await customer(f"{n}@example.org") for n in ("nia", "oli", "pam")}
     nia, oli, pam = [await buy(more[n]) for n in ("nia", "oli", "pam")]
     check("a notice is matched to a subscription of its own mode only",

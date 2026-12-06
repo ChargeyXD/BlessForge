@@ -913,7 +913,7 @@ async def instance_action(server_id: str, action: str, request: Request,
     if starting and await allowances.suspended(server_id):
         # Not being paid for (app/billing.py). engine.power refuses too;
         # asked here first, nothing is prepared for a start that will not be.
-        return _suspended()
+        return _suspended(why=await allowances.held_why(server_id))
     pooled, past_pool = False, None
     if starting:
         # Its machine's RAM split, if it has one (app/pools.py): a start that
@@ -970,7 +970,7 @@ async def instance_action(server_id: str, action: str, request: Request,
     except engine.EngineError as e:
         if isinstance(e.body, dict) and (e.body.get("error") == "suspended"
                                          or e.body.get("suspended") is True):
-            return _suspended()
+            return _suspended(why=await allowances.held_why(server_id))
         # The machine's own word on its pools: the same answer the check
         # above gives, for a start that got past it (a race, an older panel).
         if isinstance(e.body, dict) and isinstance(e.body.get("pool"), dict) \
@@ -1000,12 +1000,13 @@ async def instance_action(server_id: str, action: str, request: Request,
         raise _err(e)
 
 
-def _suspended(room: bool = False) -> JSONResponse:
+def _suspended(room: bool = False, why: str | None = None) -> JSONResponse:
     """The answer to starting, or building in, what is not being paid for.
-    `error` is what the console's pages read to offer "Pay now"."""
-    return JSONResponse({"detail": allowances.SUSPENDED_ROOM if room
-                         else allowances.SUSPENDED, "error": "suspended"},
-                        status_code=409)
+    `error` is what the console's pages read to offer "Pay now" (or, for a
+    server kept after its subscription ended, "Order again")."""
+    return JSONResponse({"detail": why or (allowances.SUSPENDED_ROOM if room
+                                           else allowances.SUSPENDED),
+                         "error": "suspended"}, status_code=409)
 
 
 async def _prepare_for_start(server_id: str) -> dict:
@@ -5199,7 +5200,11 @@ async def _own_servers(user: dict, live: bool = False) -> list[dict]:
             "created": db.epoch(r.created_at),
             "installing": r.status == "installing",
             # Not being paid for: it cannot be started (app/billing.py).
-            "suspended": r.suspended_at is not None} for r in rows]
+            "suspended": r.suspended_at is not None,
+            # Its subscription is over: it is kept, stopped, until this date,
+            # and an order can bring it back.
+            "kept_until": db.epoch(r.kept_until) if r.shelved_at is not None else None}
+           for r in rows]
     if live and out:
         states = await asyncio.gather(*(_own_state(x["server_id"]) for x in out))
         for x, state in zip(out, states):
@@ -5510,6 +5515,58 @@ async def console_billing_pay(number: str, request: Request) -> Response:
     user = _customer(request)
     try:
         return JSONResponse(await billing.pay_link(user, number), headers=_QUIET)
+    except billing.BillingError as e:
+        return _billing_refusal(e)
+
+
+@app.post("/api/console/billing/{number}/cancel")
+async def console_billing_cancel(number: str, request: Request) -> Response:
+    """"Cancel": the subscription that began with order `number` ends when
+    its paid time is up. It can be resumed until then."""
+    user = _customer(request)
+    try:
+        return JSONResponse({"subscription": await billing.cancel(
+            user, number, ip=_client_ip(request))}, headers=_QUIET)
+    except billing.BillingError as e:
+        return _billing_refusal(e)
+
+
+@app.post("/api/console/billing/{number}/resume")
+async def console_billing_resume(number: str, request: Request) -> Response:
+    """"Resume": a subscription set to end goes on after all."""
+    user = _customer(request)
+    try:
+        return JSONResponse({"subscription": await billing.resume(
+            user, number, ip=_client_ip(request))}, headers=_QUIET)
+    except billing.BillingError as e:
+        return _billing_refusal(e)
+
+
+@app.post("/api/console/billing/{number}/card")
+async def console_billing_card(number: str, request: Request) -> Response:
+    """"Change" beside the payment method: the address of Stripe's page for
+    a new one. Asked from Stripe at each press."""
+    user = _customer(request)
+    try:
+        return JSONResponse(await billing.card_link(user, number), headers=_QUIET)
+    except billing.BillingError as e:
+        return _billing_refusal(e)
+
+
+@app.get("/api/console/billing/invoices")
+async def console_billing_invoices(request: Request) -> Response:
+    """This customer's own invoices, newest first."""
+    user = _customer(request)
+    return JSONResponse({"invoices": await billing.invoices(user)}, headers=_QUIET)
+
+
+@app.post("/api/console/billing/invoices/{invoice_id}/pdf")
+async def console_billing_invoice_pdf(invoice_id: int, request: Request) -> Response:
+    """The address of Stripe's PDF of one of this customer's invoices, asked
+    from Stripe now."""
+    user = _customer(request)
+    try:
+        return JSONResponse(await billing.invoice_pdf(user, invoice_id), headers=_QUIET)
     except billing.BillingError as e:
         return _billing_refusal(e)
 

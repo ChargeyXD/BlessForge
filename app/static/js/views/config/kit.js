@@ -34,6 +34,19 @@ export function money(minor, currency, decimals = 2) {
   return `${amount} ${String(currency || '').toUpperCase()}`;
 }
 
+/* An amount as this reader's own language writes it ("€3.00", "3,00 €"),
+   for the customer's pages; `money` is the plain form the business screens
+   use. */
+export function price(minor, currency, decimals = 2) {
+  try {
+    return new Intl.NumberFormat(undefined, {
+      style: 'currency', currency: String(currency).toUpperCase(),
+    }).format(Number(minor || 0) / 10 ** decimals);
+  } catch {
+    return money(minor, currency, decimals);
+  }
+}
+
 /* What somebody typed as an amount, in the currency's smallest unit; null
    if it is not an amount. "5", "5.5" and "5,50" all mean what they look
    like; "5.555" in a two-decimal currency is not an amount. */

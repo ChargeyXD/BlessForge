@@ -440,8 +440,22 @@ class FakeStripe:
     #   `customer_update[address]=auto`; a coupon's name holds 40 characters;
     #   cancelling a subscription that is already cancelled is a 404.
 
+    #
+    # And for the billing pages (app/billing.py), from the same documents:
+    #   a subscription made in the pinned API version is in "flexible"
+    #   billing mode and is set to end with `cancel_at` (a time, or
+    #   `min_period_end`, which Stripe turns into one at once; "" takes it
+    #   away); `cancel_at_period_end` is the older way and the two cannot be
+    #   sent together; a cancelled subscription cannot be changed; when it
+    #   ends it says why in `cancellation_details.reason`;
+    #   a subscription made by the payment page is paid with that page's
+    #   card (its own `default_payment_method`), and the portal's "update
+    #   payment method" sets the CUSTOMER's `invoice_settings` default;
+    #   portal configurations need `features`; a portal session needs a
+    #   customer and answers with a short-lived https `url`.
+
     _SHOP = ("customers", "products", "prices", "coupons", "checkout", "subscriptions",
-             "invoices", "credit_notes")
+             "invoices", "credit_notes", "payment_methods", "billing_portal")
     METHODS = ("card", "link", "ideal", "sepa_debit", "bancontact", "paypal")
 
     def _made(self, world: _World, kind: str, prefix: str, obj: dict[str, Any]
@@ -539,17 +553,32 @@ class FakeStripe:
                 "times_redeemed": 0, "name": asked.get("name"), "valid": True,
                 "metadata": dict(asked.get("metadata") or {})}))
 
+        if head == "customers" and len(parts) == 2 and method == "GET":
+            found = world.of("customers").get(parts[1])
+            return self._ok(found) if found else self._missing("customer", parts[1])
+
+        if head == "payment_methods" and len(parts) == 2 and method == "GET":
+            found = world.of("payment_methods").get(parts[1])
+            return self._ok(found) if found else self._missing("payment_method", parts[1])
+
+        if head == "billing_portal":
+            return self._portal(world, method, parts[1:], asked)
+
         if head == "subscriptions" and len(parts) == 2:
             found = world.of("subscriptions").get(parts[1])
             if found is None:
                 return self._missing("subscription", parts[1])
             if method == "GET":
                 return self._ok(found)
+            if method == "POST":
+                return self._sub_update(world, found, asked)
             if method == "DELETE":
                 if found["status"] == "canceled":
                     return self._missing("subscription", parts[1])
                 found.update(status="canceled", canceled_at=int(self.clock()),
-                             ended_at=int(self.clock()))
+                             ended_at=int(self.clock()),
+                             cancellation_details={"reason": "cancellation_requested",
+                                                   "comment": None, "feedback": None})
                 self.event(self._mode(world), "customer.subscription.deleted", dict(found))
                 return self._ok(found)
 
@@ -568,6 +597,7 @@ class FakeStripe:
                 return self._error(400, "You can only pass in open or uncollectible "
                                         "invoices.", code="invoice_not_open")
             found.update(status="void", amount_remaining=0, hosted_invoice_url=None)
+            found["status_transitions"]["voided_at"] = int(self.clock())
             self.event(self._mode(world), "invoice.voided", dict(found))
             theirs = world.of("subscriptions").get(self._owner_of(found) or "")
             if self.void_revives and theirs is not None \
@@ -597,6 +627,7 @@ class FakeStripe:
                                            "product_unsatisfactory"):
                 return self._error(400, "Invalid reason", param="reason")
             invoice["amount_refunded"] += back
+            invoice["post_payment_credit_notes_amount"] += amount
             made = self._made(world, "credit_notes", "cn_", {
                 "object": "credit_note", "invoice": invoice["id"], "amount": amount,
                 "refund_amount": back, "currency": invoice["currency"],
@@ -610,6 +641,122 @@ class FakeStripe:
 
     def _mode(self, world: _World) -> str:
         return "live" if world.live else "test"
+
+    # --- the billing pages -------------------------------------------------------------
+
+    def _sub_update(self, world: _World, sub: dict[str, Any], asked: dict[str, Any]
+                    ) -> httpx.Response:
+        if sub["status"] in ("canceled", "incomplete_expired"):
+            return self._error(400, "A canceled subscription can only update its "
+                                    "metadata and cancellation_details.",
+                               code="resource_missing")
+        if "cancel_at" in asked and "cancel_at_period_end" in asked:
+            return self._error(400, "You may only specify one of these parameters: "
+                                    "cancel_at, cancel_at_period_end.")
+        end = sub["items"]["data"][0]["current_period_end"]
+        if "cancel_at" in asked:
+            value = asked["cancel_at"]
+            if value == "":
+                sub["cancel_at"] = None
+            elif value in ("min_period_end", "max_period_end"):
+                if sub.get("billing_mode", {}).get("type") != "flexible":
+                    return self._error(400, "cancel_at enums need flexible billing mode.",
+                                       param="cancel_at")
+                sub["cancel_at"] = end
+            elif self._whole(value) is not None:
+                sub["cancel_at"] = self._whole(value)
+            else:
+                return self._error(400, "Invalid cancel_at", param="cancel_at")
+            sub["cancel_at_period_end"] = False
+        if "cancel_at_period_end" in asked:
+            sub["cancel_at_period_end"] = asked["cancel_at_period_end"] == "true"
+            if sub["cancel_at_period_end"]:
+                sub["cancel_at"] = end
+            else:
+                sub["cancel_at"] = None
+        if "default_payment_method" in asked:
+            chosen = asked["default_payment_method"]
+            if chosen == "":
+                sub["default_payment_method"] = None
+            else:
+                pm = world.of("payment_methods").get(chosen)
+                if pm is None or pm["customer"] != sub["customer"]:
+                    return self._missing("payment_method", str(chosen),
+                                         "default_payment_method")
+                sub["default_payment_method"] = chosen
+        self.event(self._mode(world), "customer.subscription.updated", dict(sub))
+        return self._ok(sub)
+
+    def _portal(self, world: _World, method: str, rest: list[str], asked: dict[str, Any]
+                ) -> httpx.Response:
+        if rest == ["configurations"] and method == "POST":
+            features = asked.get("features")
+            if not isinstance(features, dict):
+                return self._error(400, "Missing required param: features.",
+                                   param="features", code="parameter_missing")
+            made = self._made(world, "portal_configurations", "bpc_", {
+                "object": "billing_portal.configuration", "active": True,
+                "features": {k: {"enabled": (v or {}).get("enabled") == "true"}
+                             for k, v in features.items() if isinstance(v, dict)},
+                "name": asked.get("name"), "metadata": dict(asked.get("metadata") or {})})
+            return self._ok(made)
+        if rest == ["sessions"] and method == "POST":
+            customer = asked.get("customer")
+            if customer not in world.of("customers"):
+                return self._missing("customer", str(customer), "customer")
+            conf = asked.get("configuration")
+            if conf is not None and conf not in world.of("portal_configurations"):
+                return self._missing("billing_portal.configuration", str(conf),
+                                     "configuration")
+            flow = asked.get("flow_data") if isinstance(asked.get("flow_data"), dict) else None
+            if flow is not None and flow.get("type") not in (
+                    "payment_method_update", "subscription_cancel", "subscription_update",
+                    "subscription_update_confirm", "customer_update", "subscription_pause"):
+                return self._error(400, "Invalid flow_data[type]", param="flow_data[type]")
+            if flow is not None and conf is not None and flow.get("type") == \
+                    "payment_method_update" and not world.of("portal_configurations")[conf][
+                        "features"].get("payment_method_update", {}).get("enabled"):
+                return self._error(400, "This flow is not enabled in the configuration.",
+                                   param="flow_data")
+            made = self._made(world, "portal_sessions", "bps_", {
+                "object": "billing_portal.session", "customer": customer,
+                "configuration": conf, "flow": flow, "return_url": asked.get("return_url")})
+            made["url"] = "https://billing.stripe.com/p/session/" + made["id"]
+            return self._ok(made)
+        return self._error(404, "Unrecognized request URL.", kind="invalid_request_error")
+
+    def card(self, mode: str, customer: str, *, brand: str = "visa", last4: str = "4242",
+             wallet: str | None = None) -> dict[str, Any]:
+        """A card of this customer's, attached to them at Stripe."""
+        world = self.worlds[mode]
+        return self._made(world, "payment_methods", "pm_", {
+            "object": "payment_method", "type": "card", "customer": customer,
+            "card": {"brand": brand, "display_brand": brand, "last4": last4,
+                     "exp_month": 12, "exp_year": 2030,
+                     "wallet": {"type": wallet} if wallet else None}})
+
+    def portal_card(self, mode: str, customer: str, *, brand: str = "mastercard",
+                    last4: str = "4444") -> tuple[dict[str, Any], dict[str, Any]]:
+        """The customer finishes the portal's "update payment method": a new
+        card, made their default. Returns (the card, the notice)."""
+        world = self.worlds[mode]
+        made = self.card(mode, customer, brand=brand, last4=last4)
+        them = world.of("customers")[customer]
+        them.setdefault("invoice_settings", {})["default_payment_method"] = made["id"]
+        return made, self.event(mode, "customer.updated", dict(them))
+
+    def period_ends(self, mode: str, sub_id: str) -> list[dict[str, Any]]:
+        """The term of a subscription that is set to end runs out: Stripe
+        ends it. One that is not set to end renews instead (see `renew`)."""
+        world = self.worlds[mode]
+        sub = world.of("subscriptions")[sub_id]
+        if not sub.get("cancel_at"):
+            return self.renew(mode, sub_id)
+        sub.update(status="canceled", canceled_at=int(self.clock()),
+                   ended_at=int(self.clock()),
+                   cancellation_details={"reason": "cancellation_requested",
+                                         "comment": None, "feedback": None})
+        return [self.event(mode, "customer.subscription.deleted", dict(sub))]
 
     # --- the hosted payment page ------------------------------------------------------
 
@@ -776,10 +923,15 @@ class FakeStripe:
         days = {"day": 1, "week": 7, "month": 30, "year": 365}[every["interval"]]
         until = now + days * 86400 * every["interval_count"]
         invoice = self._invoice(world, customer=page["customer"], currency=page["currency"],
-                                total=total, paid=paid, reason="subscription_create")
+                                total=total, paid=paid, reason="subscription_create",
+                                tax=tax)
+        card = self.card(mode, page["customer"]) if page["customer"] else None
         sub = self._made(world, "subscriptions", "sub_", {
             "object": "subscription", "customer": page["customer"],
             "status": "active" if paid else "incomplete",
+            "billing_mode": {"type": "flexible"}, "cancel_at": None,
+            "default_payment_method": card["id"] if card else None,
+            "cancellation_details": {"reason": None, "comment": None, "feedback": None},
             "cancel_at_period_end": False, "currency": page["currency"],
             "latest_invoice": invoice["id"], "metadata": dict(page["_sub_meta"]),
             "items": {"object": "list", "data": [{
@@ -796,14 +948,23 @@ class FakeStripe:
     # --- a subscription's later life ---------------------------------------------------
 
     def _invoice(self, world: _World, *, customer: str, currency: str, total: int,
-                 paid: bool, reason: str) -> dict[str, Any]:
+                 paid: bool, reason: str, tax: int = 0) -> dict[str, Any]:
+        now = int(self.clock())
         made = self._made(world, "invoices", "in_", {
             "object": "invoice", "customer": customer, "currency": currency,
             "status": "paid" if paid else "open", "total": total, "amount_due": total,
+            "total_excluding_tax": total - tax,
+            "total_taxes": [{"amount": tax, "tax_behavior": "exclusive"}] if tax else [],
             "amount_paid": total if paid else 0, "amount_remaining": 0 if paid else total,
-            "amount_refunded": 0, "billing_reason": reason, "attempt_count": 1,
-            "attempted": True, "next_payment_attempt": None, "parent": None})
+            "amount_refunded": 0, "post_payment_credit_notes_amount": 0,
+            "pre_payment_credit_notes_amount": 0, "billing_reason": reason,
+            "attempt_count": 1, "attempted": True, "next_payment_attempt": None,
+            "parent": None, "effective_at": now,
+            "number": f"FAKE-{len(world.of('invoices')) + 1:04d}",
+            "status_transitions": {"finalized_at": now, "paid_at": now if paid else None,
+                                   "voided_at": None, "marked_uncollectible_at": None}})
         made["hosted_invoice_url"] = f"https://invoice.stripe.com/i/{made['id']}"
+        made["invoice_pdf"] = f"https://pay.stripe.com/invoice/{made['id']}/pdf"
         return made
 
     @staticmethod
@@ -832,6 +993,9 @@ class FakeStripe:
         sub = world.of("subscriptions")[sub_id]
         if sub["status"] not in ("active", "past_due", "unpaid"):
             raise AssertionError(f"a subscription that is {sub['status']} does not renew")
+        if sub.get("cancel_at") and sub["cancel_at"] <= \
+                sub["items"]["data"][0]["current_period_end"]:
+            raise AssertionError("a subscription set to end does not renew: period_ends")
         item = sub["items"]["data"][0]
         every = item["price"]["recurring"]
         days = {"day": 1, "week": 7, "month": 30, "year": 365}[every["interval"]]
@@ -865,6 +1029,7 @@ class FakeStripe:
             raise AssertionError(f"that invoice is {invoice['status']}: nobody can pay it")
         invoice.update(status="paid", amount_paid=invoice["total"], amount_remaining=0,
                        next_payment_attempt=None)
+        invoice["status_transitions"]["paid_at"] = int(self.clock())
         notices = [self.event(mode, "invoice.paid", dict(invoice))]
         sub = world.of("subscriptions").get(self._owner_of(invoice) or "")
         if sub is not None and sub["status"] in ("past_due", "unpaid") \
@@ -888,7 +1053,9 @@ class FakeStripe:
             return []
         sub["status"] = to
         if to == "canceled":
-            sub.update(canceled_at=int(self.clock()), ended_at=int(self.clock()))
+            sub.update(canceled_at=int(self.clock()), ended_at=int(self.clock()),
+                       cancellation_details={"reason": "payment_failed", "comment": None,
+                                             "feedback": None})
             return [self.event(mode, "customer.subscription.deleted", dict(sub))]
         return [self.event(mode, "customer.subscription.updated", dict(sub))]
 
@@ -897,7 +1064,9 @@ class FakeStripe:
         world = self.worlds[mode]
         sub = world.of("subscriptions")[sub_id]
         sub.update(status="canceled", canceled_at=int(self.clock()),
-                   ended_at=int(self.clock()))
+                   ended_at=int(self.clock()),
+                   cancellation_details={"reason": "cancellation_requested",
+                                         "comment": None, "feedback": None})
         return self.event(mode, "customer.subscription.deleted", dict(sub))
 
     def clears(self, mode: str, session_id: str, *, ok: bool = True) -> dict[str, Any]:

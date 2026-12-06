@@ -322,6 +322,18 @@ async def suspended(server_id: str) -> bool:
 
 SUSPENDED = ("This server is suspended because its payment was missed. It can be "
              "started again as soon as that is paid.")
+KEPT = ("This server's subscription has ended, so it cannot be started. Its files are "
+        "kept for a while: order its plan again from Billing to bring it back.")
+async def held_why(server_id: str) -> str:
+    """What a start of a server that may not be started is refused with:
+    one that is KEPT after its subscription ended (app/billing.py) says so,
+    not that a payment was missed."""
+    async with db.session() as s:
+        shelved = (await s.execute(select(Server.shelved_at).where(
+            Server.uuid == str(server_id)))).scalar_one_or_none()
+    return KEPT if shelved is not None else SUSPENDED
+
+
 SUSPENDED_ROOM = ("This is suspended because its payment was missed. A server can be "
                   "made here as soon as that is paid.")
 

@@ -137,8 +137,12 @@ async def _lock(s: AsyncSession, node_id: str) -> Node | None:
 
 
 async def _servers(s: AsyncSession, node_id: str) -> list[Server]:
-    return list((await s.execute(select(Server).where(Server.node_id == node_id)
-                                 .order_by(Server.created_at))).scalars().all())
+    """The servers on a node that hold memory in its pools. A KEPT server
+    (app/billing.py: its subscription is over, it is stopped and cannot be
+    started) does not: its memory went back to the pool when its room did."""
+    return list((await s.execute(select(Server).where(
+        Server.node_id == node_id, Server.shelved_at.is_(None))
+        .order_by(Server.created_at))).scalars().all())
 
 
 def _held(rows: list[Server], but: str | None = None) -> dict:

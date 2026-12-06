@@ -279,7 +279,7 @@ async def power(server_id: str, action: str, confirm: bool = False) -> None:
     drv = await _driver(server_id)
     if power_action(action) not in _STOPS and await _suspended(drv, server_id):
         from app import allowances
-        raise EngineError(allowances.SUSPENDED, 409, {"error": "suspended"})
+        raise EngineError(await allowances.held_why(server_id), 409, {"error": "suspended"})
     if confirm:
         # Only a driver that knows about pools is told (the mock does not).
         await drv.power(server_id, power_action(action), confirm=True)

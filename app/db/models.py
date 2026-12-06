@@ -383,7 +383,14 @@ class Subscription(Base):
     is kept); ending (its time is up and it is being taken down: there is
     no way back from here); ended (over: the server and its room are gone);
     failed (paid for, and no room could be found: refunded); cancelled
-    (refunded in full); pending (not used yet).
+    (over by its customer's wish or a refund, not for a missed payment: its
+    room went back to the pool at once, and its server, if it had one, is
+    KEPT stopped with its files until `servers.kept_until`, then deleted
+    through `ending`); pending (not used yet).
+
+    `cancel_at_period_end` says it is set to end, and `ends_at` when: its
+    customer pressed "Cancel" (or somebody set it at Stripe), and until
+    then it runs and can be resumed.
 
     A subscription that is not being paid for has a clock (app/billing.py):
     `unpaid_since` is the due date that was missed, and `suspend_at`,
@@ -444,6 +451,13 @@ class Subscription(Base):
     ended_at: Mapped[dt.datetime | None] = mapped_column(TS)
     # Stripe's invoice that is waiting to be paid: where "Pay now" leads.
     latest_invoice_id: Mapped[str | None] = mapped_column(String(64))
+    # When Stripe will end it, as asked (see above).
+    ends_at: Mapped[dt.datetime | None] = mapped_column(TS)
+    # What it is paid with, as the customer is shown it ("Visa ending
+    # 4242"), and Stripe's id for that, to know when it changed.
+    pay_method_id: Mapped[str | None] = mapped_column(String(64))
+    pay_method: Mapped[str] = mapped_column(String(60), nullable=False, default="",
+                                            server_default="")
     # When it was last compared with Stripe, and what the owner should know.
     checked_at: Mapped[dt.datetime | None] = mapped_column(TS)
     note: Mapped[str] = mapped_column(String(300), nullable=False, default="",
@@ -508,6 +522,10 @@ class Order(Base):
     hold_until: Mapped[dt.datetime | None] = mapped_column(TS)
     checkout_session_id: Mapped[str | None] = mapped_column(String(128), unique=True)
     stripe_invoice_id: Mapped[str | None] = mapped_column(String(64))
+    # A KEPT server of this customer's (app/billing.py) that this order is
+    # to bring back: its room is kept on that server's machine, and when it
+    # is paid the server moves into it instead of a new one being made.
+    bring_back: Mapped[str | None] = mapped_column(String(36))
     ip: Mapped[str] = mapped_column(String(64), nullable=False, default="")
     created_at: Mapped[dt.datetime] = _created()
     paid_at: Mapped[dt.datetime | None] = mapped_column(TS)
@@ -589,9 +607,25 @@ class Server(Base):
     # with everything else it is told about the server (`spec_of`), and
     # refuses to start it by itself after a crash or a reboot.
     suspended_at: Mapped[dt.datetime | None] = mapped_column(TS)
+    # Set: KEPT. The subscription that paid for this server is over (its
+    # customer cancelled it, or it was refunded), its room went back to the
+    # pool, and the server is kept stopped, with its files, until
+    # `kept_until`; then it is deleted (app/billing.py). It no longer counts
+    # against any pool (app/pools.py), so it must never run: `suspended_at`
+    # is set with it. `subscription_id` is the subscription it was kept
+    # from; ordering again moves it into the new one's room. All three are
+    # set together and cleared together.
+    shelved_at: Mapped[dt.datetime | None] = mapped_column(TS)
+    kept_until: Mapped[dt.datetime | None] = mapped_column(TS)
+    shelf_warned_at: Mapped[dt.datetime | None] = mapped_column(TS)
     created_at: Mapped[dt.datetime] = _created()
     updated_at: Mapped[dt.datetime] = mapped_column(TS, nullable=False, default=now,
                                                     onupdate=now)
+
+    __table_args__ = (
+        CheckConstraint("(shelved_at IS NULL AND kept_until IS NULL) OR "
+                        "(shelved_at IS NOT NULL AND kept_until IS NOT NULL "
+                        "AND suspended_at IS NOT NULL)", name="ck_servers_shelf"),)
 
 
 class ServerUser(Base):
@@ -710,6 +744,53 @@ class WebhookEvent(Base):
     claimed_until: Mapped[dt.datetime | None] = mapped_column(TS)
     # When it reached applied, ignored or failed.
     done_at: Mapped[dt.datetime | None] = mapped_column(TS)
+
+
+class InvoiceCopy(Base):
+    """BlessForge's copy of one of Stripe's invoices for a subscription
+    (app/billing.py): what the customer's Billing page lists and what the
+    dashboard's revenue will be summed from. Stripe's own is the invoice;
+    this is kept in step with it (every invoice notice re-reads it, and so
+    does every look at its subscription while it is not settled), and the
+    link to its PDF is asked from Stripe each time and never kept.
+
+    Amounts are in the currency's smallest unit: `before_tax_minor` after
+    discounts, `tax_minor`, `total_minor` (what was billed), `paid_minor`
+    and `credited_minor` (credit notes, part of a refund).
+
+    Kept when the account goes: an invoice is a record of a sale.
+    """
+    __tablename__ = "invoices"
+    __table_args__ = (
+        UniqueConstraint("mode", "stripe_invoice_id", name="uq_invoices_mode_stripe"),
+        CheckConstraint("mode IN ('test', 'live')", name="ck_invoices_mode"),
+        CheckConstraint("status IN ('draft', 'open', 'paid', 'void', 'uncollectible')",
+                        name="ck_invoices_status"),
+        Index("ix_invoices_customer_issued", "customer_id", "issued_at"),
+        Index("ix_invoices_subscription", "subscription_id"))
+    id: Mapped[int] = _pk()
+    mode: Mapped[str] = mapped_column(String(4), nullable=False)
+    customer_id: Mapped[int | None] = mapped_column(
+        BigID, ForeignKey("customers.id", name="fk_invoices_customer_id_customers",
+                          ondelete="SET NULL"))
+    subscription_id: Mapped[int | None] = mapped_column(
+        BigID, ForeignKey("subscriptions.id", name="fk_invoices_subscription_id_subscriptions",
+                          ondelete="SET NULL"))
+    stripe_invoice_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    number: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    reason: Mapped[str] = mapped_column(String(40), nullable=False, default="")
+    currency: Mapped[str] = mapped_column(String(3), nullable=False)
+    before_tax_minor: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    tax_minor: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    total_minor: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    paid_minor: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    credited_minor: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    issued_at: Mapped[dt.datetime | None] = mapped_column(TS)
+    paid_at: Mapped[dt.datetime | None] = mapped_column(TS)
+    created_at: Mapped[dt.datetime] = _created()
+    updated_at: Mapped[dt.datetime] = mapped_column(TS, nullable=False, default=now,
+                                                    onupdate=now)
 
 
 class StripeRef(Base):

@@ -1,21 +1,31 @@
 /* ============================================================
-   console/billing — a payment that was missed, and "Pay now".
+   console/billing — the customer's own subscriptions.
 
-   When a renewal is not paid the customer is told, once, when
-   the server will be suspended and when it will be deleted
-   (app/billing.py). Those two dates are shown here exactly as
-   the server keeps them; this file works nothing out.
+   #/billing     every subscription of theirs: what it costs, until
+                 when it is paid, what it is paid with, and what can
+                 be done with it (cancel, resume, change the card,
+                 order a kept server back); and their invoices.
 
-   "Pay now" asks the server where Stripe's page for the waiting
-   invoice is and goes there. A card number is never typed on a
-   BlessForge page, and coming back from Stripe proves nothing:
-   the note goes away when the server says it was paid.
+   And, on the other pages, the notes that belong to billing: a
+   payment that was missed with "Pay now" (`paintLate`), and a
+   server kept after its subscription ended (`keptNote`).
+
+   Nothing here decides anything. Every date, every "can" and
+   every amount is the server's (app/billing.py), shown as it is
+   kept; a press asks the server, and the page then shows what
+   the server says became of it. A card number is never typed on
+   a BlessForge page: "Change" opens Stripe's own page, and coming
+   back from it proves nothing; the card shown is read back from
+   Stripe. An invoice's PDF is Stripe's, asked for at each press.
 
    Built from views/config/kit.js only: no colour, size or
    margin is set in this file.
    ============================================================ */
 
-import { h, api, mount, button, day, toast, toastError, leaveFor } from '../config/kit.js';
+import {
+  h, api, mount, page, card, sub, note, facts, table, actions, twoLine, button, state,
+  price, day, sure, toast, toastError, leaveFor, refusal,
+} from '../config/kit.js';
 
 const name = (s) => s.server_name || s.plan || `Order ${s.order}`;
 
@@ -96,4 +106,193 @@ export async function paintLate(box, { server = null, after } = {}) {
   if (showing.get(box) === key) return;
   showing.set(box, key);
   mount(box, ...late.map((s) => lateNote(s, after)));
+}
+
+/* --- a server kept after its subscription ended ----------------- */
+
+/* The note for one of the customer's servers that is KEPT: stopped, with
+   its files, until a date, after which it is deleted. Ordering again
+   brings it back. */
+export function keptNote(server, go) {
+  return h('div.note.warn', { role: 'status' },
+    h('b', `${server.name} is kept until ${day(server.kept_until)}`),
+    'Its subscription has ended, so it is stopped and cannot be started. Its files are '
+    + 'all still here: download what you want to keep, or order again to bring the '
+    + 'server back as it is. After that date it is deleted.',
+    h('div.btnrow.cf-note-act',
+      button('Order again', () => go(`#/bring/${encodeURIComponent(server.server_id)}`),
+        { kind: 'primary', glyph: 'plus' })));
+}
+
+/* --- the Billing page ------------------------------------------------ */
+
+const PER = { month: 'a month', quarter: 'every 3 months', year: 'a year' };
+const REASON = {
+  subscription_create: 'First payment', subscription_cycle: 'Renewal',
+  subscription_update: 'Change of plan',
+};
+const INVOICE_STATE = {
+  paid: ['paid', 'ok'], open: ['to pay', 'warn'], void: ['cancelled', ''],
+  uncollectible: ['not paid', 'bad'], draft: ['draft', ''],
+};
+const STATUS = {
+  active: ['active', 'ok'], past_due: ['payment missing', 'warn'],
+  suspended: ['suspended', 'bad'], ending: ['being removed', 'bad'],
+  cancelled: ['ended', ''],
+};
+
+function cost(s) {
+  return s.price ? `${price(s.price.minor, s.price.currency, s.price.decimals)} `
+    + `${PER[s.price.term] || ''}, before tax` : '';
+}
+
+/* One subscription, and what can be done with it. `press(path, done)`
+   sends a press and paints the page again with what the server says. */
+function subscriptionCard(s, { press, go, repaint }) {
+  const path = `/api/console/billing/${encodeURIComponent(s.order)}`;
+  const [word, tone] = STATUS[s.status] || [s.status, ''];
+  const badges = [state(word, tone), s.test ? state('test', 'warn') : null];
+
+  const changeCard = s.can_change_card
+    ? button('Change', () => press(`${path}/card`, (answer) => leaveFor(answer.url)),
+      { glyph: 'edit' })
+    : null;
+  const payWith = s.pay_method || (s.can_change_card ? 'Not known yet' : null);
+  const lines = facts([
+    s.plan ? ['Plan', s.plan] : null,
+    s.price ? ['Price', cost(s)] : null,
+    s.ends_at ? ['Ends on', day(s.ends_at)]
+      : s.paid_until && s.status === 'active' ? ['Renews on', day(s.paid_until)]
+        : s.ended_at ? ['Ended on', day(s.ended_at)] : null,
+    payWith ? ['Paid with', h('div.btnrow', h('span', payWith), changeCard)] : null,
+  ]);
+
+  const body = [];
+  if (s.unpaid) body.push(lateNote(s, repaint));
+  if (s.kept) {
+    body.push(keptNote({ ...s.kept, server_id: s.kept.server_id,
+      kept_until: s.kept.until }, go));
+  } else if (s.status === 'cancelled') {
+    body.push(note('This subscription has ended.'));
+  }
+  if (s.ends_at && s.can_resume) {
+    body.push(note(`This is set to end on ${day(s.ends_at)}. Your server runs until then `
+      + 'and nothing more is charged. After that it is stopped and its files are kept '
+      + 'for a while before they are deleted. Changed your mind? Resume it, and it goes '
+      + 'on as before.', 'warn'));
+  }
+  body.push(lines);
+
+  const buttons = [];
+  if (s.can_resume) {
+    buttons.push(button('Resume', () => press(`${path}/resume`, (answer) => {
+      toast('It goes on as before.', 'ok');
+      return answer;
+    }), { kind: 'primary', glyph: 'play' }));
+  }
+  if (s.can_cancel) {
+    buttons.push(button('Cancel subscription', async () => {
+      const sure_ = await sure({
+        title: `Cancel ${name(s)}?`,
+        message: `It keeps running until ${day(s.paid_until)} and nothing more is `
+          + 'charged. Until then you can take this back. After that the server is '
+          + 'stopped and kept, with its files, for a while; ordering again brings it '
+          + 'back. Then it is deleted.',
+        button: 'Cancel subscription',
+      });
+      if (!sure_) return;
+      press(`${path}/cancel`, (answer) => {
+        toast(`Set to end on ${day(answer.subscription?.ends_at)}.`, 'ok');
+        return answer;
+      });
+    }, { kind: 'ghost' }));
+  }
+  if (s.server_id && !s.kept) {
+    buttons.push(button('Open the server',
+      () => go(`#/server/${encodeURIComponent(s.server_id)}`), { glyph: 'terminal' }));
+  }
+  if (buttons.length) body.push(h('div.btnrow', ...buttons));
+  return card({ icon: 'server', title: name(s), actions: badges.filter(Boolean) }, ...body);
+}
+
+/* An invoice's date: the day is what an invoice is known by. */
+const dateOf = (epoch) => (epoch ? new Date(epoch * 1000).toLocaleDateString(undefined, {
+  year: 'numeric', month: 'short', day: 'numeric',
+}) : '');
+
+function invoiceRows(bills, press) {
+  return bills.map((b) => {
+    const [word, tone] = INVOICE_STATE[b.status] || [b.status, ''];
+    const total = price(b.total_minor, b.currency, b.decimals);
+    const under = [
+      b.tax_minor ? `${price(b.tax_minor, b.currency, b.decimals)} of it tax` : '',
+      b.credited_minor ? `${price(b.credited_minor, b.currency, b.decimals)} credited` : '',
+    ].filter(Boolean).join(' · ');
+    const what = [REASON[b.reason], b.order ? `order ${b.order}` : ''].filter(Boolean)
+      .join(' · ');
+    return [
+      dateOf(b.issued),
+      twoLine(b.number || '—', what),
+      under ? twoLine(total, under) : total,
+      h('span', state(word, tone), b.test ? state('test', 'warn') : null),
+      actions(button('PDF', () => press(`/api/console/billing/invoices/${b.id}/pdf`,
+        (answer) => leaveFor(answer.url)), { glyph: 'download' })),
+    ];
+  });
+}
+
+/* The Billing page. `ctx`: { go, leaving, cameBack } -- `cameBack` when
+   Stripe's card page has just sent the customer here. */
+export async function billingView(el, ctx) {
+  let gone = false;
+  let timer = null;
+  let busy = false;
+  ctx.leaving(() => { gone = true; clearTimeout(timer); });
+  const problem = h('div');
+  const subsBox = h('div.cf-stack');
+  const billsBox = h('div');
+
+  async function press(path, done) {
+    if (busy) return;
+    busy = true;
+    mount(problem);
+    try {
+      const answer = await api.post(path, {});
+      if (done(answer) === true) return;           // leaving for Stripe
+      await paint();
+    } catch (e) {
+      if (e?.status === 429 || !e?.body?.subscription) toastError(e, 'That did not work');
+      else mount(problem, refusal(e));
+      await paint().catch(() => {});
+    } finally { busy = false; }
+  }
+
+  async function paint() {
+    const [subs, bills] = await Promise.all([
+      api.get('/api/console/billing').then((d) => d.subscriptions || []),
+      api.get('/api/console/billing/invoices').then((d) => d.invoices || []),
+    ]);
+    if (gone) return;
+    mount(subsBox, ...(subs.length
+      ? subs.map((s) => subscriptionCard(s, { press, go: ctx.go, repaint: paint }))
+      : [card({ icon: 'server', title: 'No subscriptions' },
+        sub('You have nothing that is being paid for right now.'),
+        h('div.btnrow', button('Order a server', () => ctx.go('#/order'),
+          { kind: 'primary', glyph: 'plus' })))]));
+    mount(billsBox, table(['Date', 'Invoice', '#Amount', 'Status', ''],
+      invoiceRows(bills, press), 'No invoices yet.'));
+  }
+
+  mount(el, page('Billing',
+    'What you pay for, what you pay with, and your invoices. Payments are taken by Stripe; '
+    + 'we never see your card.',
+    problem, subsBox,
+    card({ icon: 'file', title: 'Invoices' }, billsBox,
+      sub('Each invoice is also emailed to you by Stripe.'))));
+  await paint();
+  if (ctx.cameBack) {
+    // The new card arrives here when Stripe tells us, usually in seconds.
+    toast('Back from Stripe. A new card shows here as soon as Stripe confirms it.', 'ok');
+    timer = setTimeout(() => { if (!gone) paint().catch(() => {}); }, 4000);
+  }
 }

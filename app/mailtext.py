@@ -37,6 +37,14 @@ FIELDS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "sub_ended": (("delete",), _LATE),
     "paid_again": ((), ("brand", "order", "plan", "signin")),
     "server_deleted": ((), ("brand", "order", "plan", "signin")),
+    # A customer cancels (app/billing.py): until when it runs, and after
+    # that how long the files are kept.
+    "cancelled": (("ends", "signin"), ("brand", "order", "plan", "ends", "signin")),
+    "resumed": ((), ("brand", "order", "plan", "signin")),
+    "sub_lapsed": (("delete", "signin"), ("brand", "order", "plan", "delete", "signin")),
+    "sub_over": ((), ("brand", "order", "plan", "signin")),
+    "files_warning": (("delete",), ("brand", "order", "plan", "delete", "signin")),
+    "files_deleted": ((), ("brand", "order", "plan", "signin")),
 }
 LABELS = {
     "signup": "The link to finish making an account",
@@ -54,12 +62,19 @@ LABELS = {
     "sub_ended": "A subscription ended at Stripe: when its server goes",
     "paid_again": "A late payment arrived and everything is back",
     "server_deleted": "A server was deleted because it was not paid for",
+    "cancelled": "A customer cancelled: until when it runs, and that they can resume",
+    "resumed": "A customer took their cancelling back",
+    "sub_lapsed": "A cancelled subscription ended: its server is kept until a date",
+    "sub_over": "A cancelled subscription ended, with no server in its room",
+    "files_warning": "The last warning before a kept server is deleted",
+    "files_deleted": "A kept server was deleted at the end of its time",
 }
 WORDS = {"brand": "the name mail is sent under", "link": "the one-time link",
          "signin": "the console's address", "order": "the order's number",
          "plan": "the plan's name",
          "suspend": "when the server is suspended",
-         "delete": "when the server and its files are deleted"}
+         "delete": "when the server and its files are deleted",
+         "ends": "when a cancelled subscription ends"}
 
 _FINISH = ("Open this link to choose your password and finish:\n\n{link}\n\n"
            "It works once, for two days.\n\n"
@@ -171,6 +186,50 @@ BUILTIN: dict[str, dict[str, str]] = {
         "body": ("Your server ({plan}, order {order}) was not paid for, and its time "
                  "ran out. The server and its files have been deleted, its "
                  "subscription has ended, and nothing more will be charged.\n\n"
+                 "You are welcome back any time:\n\n{signin}/\n")},
+    "cancelled": {
+        "subject": "Your {brand} subscription ends on {ends}",
+        "body": ("As you asked, the subscription for your server ({plan}, order {order}) "
+                 "ends on {ends}, and nothing more will be charged for it. Until then "
+                 "the server runs as it does now.\n\n"
+                 "After that the server is stopped and its files are kept for a while, "
+                 "so that you can take your world with you or order again and have the "
+                 "same server back.\n\n"
+                 "Changed your mind? Until {ends} you can resume it from Billing:\n\n"
+                 "{signin}/\n")},
+    "resumed": {
+        "subject": "Your {brand} subscription goes on",
+        "body": ("The subscription for your server ({plan}, order {order}) is no longer "
+                 "set to end. It renews as before, and nothing else changes.\n\n"
+                 "{signin}/\n")},
+    "sub_lapsed": {
+        "subject": "Your {brand} subscription has ended",
+        "body": ("The subscription for your server ({plan}, order {order}) has ended, "
+                 "and nothing more will be charged for it.\n\n"
+                 "The server has been stopped. Its files are kept until {delete}: you "
+                 "can sign in and download what you want to keep, or order again before "
+                 "then and have the same server back.\n\n"
+                 "On {delete} the server and all its files will be deleted.\n\n"
+                 "{signin}/\n")},
+    "sub_over": {
+        "subject": "Your {brand} subscription has ended",
+        "body": ("The subscription for {plan} (order {order}) has ended, and nothing "
+                 "more will be charged for it.\n\n"
+                 "You are welcome back any time:\n\n{signin}/\n")},
+    "files_warning": {
+        "subject": "Last reminder: your {brand} server's files will be deleted",
+        "body": ("The subscription for your server ({plan}, order {order}) has ended, "
+                 "and this is the last reminder.\n\n"
+                 "On {delete} the server and all its files, worlds and backups will be "
+                 "deleted. That cannot be undone.\n\n"
+                 "To keep it, order again before then and the same server comes back. "
+                 "To leave, download what you want to keep before then:\n\n"
+                 "{signin}/\n")},
+    "files_deleted": {
+        "subject": "Your {brand} server has been deleted",
+        "body": ("The time we kept your server ({plan}, order {order}) after its "
+                 "subscription ended is over, and the server and its files have been "
+                 "deleted.\n\n"
                  "You are welcome back any time:\n\n{signin}/\n")},
 }
 

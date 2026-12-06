@@ -5,7 +5,10 @@
    Stripe charges it again each term, and BlessForge follows what
    Stripe says. When a payment is missed the customer is told
    three dates once, and those dates run by themselves:
-   suspended, last warning, deleted.
+   suspended, last warning, deleted. A customer can cancel their
+   own (it ends when its paid time is up, and its server is then
+   kept, stopped, for a while); that is theirs to do, at the
+   console, not here.
 
    Two things can be done here, and only these two:
 
@@ -33,9 +36,10 @@ const STATES = {
   past_due: ['payment missed', 'warn'],
   suspended: ['suspended', 'bad'],
   ending: ['being taken down', 'bad'],
-  ended: ['ended, server deleted', 'ghost'],
+  ended: ['ended', 'ghost'],
   failed: ['never set up', 'ghost'],
-  cancelled: ['refunded', 'ghost'],
+  // Over by its customer's wish (or a refund): its server may be kept a while.
+  cancelled: ['cancelled', 'ghost'],
 };
 
 /* Why a late one is late. */
@@ -58,6 +62,8 @@ function standing(s) {
   const [words, tone] = STATES[s.status] || [s.status, ''];
   const under = [];
   if (s.unpaid) under.push(WHY[s.unpaid.why] || s.unpaid.why);
+  if (s.ends_at) under.push(`set to end ${day(s.ends_at)}`);
+  if (s.pay_method && s.status !== 'ended') under.push(`paid with ${s.pay_method}`);
   if (s.note) under.push(s.note);
   return h('div.cf-two',
     h('span.cf-states', state(words, tone),
@@ -69,6 +75,10 @@ function standing(s) {
 /* The dates a late one is waiting for; for the rest, until when it is paid. */
 function dates(s) {
   if (s.status === 'ended') return twoLine('Ended', s.ended ? day(s.ended) : '');
+  if (s.status === 'cancelled') {
+    return twoLine(s.ended ? `Ended ${day(s.ended)}` : 'Ended', s.kept
+      ? `server kept until ${day(s.kept.until)}` : 'no server kept');
+  }
   if (!s.unpaid) {
     return s.status === 'active' && s.paid_until
       ? twoLine('Paid until', day(s.paid_until)) : h('span.muted', '—');

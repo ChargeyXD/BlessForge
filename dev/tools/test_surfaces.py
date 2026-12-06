@@ -374,10 +374,16 @@ OWN = [pat(m, p) for m, p in (
     ("POST", "/api/console/orders/{number}/check"),
     # What the caller's own subscriptions are waiting for, and "Pay now".
     ("GET", "/api/console/billing"), ("POST", "/api/console/billing/{number}/pay"),
+    # Cancel and Resume, the card on file, the invoices and their PDFs.
+    ("POST", "/api/console/billing/{number}/cancel"),
+    ("POST", "/api/console/billing/{number}/resume"),
+    ("POST", "/api/console/billing/{number}/card"),
+    ("GET", "/api/console/billing/invoices"),
+    ("POST", "/api/console/billing/invoices/{invoice_id}/pdf"),
     ("GET", "/api/console/legal/{document}"))]
 signed_in = [r for r in at_console if r.permission != policy.PUBLIC]
 check("...and, signed in, a customer's own things, their orders and what they owe: "
-      "eighteen routes that ask only for a session",
+      "twenty-three routes that ask only for a session",
       sorted((r.method, r.pattern.pattern) for r in signed_in) == sorted(OWN)
       and all(r.permission == policy.ANY for r in signed_in),
       f"{[(r.method, r.pattern.pattern, r.permission) for r in signed_in]}")

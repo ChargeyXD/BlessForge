@@ -1156,6 +1156,34 @@ still goes on the dates already told, and the owner's log says what to change.
 no rule for a paused subscription, so it takes nothing away and tells the owner
 once), which is why it is not the setting to choose.
 
+**Billing at the console.** A customer's **Billing** page lists each of their
+subscriptions: the plan, what each term costs, until when it is paid, what it
+is paid with, and their invoices. **Cancel** asks Stripe to end the
+subscription when its paid time is up; the server runs until then, the
+customer is mailed the date, and **Resume** takes it back until that date.
+When it ends, its memory goes back to the pool at once and its server is
+**kept**: stopped, unable to start, with all its files, until a date worked
+out from the same timings as a missed payment's (the time a suspended server
+is kept, and the last warning before it is deleted). Ordering again before
+that date (**Order again** on the server's card) brings back that very server,
+files and port, on its own machine, sized by the plan just paid for; a kept
+server is not deleted while such an order waits to be paid. A subscription
+that Stripe ends while a payment is owed (an open invoice, a dispute) is not
+a cancellation: its server keeps its room and runs on the missed-payment
+clock. **Change** beside the card opens Stripe's own page for a new payment
+method, set up by BlessForge for that one thing; the card chosen there pays
+for every server of theirs, and what the page shows is read back from Stripe.
+Invoices are Stripe's: BlessForge keeps a copy of each (number, amounts, tax,
+state) to list them, and a **PDF** press asks Stripe for its address each
+time.
+
+*In Stripe, nothing more to set for these:* BlessForge makes the customer
+portal's setup itself (only "update payment method" is on), the first time a
+customer presses **Change**; its name in Stripe's dashboard is "BlessForge:
+payment method". Leave it as it is: cancelling and changing plans are
+BlessForge's own, because they need the capacity check and the withdrawal
+rule. If it is deleted at Stripe, the next press makes it again.
+
 **Test and live.** An account marked **tester** (Customers, Billing) always
 orders through Stripe's test mode: no money moves and the server is real,
 which is how the whole path is rehearsed on a running shop. While the shop's

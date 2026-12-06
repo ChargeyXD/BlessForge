@@ -5,7 +5,9 @@
    page an emailed link opens, signing in, and then their servers
    and nothing else. It talks to /api/account/*, /api/console/*,
    the sign-in routes, and the eight per-server routes the console
-   door opens (power, live numbers, the console itself).
+   door opens (power, live numbers, the console itself). Billing
+   (views/console/billing.js) and ordering (views/console/order.js)
+   are screens of their own.
 
    As everywhere in this front end, nothing here is what keeps one
    customer out of another's server: the server decides that on
@@ -24,7 +26,7 @@ import {
 } from '../core.js';
 import { session, refreshSession, logout, gateFrame } from '../auth.js';
 import { noticeBanner } from '../notices.js';
-import { paintLate } from './console/billing.js';
+import { paintLate, keptNote, billingView } from './console/billing.js';
 
 let host = null;
 let options = { signup: false, reset: false, turnstile: null, brand: 'BlessForge' };
@@ -32,6 +34,7 @@ let options = { signup: false, reset: false, turnstile: null, brand: 'BlessForge
 // before the next screen is drawn.
 let leave = null;
 let asked = null;       // the catalogue of server kinds, asked once a visit
+let cameBack = false;   // Stripe's card page has just sent the customer back
 
 const gb = (mb) => `${(Number(mb || 0) / 1024).toFixed(1).replace(/\.0$/, '')} GB`;
 const gbOf = (bytes) => gb(Number(bytes || 0) / 1048576);
@@ -56,11 +59,18 @@ function takeLink() {
   return { kind: found[1], token: found[2] };
 }
 
-/* Stripe's payment page sends the customer back to `/?order=<number>`.
-   That address proves nothing and is kept out of the history: the page it
-   leads to asks the server what became of the order. */
+/* Stripe's payment page sends the customer back to `/?order=<number>`,
+   and its card page to `/?billing=card`. Neither address proves anything
+   and both are kept out of the history: the page each leads to asks the
+   server what became of the order, or of the card. */
 function takeReturn() {
-  const number = new URLSearchParams(location.search).get('order');
+  const params = new URLSearchParams(location.search);
+  if (params.get('billing') === 'card') {
+    cameBack = true;
+    history.replaceState(null, '', `${location.pathname}#/billing`);
+    return;
+  }
+  const number = params.get('order');
   if (!number) return;
   const clean = /^[A-Za-z0-9]{4}(-[A-Za-z0-9]{4}){2}$/.test(number)
     ? `#/order/${number.toUpperCase()}` : location.hash;
@@ -68,9 +78,15 @@ function takeReturn() {
 }
 
 /* The order screens are loaded when they are first opened. */
-const orderScreen = (number) => async (el) => {
+const orderScreen = (number, back = null) => async (el) => {
   const { orderView } = await import('./console/order.js');
-  await orderView(el, number, { go, leaving: (fn) => { leave = fn; } });
+  await orderView(el, number, { go, leaving: (fn) => { leave = fn; }, back });
+};
+
+const billingScreen = async (el) => {
+  const back = cameBack;
+  cameBack = false;
+  await billingView(el, { go, leaving: (fn) => { leave = fn; }, cameBack: back });
 };
 
 async function route() {
@@ -85,6 +101,11 @@ async function route() {
     await shell('servers', (el) => serverView(el, decodeURIComponent(id)));
   } else if (where === 'order') {
     await shell('order', orderScreen(id ? decodeURIComponent(id) : ''));
+  } else if (where === 'bring' && id) {
+    // Ordering again, to bring back a server kept after its subscription ended.
+    await shell('order', orderScreen('', decodeURIComponent(id)));
+  } else if (where === 'billing') {
+    await shell('billing', billingScreen);
   } else if (where === 'account') {
     await shell('account', accountView);
   } else {
@@ -540,7 +561,7 @@ async function shell(tab, view) {
       h('a.con-brand', { href: '#/' }, mascot('idle', 40), h('b', options.brand)),
       h('nav.con-nav', { 'aria-label': 'Sections' },
         nav('servers', 'Servers', '#/'), nav('order', 'Order', '#/order'),
-        nav('account', 'Account', '#/account')),
+        nav('billing', 'Billing', '#/billing'), nav('account', 'Account', '#/account')),
       h('div.con-who',
         h('span.muted', { title: who }, who),
         h('button.btn.ghost.sm', { onclick: () => logout() },
@@ -690,6 +711,13 @@ function powerButtons(server, after, { all = false } = {}) {
 const suspendedPill = () => pill('suspended', 'bad',
   'Its payment is missing. Paying brings it back.');
 
+/* Kept after its subscription ended: stopped, its files there until a date. */
+const keptPill = () => pill('kept', 'warn',
+  'Its subscription has ended. Ordering again brings it back.');
+
+const heldPill = (server) => (server.kept_until ? keptPill()
+  : server.suspended ? suspendedPill() : null);
+
 function addressLine(server) {
   if (!server.address) return h('span.muted', `Port ${server.port}`);
   return h('button.con-addr', {
@@ -712,6 +740,10 @@ const STATE_WORDS = {
 /* What the server is doing, in words: the seal beside its name is one
    glyph, and not everybody reads those. */
 function stateLine(server) {
+  if (server.kept_until) {
+    return `Its subscription has ended. Kept, stopped, with its files until `
+      + `${new Date(server.kept_until * 1000).toLocaleDateString()}.`;
+  }
   if (server.installing) return 'Being made. This takes a minute or two.';
   if (server.suspended && server.state !== 'running') {
     return 'Suspended until it is paid for. It cannot be started.';
@@ -730,7 +762,7 @@ function serverCard(server, repaint) {
     h('header', icon('server', 15), h('h3', server.name),
       state === 'unknown' ? pill('not answering', 'warn',
         'We could not reach this server\'s machine just now.') : seal(state, { size: 'sm' }),
-      server.suspended ? suspendedPill() : null),
+      heldPill(server)),
     h('div.pad',
       h('p.con-line', describe(server)),
       h('p.con-line', addressLine(server)),
@@ -738,6 +770,9 @@ function serverCard(server, repaint) {
       h('div.btnrow',
         h('a.btn.sm', { href: `#/server/${encodeURIComponent(server.server_id)}` },
           hl(), icon('terminal', 14), h('span', 'Open')),
+        server.kept_until ? h('a.btn.sm.primary', {
+          href: `#/bring/${encodeURIComponent(server.server_id)}`,
+        }, hl(), icon('plus', 14), h('span', 'Order again')) : null,
         ...powerButtons(server, () => setTimeout(repaint, 900)))));
 }
 
@@ -969,7 +1004,9 @@ async function serverView(el, id) {
   const news = h('div.con-news');
   // This server's missed payment, if it has one, with "Pay now".
   const late = h('div.con-news.cf-stack');
-  const owed = () => paintLate(late, { server: id, after: soon });
+  // ...or, kept after its subscription ended, until when, and "Order again".
+  const owed = () => (server.kept_until ? mount(late, keptNote(server, go))
+    : paintLate(late, { server: id, after: soon }));
   const tiles = h('div.kpis');
   const paneBox = h('div.con-pane');
 
@@ -979,7 +1016,7 @@ async function serverView(el, id) {
       h('div',
         h('h2', server.name, ' ',
           state === 'unknown' ? pill('not answering', 'warn') : seal(state, { size: 'sm' }),
-          server.suspended ? suspendedPill() : null),
+          heldPill(server)),
         h('p.con-line', describe(server), ' · ', addressLine(server))),
       h('div.btnrow', ...(may('server.power')
         ? powerButtons(server, soon, { all: may('server.kill') }) : [])));
@@ -1032,7 +1069,8 @@ async function serverView(el, id) {
     h('div.panel',
       h('header', icon('terminal', 15), h('h3', 'Console')),
       h('div.pad', paneBox)),
-    h('div.panel.con-danger',
+    // Starting over needs the room a kept server no longer has.
+    server.kept_until ? null : h('div.panel.con-danger',
       h('header', icon('alert', 15), h('h3', 'Start over')),
       h('div.pad',
         h('p.con-line', 'Delete this server and everything in it, and make a new, empty '
