@@ -34,6 +34,14 @@ paid for is not sold twice; but it is nobody's yet. Nothing can be made in
 it, its customer is not shown it, and the owner cannot take it back by
 hand: payment makes it theirs (`keep`), and no payment gives it back
 (`release`). Both are the order's to call.
+
+**Suspended when it is not being paid for.** Room whose subscription has
+missed its payment for too long is SUSPENDED (app/billing.py): it still
+counts against the pool, so a customer who pays has their server back at
+once, but the server in it cannot be started and nothing new can be made in
+it. The server's own record is marked in the same transaction (`suspend`),
+because that record is what its machine is told. Room that a living
+subscription pays for cannot be taken back by hand.
 """
 from __future__ import annotations
 
@@ -42,8 +50,8 @@ from typing import Any
 from sqlalchemy import select
 
 from app import auth, config, db, pools
-from app.db.models import (Allowance, Customer, Node, Server, ServerUser, User,
-                           now as _utcnow)
+from app.db.models import (Allowance, Customer, Node, Server, ServerUser, Subscription,
+                           User, now as _utcnow)
 
 MIN_MB = 1024
 MAX_MB = 256 * 1024
@@ -68,7 +76,9 @@ def _view(row: Allowance, *, node_name: str = "", server_name: str | None = None
            "revoked": row.revoked_at is not None,
            # Kept for an order on the payment page: not anybody's room yet.
            "held": row.hold_until is not None,
-           "hold_until": db.epoch(row.hold_until)}
+           "hold_until": db.epoch(row.hold_until),
+           # Not being paid for: nothing in it starts, nothing is made in it.
+           "suspended": row.suspended_at is not None}
     # Room given by a plan says which, as the plan was called then.
     snap = row.plan_limits if isinstance(row.plan_limits, dict) else None
     out["plan"] = ({"code": str(snap.get("code") or ""), "name": str(snap.get("name") or "")}
@@ -263,9 +273,57 @@ async def revoke(allowance_id: int) -> dict[str, Any]:
                 "A server has been made in this allowance. Taking it back would "
                 "leave that server with no room that is its own.", 409,
                 error="in_use", server_id=row.server_id)
+        if (await s.execute(select(Subscription.id).where(
+                Subscription.allowance_id == row.id,
+                Subscription.status.in_(PAID_FOR)).limit(1))).first() is not None:
+            raise AllowanceError(
+                "This room is paid for by a subscription. Taken back by hand, its "
+                "customer would go on paying for nothing.", 409, error="paid_for")
         row.revoked_at = _utcnow()
         await s.flush()
         return _view(row)
+
+
+# --- room that is not being paid for (called by app/billing.py, in its transaction) ---
+
+# A subscription in one of these states has a claim on its room.
+PAID_FOR = ("active", "past_due", "suspended", "ending")
+
+
+async def suspend(s, row: Allowance) -> str | None:
+    """Nothing in this room starts, and nothing is made in it, from here
+    on. The server in it is marked too. Returns that server's id."""
+    stamp = _utcnow()
+    if row.suspended_at is None:
+        row.suspended_at = stamp
+    server = await s.get(Server, row.server_id) if row.server_id else None
+    if server is not None and server.suspended_at is None:
+        server.suspended_at = stamp
+    return row.server_id
+
+
+async def resume(s, row: Allowance) -> str | None:
+    """Paid for again: the room and the server in it are as they were.
+    Returns that server's id."""
+    row.suspended_at = None
+    server = await s.get(Server, row.server_id) if row.server_id else None
+    if server is not None:
+        server.suspended_at = None
+    return row.server_id
+
+
+async def suspended(server_id: str) -> bool:
+    """Whether this server may not be started because it is not being paid
+    for. Asked at every start (app/engine `power`)."""
+    async with db.session() as s:
+        return (await s.execute(select(Server.suspended_at).where(
+            Server.uuid == str(server_id)))).scalar_one_or_none() is not None
+
+
+SUSPENDED = ("This server is suspended because its payment was missed. It can be "
+             "started again as soon as that is paid.")
+SUSPENDED_ROOM = ("This is suspended because its payment was missed. A server can be "
+                  "made here as soon as that is paid.")
 
 
 async def of_customer(user_id: int) -> list[dict[str, Any]]:
@@ -282,7 +340,7 @@ async def of_customer(user_id: int) -> list[dict[str, Any]]:
     # for later, and the node's id is the house's business.
     return [{k: v for k, v in _view(a, server_name=server).items()
              if k in ("id", "memory_mb", "created", "server_id", "server_name", "used",
-                      "plan")}
+                      "plan", "suspended")}
             for a, _node, server in rows]
 
 
@@ -365,6 +423,8 @@ async def take(s, *, allowance_id: int, user_id: int, node_id: str, memory_mb: i
     if row.server_id is not None:
         raise AllowanceError("A server has already been made in this allowance.", 409,
                              error="in_use", server_id=row.server_id)
+    if row.suspended_at is not None:
+        raise AllowanceError(SUSPENDED_ROOM, 409, error="suspended")
     if row.node_id != node_id or int(row.memory_mb) != int(memory_mb):
         raise AllowanceError("That is not what this allowance holds.", 409)
     return row
@@ -399,7 +459,8 @@ async def of_server(server_id: str) -> dict[str, Any] | None:
                ).scalar_one_or_none()
         return None if row is None else {"id": row.id, "user_id": row.user_id,
                                          "node": row.node_id,
-                                         "memory_mb": int(row.memory_mb)}
+                                         "memory_mb": int(row.memory_mb),
+                                         "suspended": row.suspended_at is not None}
 
 
 async def get(allowance_id: Any, user_id: int) -> dict[str, Any]:
@@ -415,4 +476,5 @@ async def get(allowance_id: Any, user_id: int) -> dict[str, Any]:
                 or row.hold_until is not None:
             raise AllowanceError("No such allowance.", 404)
         return {"id": row.id, "user_id": row.user_id, "node": row.node_id,
-                "memory_mb": int(row.memory_mb), "server_id": row.server_id}
+                "memory_mb": int(row.memory_mb), "server_id": row.server_id,
+                "suspended": row.suspended_at is not None}

@@ -44,6 +44,9 @@ def spec_of(row: Server) -> dict:
             # server is, here, and by nothing a request or a limit can say.
             "pool": pools.pool_of(row.kind),
             "auto_start": bool(row.auto_start),
+            # Not being paid for (app/billing.py): the machine starts it for
+            # nobody, itself included (after a crash, at boot).
+            "suspended": row.suspended_at is not None,
             # Port: automatic -- the node picks a free one at each start.
             "port_auto": bool(limits.get("port_auto")),
             "port_range": list(config.GAME_PORT_RANGE)}
@@ -368,9 +371,24 @@ class AgentEngine:
         """`confirm`: a person has been told this start takes the house pool
         past its size and chose to start anyway. The node decides whether
         that is allowed there (agent/pools.py)."""
-        await self._call("POST", f"/v1/servers/{server_id}/power",
-                         json={"action": power_action(action),
-                               **({"confirm": True} if confirm else {})}, timeout=180)
+        asked = {"action": power_action(action), **({"confirm": True} if confirm else {})}
+        try:
+            await self._call("POST", f"/v1/servers/{server_id}/power", json=asked,
+                             timeout=180)
+        except EngineError as e:
+            if not (isinstance(e.body, dict) and e.body.get("suspended")):
+                raise
+            # The machine holds it suspended. Whether it is, is the record's
+            # to say (app/billing.py): if the record says it is not, the
+            # machine missed being told when the payment came. It is told
+            # now, and asked once more.
+            async with db.session() as s:
+                row = await self._row(s, server_id)
+                if row.suspended_at is not None:
+                    raise
+                await self._push(row)
+            await self._call("POST", f"/v1/servers/{server_id}/power", json=asked,
+                             timeout=180)
         # Whatever the node said a moment ago is about to be wrong.
         held = _stats.get(self.node_id)
         if held is not None:

@@ -26,6 +26,7 @@ from app import (
     ai,
     auth,
     backups,
+    billing,
     cache,
     catalogue,
     clientscan,
@@ -133,6 +134,9 @@ async def _lifespan(_app: FastAPI):
     # Orders that were not paid in time give their room back, and a refund
     # that is due is made, from whichever process looks first.
     background.append(asyncio.create_task(orders.run_forever()))
+    # Subscriptions are kept in step with Stripe, and a late payer's dates
+    # are acted on (app/billing.py), the same way.
+    background.append(asyncio.create_task(billing.run_forever()))
     if not config.REDIS_URL and house:
         background.append(asyncio.create_task(watcher.run_forever()))
         from app import history, schedules
@@ -906,6 +910,10 @@ async def instance_action(server_id: str, action: str, request: Request,
             pass          # if stats are unreadable, let the start try anyway
 
     starting = action in ("start_server", "restart_server", "switch_server")
+    if starting and await allowances.suspended(server_id):
+        # Not being paid for (app/billing.py). engine.power refuses too;
+        # asked here first, nothing is prepared for a start that will not be.
+        return _suspended()
     pooled, past_pool = False, None
     if starting:
         # Its machine's RAM split, if it has one (app/pools.py): a start that
@@ -960,6 +968,9 @@ async def instance_action(server_id: str, action: str, request: Request,
                         "was restarted rather than started -- a plain start "
                         "would have been ignored.") if upgraded else None}
     except engine.EngineError as e:
+        if isinstance(e.body, dict) and (e.body.get("error") == "suspended"
+                                         or e.body.get("suspended") is True):
+            return _suspended()
         # The machine's own word on its pools: the same answer the check
         # above gives, for a start that got past it (a race, an older panel).
         if isinstance(e.body, dict) and isinstance(e.body.get("pool"), dict) \
@@ -987,6 +998,14 @@ async def instance_action(server_id: str, action: str, request: Request,
         raise _err(e)
     except Exception as e:
         raise _err(e)
+
+
+def _suspended(room: bool = False) -> JSONResponse:
+    """The answer to starting, or building in, what is not being paid for.
+    `error` is what the console's pages read to offer "Pay now"."""
+    return JSONResponse({"detail": allowances.SUSPENDED_ROOM if room
+                         else allowances.SUSPENDED, "error": "suspended"},
+                        status_code=409)
 
 
 async def _prepare_for_start(server_id: str) -> dict:
@@ -5178,7 +5197,9 @@ async def _own_servers(user: dict, live: bool = False) -> list[dict]:
             "address": f"{host}:{r.port}" if host else "",
             "memory_mb": int((r.limits or {}).get("memory_mb") or 0),
             "created": db.epoch(r.created_at),
-            "installing": r.status == "installing"} for r in rows]
+            "installing": r.status == "installing",
+            # Not being paid for: it cannot be started (app/billing.py).
+            "suspended": r.suspended_at is not None} for r in rows]
     if live and out:
         states = await asyncio.gather(*(_own_state(x["server_id"]) for x in out))
         for x, state in zip(out, states):
@@ -5243,7 +5264,7 @@ async def console_loaders(request: Request) -> dict:
 
 @app.post("/api/console/allowances/{allowance_id}/server")
 async def console_make_server(allowance_id: int, request: Request,
-                              body: dict = Body(...)) -> dict:
+                              body: dict = Body(...)) -> Response:
     """Make the server an allowance is for: a name, a loader and a
     Minecraft version. Its size, machine and port are the allowance's."""
     user = _customer(request)
@@ -5254,18 +5275,20 @@ async def console_make_server(allowance_id: int, request: Request,
         raise HTTPException(e.status, str(e))
     if room["server_id"]:
         raise HTTPException(409, "A server has already been made in this allowance.")
+    if room["suspended"]:
+        return _suspended(room=True)
     await _sold_ready(request, user, room["node"])
     await _build_limit(user)
     job = registry.create("provision", f"Create {want['name']}", server_name=want["name"])
     await registry.submit(job, "create_server", **dict(
         **want, created_by=user["username"],
         allowance={k: room[k] for k in ("id", "user_id", "node", "memory_mb")}))
-    return {"job_id": job.id}
+    return JSONResponse({"job_id": job.id})
 
 
 @app.post("/api/console/servers/{server_id}/start-over")
 async def console_start_over(server_id: str, request: Request,
-                             body: dict = Body(...)) -> dict:
+                             body: dict = Body(...)) -> Response:
     """Start a server again from nothing: the old one and all its files go,
     and a new one is made in the same allowance. The server's name must be
     typed out, and it must be stopped."""
@@ -5274,6 +5297,10 @@ async def console_start_over(server_id: str, request: Request,
     mine = next((x for x in await _own_servers(user) if x["server_id"] == server_id), None)
     if room is None or mine is None or room["user_id"] != user["id"]:
         raise HTTPException(404, "Not found.")
+    if room["suspended"]:
+        # Starting over deletes the server and builds another: neither is
+        # for a server whose payment is missing.
+        return _suspended()
     if str(body.get("confirm") or "").strip() != mine["name"]:
         raise HTTPException(400, "Type the server's name to confirm.")
     want = _build_request({"name": body.get("name") or mine["name"], **{
@@ -5292,7 +5319,7 @@ async def console_start_over(server_id: str, request: Request,
     await registry.submit(job, "start_over", server_id=server_id, **dict(
         **want, created_by=user["username"],
         allowance={k: room[k] for k in ("id", "user_id", "node", "memory_mb")}))
-    return {"job_id": job.id}
+    return JSONResponse({"job_id": job.id})
 
 
 _NO_BUILD = ("Your server cannot be made just now. That is on our side, not yours: "
@@ -5455,6 +5482,36 @@ async def console_order_check(number: str, request: Request) -> Response:
         return JSONResponse({"order": await orders.check(user, number)}, headers=_QUIET)
     except orders.OrderError as e:
         return _order_refusal(e)
+
+
+# --- what a subscription is waiting for (app/billing.py) ----------------------------
+
+
+def _billing_refusal(e: billing.BillingError) -> JSONResponse:
+    body = {"detail": str(e), **e.body}
+    if e.error:
+        body["error"] = e.error
+    return JSONResponse(body, status_code=e.status, headers=_QUIET)
+
+
+@app.get("/api/console/billing")
+async def console_billing(request: Request) -> Response:
+    """This customer's own subscriptions: until when each is paid, and for
+    one that is late, when its server is suspended and deleted and whether
+    it can be paid now."""
+    user = _customer(request)
+    return JSONResponse({"subscriptions": await billing.mine(user)}, headers=_QUIET)
+
+
+@app.post("/api/console/billing/{number}/pay")
+async def console_billing_pay(number: str, request: Request) -> Response:
+    """"Pay now": the address of Stripe's page for the invoice that is
+    waiting, for the subscription that began with order `number`."""
+    user = _customer(request)
+    try:
+        return JSONResponse(await billing.pay_link(user, number), headers=_QUIET)
+    except billing.BillingError as e:
+        return _billing_refusal(e)
 
 
 @app.get("/api/console/legal/{document}")
@@ -6026,6 +6083,55 @@ async def config_orders(request: Request, state: str = "", before: int = 0) -> d
     _owner_only(request)
     return {**await orders.listing(state=state or None, before=before or None),
             "states": list(orders.STATES), "ready": await orders.readiness()}
+
+
+@app.get("/api/config/subscriptions")
+async def config_subscriptions(request: Request, status: str = "", before: int = 0) -> dict:
+    """Subscriptions, newest first: whose, until when each is paid, and
+    where the clock of a late one stands."""
+    _owner_only(request)
+    return {**await billing.listing(status=status or None, before=before or None),
+            "states": list(billing.STATES), "more_time_max": billing.MORE_TIME_MAX}
+
+
+@app.post("/api/config/subscriptions/{sub_id}/compare")
+async def config_subscription_compare(sub_id: int, request: Request) -> Response:
+    """Read one subscription from Stripe now and make the record match."""
+    actor = await _owner_unlocked(request, f"compare subscription #{sub_id} with Stripe")
+    try:
+        after = await billing.compare(sub_id)
+    except billing.BillingError as e:
+        return _billing_refusal(e)
+    await auth.audit(actor=actor["username"], action="config.subscriptions",
+                     detail=f"order {after['order']}: compared with Stripe; it is "
+                            f"{after['status']}", ip=_client_ip(request))
+    return JSONResponse({"ok": True, "subscription": after})
+
+
+@app.post("/api/config/subscriptions/{sub_id}/more-time")
+async def config_subscription_more_time(sub_id: int, request: Request,
+                                        body: dict = Body(...)) -> Response:
+    """Give a late subscription `days` more: every date it is waiting for
+    moves that much later, and its customer is mailed the new ones. Needs
+    `code`, a fresh two-factor code: it keeps a server that is not being
+    paid for."""
+    actor = await _owner_with_code(request, body, f"give subscription #{sub_id} more "
+                                   "time", action="config.subscriptions")
+    try:
+        before, after = await billing.more_time(sub_id, body.get("days"))
+    except billing.BillingError as e:
+        await auth.audit(actor=actor["username"], action="config.subscriptions",
+                         detail=f"subscription #{sub_id}: more time refused: {e}",
+                         ip=_client_ip(request), ok=False)
+        return _billing_refusal(e)
+    await auth.audit(actor=actor["username"], action="config.subscriptions",
+                     detail=f"order {after['order']} ({after['email']}): "
+                            f"{body.get('days')} more days; deleted on "
+                            f"{billing._day(after['unpaid']['delete_at'])} unless paid",
+                     ip=_client_ip(request),
+                     before={"delete_at": before["unpaid"]["delete_at"]},
+                     after={"delete_at": after["unpaid"]["delete_at"]})
+    return JSONResponse({"ok": True, "subscription": after})
 
 
 @app.post("/api/config/customers/invite")

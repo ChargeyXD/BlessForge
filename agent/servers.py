@@ -422,6 +422,10 @@ class Supervisor:
             # for anything else (agent/pools.py).
             "pool": pools.pool_of(spec),
             "auto_start": bool(spec.get("auto_start")),
+            # The panel says this server is not being paid for. It is
+            # started for nobody: not for a request, and not by this agent
+            # after a crash or at boot (`_checks`).
+            "suspended": bool(spec.get("suspended")),
             # "Port: automatic": at each start, the last port if it is free,
             # otherwise the first free one in port_range (the panel's
             # GAME_PORT_RANGE). Written into server.properties and reported.
@@ -830,6 +834,11 @@ class Supervisor:
             raise
 
     async def _checks(self, srv: Server) -> None:
+        if srv.spec.get("suspended"):
+            # Every start passes here: a request's, a queued one, a restart
+            # after a crash, an auto-start at boot.
+            srv.console.feed("[BlessForge] Not started: this server is suspended.")
+            raise RuntimeError_("This server is suspended.", 409, suspended=True)
         if srv.state == "installing":
             raise RuntimeError_("an install is running on this server", 409)
         await self._network_check(srv)

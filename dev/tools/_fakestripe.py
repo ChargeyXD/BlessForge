@@ -22,7 +22,13 @@ What it models, as Stripe documents it:
     coupons, hosted payment pages in subscription mode with their thirty
     minute rule, subscriptions, invoices and credit notes. Nobody types a
     card here: `pay` and `lapse` are what a customer, or the clock, would do
-    on Stripe's page.
+    on Stripe's page;
+  * what a subscription's later life needs (app/billing.py): `renew` is the
+    end of a term (the payment goes through, fails, or waits for the bank),
+    `pays` is the customer paying an invoice on Stripe's page, `gives_up`
+    is Stripe's retries running out, `ends` is somebody ending it in the
+    dashboard; an invoice says whose it is under `parent`, as the pinned
+    API version does, and can be voided.
 
 It is NOT Stripe. A behaviour is only here because a document of Stripe's
 says so; where one is modelled from memory the comment says so, and the run
@@ -102,6 +108,12 @@ class FakeStripe:
         # Take an address that is not on the internet (a suite that runs the
         # app under made-up names and is not about this refusal).
         self.any_address = False
+        # What the account's "manage failed payments" setting does with a
+        # subscription whose LATEST invoice is voided while it is past due:
+        # by default Stripe goes by the most recent invoice, so it is active
+        # again. (From Stripe's documentation of subscription statuses; the
+        # run against the real test mode settles it.)
+        self.void_revives = True
 
     # --- setting the stage ----------------------------------------------------------
 
@@ -545,6 +557,26 @@ class FakeStripe:
             found = world.of("invoices").get(parts[1])
             return self._ok(found) if found else self._missing("invoice", parts[1])
 
+        if head == "invoices" and len(parts) == 3 and parts[2] == "void" \
+                and method == "POST":
+            # https://docs.stripe.com/api/invoices/void: only an open or an
+            # uncollectible invoice can be voided.
+            found = world.of("invoices").get(parts[1])
+            if found is None:
+                return self._missing("invoice", parts[1])
+            if found["status"] not in ("open", "uncollectible"):
+                return self._error(400, "You can only pass in open or uncollectible "
+                                        "invoices.", code="invoice_not_open")
+            found.update(status="void", amount_remaining=0, hosted_invoice_url=None)
+            self.event(self._mode(world), "invoice.voided", dict(found))
+            theirs = world.of("subscriptions").get(self._owner_of(found) or "")
+            if self.void_revives and theirs is not None \
+                    and theirs["status"] == "past_due" \
+                    and theirs["latest_invoice"] == found["id"]:
+                theirs["status"] = "active"
+                self.event(self._mode(world), "customer.subscription.updated", dict(theirs))
+            return self._ok(found)
+
         if head == "credit_notes" and parts == ["credit_notes"] and method == "POST":
             invoice = world.of("invoices").get(str(asked.get("invoice")))
             if invoice is None:
@@ -743,11 +775,8 @@ class FakeStripe:
         every = price["recurring"]
         days = {"day": 1, "week": 7, "month": 30, "year": 365}[every["interval"]]
         until = now + days * 86400 * every["interval_count"]
-        invoice = self._made(world, "invoices", "in_", {
-            "object": "invoice", "customer": page["customer"], "currency": page["currency"],
-            "status": "paid" if paid else "open", "total": total, "amount_due": total,
-            "amount_paid": total if paid else 0, "amount_refunded": 0,
-            "billing_reason": "subscription_create"})
+        invoice = self._invoice(world, customer=page["customer"], currency=page["currency"],
+                                total=total, paid=paid, reason="subscription_create")
         sub = self._made(world, "subscriptions", "sub_", {
             "object": "subscription", "customer": page["customer"],
             "status": "active" if paid else "incomplete",
@@ -757,12 +786,119 @@ class FakeStripe:
                 "id": "si_" + secrets.token_hex(8), "object": "subscription_item",
                 "price": dict(price), "quantity": 1, "current_period_start": now,
                 "current_period_end": until}]}})
-        invoice["subscription"] = sub["id"]
+        self._belongs(invoice, sub)
         page.update(status="complete", payment_status="paid" if paid else "unpaid",
                     subscription=sub["id"], invoice=invoice["id"], amount_total=total)
         page["total_details"]["amount_tax"] = tax
         return self.event(mode, "checkout.session.completed", self._page_view(page),
                           delivered=delivered)
+
+    # --- a subscription's later life ---------------------------------------------------
+
+    def _invoice(self, world: _World, *, customer: str, currency: str, total: int,
+                 paid: bool, reason: str) -> dict[str, Any]:
+        made = self._made(world, "invoices", "in_", {
+            "object": "invoice", "customer": customer, "currency": currency,
+            "status": "paid" if paid else "open", "total": total, "amount_due": total,
+            "amount_paid": total if paid else 0, "amount_remaining": 0 if paid else total,
+            "amount_refunded": 0, "billing_reason": reason, "attempt_count": 1,
+            "attempted": True, "next_payment_attempt": None, "parent": None})
+        made["hosted_invoice_url"] = f"https://invoice.stripe.com/i/{made['id']}"
+        return made
+
+    @staticmethod
+    def _belongs(invoice: dict[str, Any], sub: dict[str, Any]) -> None:
+        # API versions from 2025-03-31 on: no top-level `subscription`.
+        invoice["parent"] = {"type": "subscription_details", "quote_details": None,
+                             "subscription_details": {"subscription": sub["id"],
+                                                      "metadata": dict(sub["metadata"])}}
+
+    @staticmethod
+    def _owner_of(invoice: dict[str, Any]) -> str | None:
+        parent = invoice.get("parent") or {}
+        return (parent.get("subscription_details") or {}).get("subscription")
+
+    def sub_of_order(self, mode: str, order: str) -> dict[str, Any]:
+        """The subscription the payment page of this order number made."""
+        return self.worlds[mode].of("subscriptions")[self.page(mode, order)["subscription"]]
+
+    def renew(self, mode: str, sub_id: str, *, ok: bool = True, action: bool = False
+              ) -> list[dict[str, Any]]:
+        """A term ends. The subscription moves into its next one at once
+        and an invoice is written for it; the payment goes through (`ok`),
+        is turned down, or waits for the customer to confirm it with their
+        bank (`action`). Returns the notices Stripe would send, in order."""
+        world = self.worlds[mode]
+        sub = world.of("subscriptions")[sub_id]
+        if sub["status"] not in ("active", "past_due", "unpaid"):
+            raise AssertionError(f"a subscription that is {sub['status']} does not renew")
+        item = sub["items"]["data"][0]
+        every = item["price"]["recurring"]
+        days = {"day": 1, "week": 7, "month": 30, "year": 365}[every["interval"]]
+        item["current_period_start"] = item["current_period_end"]
+        item["current_period_end"] += days * 86400 * every["interval_count"]
+        paid = ok and not action
+        invoice = self._invoice(world, customer=sub["customer"], currency=sub["currency"],
+                                total=item["price"]["unit_amount"], paid=paid,
+                                reason="subscription_cycle")
+        self._belongs(invoice, sub)
+        sub["latest_invoice"] = invoice["id"]
+        if paid:
+            sub["status"] = "active"
+            kinds = ["invoice.paid"]
+        else:
+            if sub["status"] == "active":
+                sub["status"] = "past_due"
+            invoice["next_payment_attempt"] = int(self.clock()) + 3 * 86400
+            kinds = ["invoice.payment_action_required" if action
+                     else "invoice.payment_failed"]
+        return [self.event(mode, kind, dict(invoice)) for kind in kinds] \
+            + [self.event(mode, "customer.subscription.updated", dict(sub))]
+
+    def pays(self, mode: str, invoice_id: str) -> list[dict[str, Any]]:
+        """The customer pays an invoice on Stripe's page for it (or a retry
+        goes through). A subscription that was waiting for its latest
+        invoice is active again; one that has ended stays ended."""
+        world = self.worlds[mode]
+        invoice = world.of("invoices")[invoice_id]
+        if invoice["status"] != "open":
+            raise AssertionError(f"that invoice is {invoice['status']}: nobody can pay it")
+        invoice.update(status="paid", amount_paid=invoice["total"], amount_remaining=0,
+                       next_payment_attempt=None)
+        notices = [self.event(mode, "invoice.paid", dict(invoice))]
+        sub = world.of("subscriptions").get(self._owner_of(invoice) or "")
+        if sub is not None and sub["status"] in ("past_due", "unpaid") \
+                and sub["latest_invoice"] == invoice_id:
+            sub["status"] = "active"
+            notices.append(self.event(mode, "customer.subscription.updated", dict(sub)))
+        return notices
+
+    def gives_up(self, mode: str, sub_id: str, *, to: str = "canceled"
+                 ) -> list[dict[str, Any]]:
+        """Stripe's retries have run out, and the account's setting says
+        what then: end the subscription (`canceled`), mark it `unpaid`, or
+        leave it `past_due`."""
+        world = self.worlds[mode]
+        sub = world.of("subscriptions")[sub_id]
+        if sub["status"] != "past_due":
+            raise AssertionError(f"Stripe only gives up on one that is past due")
+        invoice = world.of("invoices")[sub["latest_invoice"]]
+        invoice["next_payment_attempt"] = None
+        if to == "past_due":
+            return []
+        sub["status"] = to
+        if to == "canceled":
+            sub.update(canceled_at=int(self.clock()), ended_at=int(self.clock()))
+            return [self.event(mode, "customer.subscription.deleted", dict(sub))]
+        return [self.event(mode, "customer.subscription.updated", dict(sub))]
+
+    def ends(self, mode: str, sub_id: str) -> dict[str, Any]:
+        """Somebody ends the subscription in Stripe's dashboard, now."""
+        world = self.worlds[mode]
+        sub = world.of("subscriptions")[sub_id]
+        sub.update(status="canceled", canceled_at=int(self.clock()),
+                   ended_at=int(self.clock()))
+        return self.event(mode, "customer.subscription.deleted", dict(sub))
 
     def clears(self, mode: str, session_id: str, *, ok: bool = True) -> dict[str, Any]:
         """Money that was on its way arrives (or does not)."""

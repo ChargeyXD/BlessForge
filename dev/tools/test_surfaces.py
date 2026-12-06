@@ -308,6 +308,11 @@ CONFIG = [pat(m, p) for m, p in (
     ("POST", "/api/config/pools/{node_id}/network"),
     ("GET", "/api/config/customers"), ("POST", "/api/config/customers/invite"),
     ("POST", "/api/config/customers/{user_id}/billing"), ("GET", "/api/config/orders"),
+    # Subscriptions (app/billing.py): the list, "compare with Stripe now",
+    # and more time for a late one.
+    ("GET", "/api/config/subscriptions"),
+    ("POST", "/api/config/subscriptions/{sub_id}/compare"),
+    ("POST", "/api/config/subscriptions/{sub_id}/more-time"),
     ("POST", "/api/config/allowances"), ("DELETE", "/api/config/allowances/{allowance_id}"),
     ("DELETE", "/api/config/allowances/{allowance_id}/server"),
     ("GET", "/api/config/unlock"), ("POST", "/api/config/unlock"),
@@ -367,10 +372,12 @@ OWN = [pat(m, p) for m, p in (
     ("POST", "/api/console/orders/{number}/pay"),
     ("POST", "/api/console/orders/{number}/cancel"),
     ("POST", "/api/console/orders/{number}/check"),
+    # What the caller's own subscriptions are waiting for, and "Pay now".
+    ("GET", "/api/console/billing"), ("POST", "/api/console/billing/{number}/pay"),
     ("GET", "/api/console/legal/{document}"))]
 signed_in = [r for r in at_console if r.permission != policy.PUBLIC]
-check("...and, signed in, a customer's own things and their orders: sixteen routes that "
-      "ask only for a session",
+check("...and, signed in, a customer's own things, their orders and what they owe: "
+      "eighteen routes that ask only for a session",
       sorted((r.method, r.pattern.pattern) for r in signed_in) == sorted(OWN)
       and all(r.permission == policy.ANY for r in signed_in),
       f"{[(r.method, r.pattern.pattern, r.permission) for r in signed_in]}")

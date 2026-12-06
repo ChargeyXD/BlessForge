@@ -16,6 +16,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+_LATE = ("brand", "order", "plan", "suspend", "delete", "signin")
+
 # name -> (what must appear in the body, what may appear anywhere)
 FIELDS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "signup": (("link",), ("brand", "link")),
@@ -25,6 +27,16 @@ FIELDS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "changed": ((), ("brand",)),
     "order": (("order",), ("brand", "order", "plan", "signin")),
     "order_failed": (("order",), ("brand", "order", "plan")),
+    # A late payer (app/billing.py). A mail that names a date has to keep
+    # it: the date is the whole point of the mail.
+    "payment_failed": (("suspend", "delete", "signin"), _LATE),
+    "payment_action": (("suspend", "delete", "signin"), _LATE),
+    "suspended": (("delete", "signin"), _LATE),
+    "last_warning": (("delete",), _LATE),
+    "more_time": (("delete",), _LATE),
+    "sub_ended": (("delete",), _LATE),
+    "paid_again": ((), ("brand", "order", "plan", "signin")),
+    "server_deleted": ((), ("brand", "order", "plan", "signin")),
 }
 LABELS = {
     "signup": "The link to finish making an account",
@@ -34,10 +46,20 @@ LABELS = {
     "changed": "The notice that a password was changed",
     "order": "The confirmation that an order was paid",
     "order_failed": "A paid order that could not be set up and was refunded",
+    "payment_failed": "A renewal payment failed: when the server stops, and how to pay",
+    "payment_action": "The bank wants the customer to confirm a renewal payment",
+    "suspended": "The server was suspended for a missed payment",
+    "last_warning": "The last warning before a suspended server is deleted",
+    "more_time": "You gave a late customer more time: the new dates",
+    "sub_ended": "A subscription ended at Stripe: when its server goes",
+    "paid_again": "A late payment arrived and everything is back",
+    "server_deleted": "A server was deleted because it was not paid for",
 }
 WORDS = {"brand": "the name mail is sent under", "link": "the one-time link",
          "signin": "the console's address", "order": "the order's number",
-         "plan": "the plan's name"}
+         "plan": "the plan's name",
+         "suspend": "when the server is suspended",
+         "delete": "when the server and its files are deleted"}
 
 _FINISH = ("Open this link to choose your password and finish:\n\n{link}\n\n"
            "It works once, for two days.\n\n"
@@ -88,6 +110,68 @@ BUILTIN: dict[str, dict[str, str]] = {
                  "charged. A refund usually takes a few working days to show on a "
                  "statement.\n\n"
                  "This was on our side, not yours, and we have been told about it.\n")},
+    "payment_failed": {
+        "subject": "Your {brand} payment did not go through",
+        "body": ("The payment for your server ({plan}, order {order}) did not go "
+                 "through.\n\n"
+                 "Nothing has changed yet, and the payment will be tried again. You can "
+                 "also pay now, or use another card, here:\n\n{signin}/\n\n"
+                 "If it is still unpaid on {suspend}, the server will be suspended: it "
+                 "stops, and cannot be started until the payment arrives.\n\n"
+                 "If it is still unpaid on {delete}, the server and all its files will "
+                 "be deleted.\n")},
+    "payment_action": {
+        "subject": "Your bank wants you to confirm your {brand} payment",
+        "body": ("Your bank wants you to confirm the payment for your server ({plan}, "
+                 "order {order}) before it lets it through.\n\n"
+                 "Sign in and choose \"Pay now\" to confirm it:\n\n{signin}/\n\n"
+                 "If it is still unpaid on {suspend}, the server will be suspended: it "
+                 "stops, and cannot be started until the payment arrives.\n\n"
+                 "If it is still unpaid on {delete}, the server and all its files will "
+                 "be deleted.\n")},
+    "suspended": {
+        "subject": "Your {brand} server has been suspended",
+        "body": ("Your server ({plan}, order {order}) has been suspended, because its "
+                 "payment is still missing. It has been stopped and cannot be started.\n\n"
+                 "Nothing has been deleted. Pay, and it can be started again at "
+                 "once:\n\n{signin}/\n\n"
+                 "If it is still unpaid on {delete}, the server and all its files will "
+                 "be deleted. You can still sign in and download your files until "
+                 "then.\n")},
+    "last_warning": {
+        "subject": "Last warning: your {brand} server will be deleted",
+        "body": ("Your server ({plan}, order {order}) is suspended because its payment "
+                 "is missing, and this is the last reminder.\n\n"
+                 "On {delete} the server and all its files, worlds and backups will be "
+                 "deleted. That cannot be undone.\n\n"
+                 "To keep it, pay before then. To leave, download what you want to "
+                 "keep before then:\n\n{signin}/\n")},
+    "more_time": {
+        "subject": "More time for your {brand} server",
+        "body": ("We have given your server ({plan}, order {order}) more time.\n\n"
+                 "It is suspended on {suspend} if it is still unpaid then, and on "
+                 "{delete} the server and all its files will be deleted.\n\n"
+                 "{signin}/\n")},
+    "sub_ended": {
+        "subject": "Your {brand} subscription has ended",
+        "body": ("The subscription for your server ({plan}, order {order}) has ended, "
+                 "and nothing more will be charged for it.\n\n"
+                 "The server is suspended from {suspend}. On {delete} the server and "
+                 "all its files will be deleted. Until then you can sign in and "
+                 "download what you want to keep:\n\n{signin}/\n\n"
+                 "If you did not expect this, please get in touch.\n")},
+    "paid_again": {
+        "subject": "Thank you: your {brand} payment arrived",
+        "body": ("The payment for your server ({plan}, order {order}) has arrived. "
+                 "Everything is as it was.\n\n"
+                 "If the server was suspended, you can start it again now:\n\n"
+                 "{signin}/\n")},
+    "server_deleted": {
+        "subject": "Your {brand} server has been deleted",
+        "body": ("Your server ({plan}, order {order}) was not paid for, and its time "
+                 "ran out. The server and its files have been deleted, its "
+                 "subscription has ended, and nothing more will be charged.\n\n"
+                 "You are welcome back any time:\n\n{signin}/\n")},
 }
 
 MAX_SUBJECT = 150

@@ -912,6 +912,56 @@ async def test_lifecycle():
     check("...unset, it follows auto-start, as before: an auto-start server is "
           "restarted after a crash", restarting)
 
+    # --- suspended: the panel says this server is not being paid for --------------
+    from agent import servers as agent_servers
+    from agent.containers import RuntimeError_
+    srv.crashes.clear()
+    if srv.running is None:
+        await sup.power(sid, "start")
+    srv.state = "running"
+    kept = sup.put(sid, {**srv.spec, "suspended": True})
+    check("the panel's word that a server is suspended is kept with its spec, and only "
+          "the literal word counts (a spec without it is not suspended)",
+          kept["suspended"] is True and srv.spec["suspended"] is True
+          and sup.put("dededede-0000-0000-0000-00000000000b",
+                      {"name": "Other", "port": 30501})["suspended"] is False, kept)
+    check("...being told does not stop it: that is the panel's to ask for",
+          srv.running is not None)
+    backoff, agent_servers.CRASH_BACKOFF = agent_servers.CRASH_BACKOFF, (0,)
+    events.sent.clear()
+    await sup._exited(srv, 1, {})
+    if srv.restart_task is not None:
+        await srv.restart_task
+    agent_servers.CRASH_BACKOFF = backoff
+    said = [d for k, u, d in events.sent if u == sid and k == "status"]
+    check("a suspended server that crashes is NOT started again by its machine, though "
+          "it restarts after a crash otherwise; its console says why",
+          srv.running is None and srv.state == "crashed"
+          and any("suspended" in str(d.get("error")) for d in said)
+          and any("suspended" in line for line in list(srv.console.lines)[-20:]),
+          (srv.state, said))
+    refusal = None
+    try:
+        await sup.power(sid, "start")
+    except RuntimeError_ as e:
+        refusal = e
+    check("...nor on request: a 409 that says so in a form the panel can read",
+          refusal is not None and refusal.status == 409
+          and refusal.extra.get("suspended") is True and srv.running is None, refusal)
+    try:
+        await sup.power(sid, "restart")
+        refusal = None
+    except RuntimeError_ as e:
+        refusal = e
+    check("...nor by a restart", refusal is not None and refusal.status == 409
+          and srv.running is None)
+    await sup.power(sid, "stop")
+    await sup.power(sid, "kill")
+    check("stopping and killing a suspended server are always allowed", srv.running is None)
+    sup.put(sid, {**srv.spec, "suspended": False})
+    await sup.power(sid, "start")
+    check("told it is paid for again, it starts", srv.running is not None)
+
 
 async def test_ports():
     section("4. ports another app holds: use whatever is free right now")

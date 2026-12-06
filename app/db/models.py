@@ -265,6 +265,11 @@ class Allowance(Base):
     # made in it and its customer is not shown it. Payment clears this and
     # the room is theirs; no payment and the hold is taken back.
     hold_until: Mapped[dt.datetime | None] = mapped_column(TS)
+    # Set: this room is SUSPENDED, because what pays for it is not being
+    # paid (app/billing.py). It still counts against the pool, so the server
+    # can come back the moment the payment does, but nothing in it can be
+    # started and nothing new can be made in it.
+    suspended_at: Mapped[dt.datetime | None] = mapped_column(TS)
 
 
 # --- capacity -------------------------------------------------------------------
@@ -372,10 +377,34 @@ class Subscription(Base):
     by its notices from then on. `status` is BlessForge's own word for it
     and what everything here reads; `stripe_status` is Stripe's, kept beside
     it for the owner. `current_period_end` is until when it is paid.
+
+    `status`: active; past_due (a payment was missed and the server still
+    runs); suspended (the server is stopped and cannot be started; its room
+    is kept); ending (its time is up and it is being taken down: there is
+    no way back from here); ended (over: the server and its room are gone);
+    failed (paid for, and no room could be found: refunded); cancelled
+    (refunded in full); pending (not used yet).
+
+    A subscription that is not being paid for has a clock (app/billing.py):
+    `unpaid_since` is the due date that was missed, and `suspend_at`,
+    `warn_at` and `delete_at` are worked out from it ONCE, stored, and told
+    to the customer. A date that was told does not move, whatever the
+    settings become. All four are set together and cleared together
+    (paying clears them; one that ended keeps them, as its history).
     """
     __tablename__ = "subscriptions"
     __table_args__ = (
-        CheckConstraint("mode IN ('test', 'live')", name="ck_subscriptions_mode"),)
+        CheckConstraint("mode IN ('test', 'live')", name="ck_subscriptions_mode"),
+        CheckConstraint(
+            "status IN ('pending', 'active', 'past_due', 'suspended', 'ending', 'ended', "
+            "'failed', 'cancelled')", name="ck_subscriptions_status"),
+        CheckConstraint(
+            "(unpaid_since IS NULL AND suspend_at IS NULL AND warn_at IS NULL "
+            "AND delete_at IS NULL) OR (unpaid_since IS NOT NULL AND suspend_at IS NOT NULL "
+            "AND warn_at IS NOT NULL AND delete_at IS NOT NULL "
+            "AND suspend_at <= warn_at AND warn_at <= delete_at)",
+            name="ck_subscriptions_clock"),
+        Index("ix_subscriptions_status", "status"))
     id: Mapped[int] = _pk()
     customer_id: Mapped[int] = mapped_column(
         BigID, ForeignKey("customers.id", ondelete="CASCADE"), nullable=False, index=True)
@@ -400,6 +429,25 @@ class Subscription(Base):
     allowance_id: Mapped[int | None] = mapped_column(
         BigID, ForeignKey("allowances.id", name="fk_subscriptions_allowance_id_allowances",
                           ondelete="SET NULL"))
+    # The clock of one that is not being paid for (see above).
+    unpaid_since: Mapped[dt.datetime | None] = mapped_column(TS)
+    suspend_at: Mapped[dt.datetime | None] = mapped_column(TS)
+    warn_at: Mapped[dt.datetime | None] = mapped_column(TS)
+    delete_at: Mapped[dt.datetime | None] = mapped_column(TS)
+    # Why: "failed" (the payment was turned down), "action" (the bank is
+    # waiting for the customer), "ended" (Stripe ended it unpaid).
+    unpaid_why: Mapped[str] = mapped_column(String(16), nullable=False, default="",
+                                            server_default="")
+    # What happened, and when.
+    suspended_at: Mapped[dt.datetime | None] = mapped_column(TS)
+    warned_at: Mapped[dt.datetime | None] = mapped_column(TS)
+    ended_at: Mapped[dt.datetime | None] = mapped_column(TS)
+    # Stripe's invoice that is waiting to be paid: where "Pay now" leads.
+    latest_invoice_id: Mapped[str | None] = mapped_column(String(64))
+    # When it was last compared with Stripe, and what the owner should know.
+    checked_at: Mapped[dt.datetime | None] = mapped_column(TS)
+    note: Mapped[str] = mapped_column(String(300), nullable=False, default="",
+                                      server_default="")
 
 
 class Order(Base):
@@ -536,6 +584,11 @@ class Server(Base):
     subdomain: Mapped[str | None] = mapped_column(String(63), unique=True)
     status: Mapped[str] = mapped_column(String(24), nullable=False, default="installing")
     auto_start: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # Set with its room's `suspended_at` (app/allowances.py `suspend`), in
+    # the same transaction: it is here as well so that the machine is told
+    # with everything else it is told about the server (`spec_of`), and
+    # refuses to start it by itself after a crash or a reboot.
+    suspended_at: Mapped[dt.datetime | None] = mapped_column(TS)
     created_at: Mapped[dt.datetime] = _created()
     updated_at: Mapped[dt.datetime] = mapped_column(TS, nullable=False, default=now,
                                                     onupdate=now)

@@ -159,6 +159,10 @@ RULES: list[Rule] = [
     _r("POST", "/api/console/orders/{number}/pay", ANY, doors=CONSOLE_ONLY),
     _r("POST", "/api/console/orders/{number}/cancel", ANY, doors=CONSOLE_ONLY),
     _r("POST", "/api/console/orders/{number}/check", ANY, doors=CONSOLE_ONLY),
+    # What the caller's own subscriptions are waiting for, and "Pay now"
+    # (app/billing.py).
+    _r("GET", "/api/console/billing", ANY, doors=CONSOLE_ONLY),
+    _r("POST", "/api/console/billing/{number}/pay", ANY, doors=CONSOLE_ONLY),
     _r("GET", "/api/console/legal/{document}", ANY, doors=CONSOLE_ONLY),
 
     # --- the node agents (node token, checked in the route) -------------
@@ -201,6 +205,9 @@ RULES: list[Rule] = [
     _r("POST", "/api/config/customers/invite", ADMIN, doors=CONFIG_ONLY),
     _r("POST", "/api/config/customers/{user_id}/billing", ADMIN, doors=CONFIG_ONLY),
     _r("GET", "/api/config/orders", ADMIN, doors=CONFIG_ONLY),
+    _r("GET", "/api/config/subscriptions", ADMIN, doors=CONFIG_ONLY),
+    _r("POST", "/api/config/subscriptions/{sub_id}/compare", ADMIN, doors=CONFIG_ONLY),
+    _r("POST", "/api/config/subscriptions/{sub_id}/more-time", ADMIN, doors=CONFIG_ONLY),
     _r("POST", "/api/config/allowances", ADMIN, doors=CONFIG_ONLY),
     _r("DELETE", "/api/config/allowances/{allowance_id}", ADMIN, doors=CONFIG_ONLY),
     _r("DELETE", "/api/config/allowances/{allowance_id}/server", ADMIN, doors=CONFIG_ONLY),

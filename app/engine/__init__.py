@@ -250,7 +250,23 @@ async def update_server(server_id: str, fields: dict) -> None:
     await (await _driver(server_id)).update_server(server_id, fields)
 
 
+async def refresh(server_id: str) -> None:
+    """Send the server's record, as it stands, to its machine again."""
+    await (await _driver(server_id)).update_server(server_id, {})
+
+
+# What stops a server may always be done; everything else starts one.
+_STOPS = ("stop", "kill")
+
+
 async def power(server_id: str, action: str, confirm: bool = False) -> None:
+    """Every start in the app comes through here (a person's, a schedule's,
+    a world swap's, a jar update's), so this is where a server that is not
+    being paid for is refused (app/billing.py). Its machine refuses too."""
+    if power_action(action) not in _STOPS:
+        from app import allowances
+        if await allowances.suspended(server_id):
+            raise EngineError(allowances.SUSPENDED, 409, {"error": "suspended"})
     drv = await _driver(server_id)
     if confirm:
         # Only a driver that knows about pools is told (the mock does not).
