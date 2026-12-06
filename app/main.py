@@ -53,6 +53,7 @@ from app import (
     plugins,
     properties,
     overrides,
+    paynotices,
     roulette,
     settings as bizsettings,
     specs,
@@ -124,6 +125,10 @@ async def _lifespan(_app: FastAPI):
     # fresh, in every process.
     await overrides.refresh()
     background.append(asyncio.create_task(overrides.run_forever()))
+    # Payment notices are applied by whichever process gets to one first,
+    # like mail: the one that faces the internet stores them, and either
+    # being up is enough for a payment to open its server.
+    background.append(asyncio.create_task(paynotices.run_forever()))
     if not config.REDIS_URL and house:
         background.append(asyncio.create_task(watcher.run_forever()))
         from app import history, schedules
@@ -5038,6 +5043,43 @@ async def account_reset_finish(request: Request, body: dict = Body(...)) -> Resp
     return JSONResponse({"ok": True}, headers={"Cache-Control": "no-store"})
 
 
+# --- where Stripe tells us what happened ----------------------------------------
+#
+# The one address here that is called by a machine that is not ours. It takes
+# no cookie and no request token: what proves the caller is the signature on
+# the body, checked in app/paynotices.py with the signing secret of the mode
+# in the path. It answers as soon as the notice is stored; applying it is the
+# worker's job. A caller that is refused is told nothing about why.
+
+_NOT_TAKEN = "That notice was not accepted."
+
+
+@app.post("/api/hooks/stripe/{mode}")
+async def stripe_notice(mode: str, request: Request) -> Response:
+    quiet = {"Cache-Control": "no-store"}
+    if mode not in paynotices.MODES:
+        return JSONResponse({"detail": _NOT_FOUND}, status_code=404, headers=quiet)
+    signature = request.headers.get("stripe-signature", "")
+    if not signature or len(signature) > 2048:
+        # Not from Stripe, whatever it is: refused before its body is read.
+        return JSONResponse({"detail": _NOT_TAKEN}, status_code=400, headers=quiet)
+    # The size is held to before anything is checked, and while reading: a
+    # length the caller declares is only what the caller says.
+    declared = request.headers.get("content-length", "")
+    if declared.isdigit() and int(declared) > paynotices.MAX_BYTES:
+        return JSONResponse({"detail": _NOT_TAKEN}, status_code=413, headers=quiet)
+    body = bytearray()
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > paynotices.MAX_BYTES:
+            return JSONResponse({"detail": _NOT_TAKEN}, status_code=413, headers=quiet)
+    try:
+        await paynotices.receive(mode, bytes(body), signature)
+    except paynotices.Refused as e:
+        return JSONResponse({"detail": _NOT_TAKEN}, status_code=e.status, headers=quiet)
+    return JSONResponse({"received": True}, headers=quiet)
+
+
 # --- where your account is signed in -----------------------------------------
 
 
@@ -6150,7 +6192,7 @@ async def config_payments(request: Request) -> dict:
     signing secret: whether each is in place."""
     _owner_only(request)
     return {**await stripelink.state(), "active": await bizsettings.get("stripe.mode"),
-            "unlock": await _unlock_state(request)}
+            "notices": await paynotices.status(), "unlock": await _unlock_state(request)}
 
 
 @app.post("/api/config/payments/{mode}/check")
@@ -6191,12 +6233,64 @@ async def config_payments_connect(mode: str, request: Request,
     account, endpoint = done["account"], done["endpoint"]
     words = (f"notice address {endpoint['did']}" if endpoint["ok"]
              else f"notice address not registered ({endpoint['why']})")
+    if endpoint["ok"] and endpoint["did"] in ("registered", "replaced"):
+        # Until a moment ago Stripe had nowhere to send this mode's notices
+        # (or sent them to an address whose secret is gone): ask for what
+        # the last few days held. Not being able to is no reason to fail.
+        try:
+            done["missed"] = await paynotices.missed(mode)
+        except stripeapi.StripeError as e:
+            done["missed"] = {"error": e.kind}
     # The log says which account and what was done. Never a key or a secret.
     await auth.audit(actor=actor["username"], action="config.payments",
                      detail=f"connected Stripe ({mode}): account "
                             f"{account['id'] if account else 'not readable'}; {words}",
                      ip=_client_ip(request))
     return JSONResponse({"ok": True, **done, "keys": await vault.status()})
+
+
+@app.get("/api/config/payments/notices")
+async def config_notices(request: Request, mode: str = "", state: str = "",
+                         before: int = 0) -> dict:
+    """The notices log, newest first: what Stripe told us and what became of
+    each. Which thing a notice was about, never what it said."""
+    _owner_only(request)
+    return {**await paynotices.listing(mode=mode or None, state=state or None,
+                                       before=before or None),
+            "status": await paynotices.status()}
+
+
+@app.post("/api/config/payments/notices/{notice_id}/again")
+async def config_notice_again(notice_id: int, request: Request) -> Response:
+    """Put a notice that was given up on back in the queue."""
+    actor = await _owner_unlocked(request, "run a payment notice again")
+    try:
+        view = await paynotices.again(notice_id)
+    except LookupError:
+        raise HTTPException(status_code=404, detail="No such notice.") from None
+    except paynotices.NotAgain as e:
+        return JSONResponse({"detail": str(e), "error": "not_again"}, status_code=409)
+    await auth.audit(actor=actor["username"], action="config.payments",
+                     detail=f"ran notice {view['event']} ({view['kind']}, {view['mode']}) again",
+                     ip=_client_ip(request))
+    return JSONResponse({"ok": True, "notice": view})
+
+
+@app.post("/api/config/payments/{mode}/missed")
+async def config_payments_missed(mode: str, request: Request) -> Response:
+    """Ask Stripe for notices that did not reach us: the ones it could not
+    deliver, and the last few days in full. Changes nothing at Stripe."""
+    actor = await _owner_unlocked(request, "ask Stripe for missed notices")
+    _stripe_mode(mode)
+    try:
+        got = await paynotices.missed(mode)
+    except stripeapi.StripeError as e:
+        return _stripe_refusal(e)
+    await auth.audit(actor=actor["username"], action="config.payments",
+                     detail=f"asked Stripe ({mode}) for missed notices: "
+                            f"{got['new']} new of {got['seen']} read",
+                     ip=_client_ip(request))
+    return JSONResponse({"ok": True, **got, "status": await paynotices.status()})
 
 
 # --- what is for sale: plans, prices and coupons (the owner, at config) -------------

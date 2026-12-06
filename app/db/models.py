@@ -471,11 +471,15 @@ class WebhookEvent(Base):
 
     The pair (provider, event_id) is what "once" rests on: a notice that
     arrives again finds its row. `state` goes received -> applied, ignored
-    (a kind nothing here acts on) or failed (given up on, for a person to
-    look at); only a received row is ever worked on. `claimed_until` is one
+    (nothing here acts on it) or failed (given up on, for a person to look
+    at); only a received row is ever worked on. `claimed_until` is one
     process saying "I am applying this" so two do not, and lapses if that
-    process dies. `payload` is what the provider sent, kept while it is of
-    use and then blanked: it holds names and addresses.
+    process dies. `subject` is whose business the notice is (the customer
+    at the provider, when it names one): two notices with the same subject
+    are never worked on at the same moment. `note` says why a row is where
+    it is: the last failure, or why there was nothing to do. `payload` is
+    what the provider sent, kept while it is of use and then blanked: it
+    holds names and addresses.
     """
     __tablename__ = "webhook_events"
     __table_args__ = (
@@ -502,13 +506,15 @@ class WebhookEvent(Base):
     # The thing it is about (a subscription, an invoice, a payment page).
     object_id: Mapped[str] = mapped_column(String(128), nullable=False, default="",
                                            server_default="")
+    subject: Mapped[str] = mapped_column(String(128), nullable=False, default="",
+                                         server_default="")
     payload: Mapped[dict | None] = mapped_column(JSONType)
     state: Mapped[str] = mapped_column(String(12), nullable=False, default="received",
                                        server_default="received")
     attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0,
                                           server_default="0")
-    error: Mapped[str] = mapped_column(String(300), nullable=False, default="",
-                                       server_default="")
+    note: Mapped[str] = mapped_column(String(300), nullable=False, default="",
+                                      server_default="")
     next_try_at: Mapped[dt.datetime | None] = mapped_column(TS)
     claimed_until: Mapped[dt.datetime | None] = mapped_column(TS)
     # When it reached applied, ignored or failed.

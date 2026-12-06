@@ -316,6 +316,9 @@ CONFIG = [pat(m, p) for m, p in (
     ("DELETE", "/api/config/keys/{name}"),
     ("GET", "/api/config/payments"), ("POST", "/api/config/payments/{mode}/check"),
     ("POST", "/api/config/payments/{mode}/connect"),
+    ("POST", "/api/config/payments/{mode}/missed"),
+    ("GET", "/api/config/payments/notices"),
+    ("POST", "/api/config/payments/notices/{notice_id}/again"),
     ("GET", "/api/config/plans"), ("POST", "/api/config/plans"),
     ("PUT", "/api/config/plans/{plan_id}"), ("DELETE", "/api/config/plans/{plan_id}"),
     ("PUT", "/api/config/plans/{plan_id}/prices"),
@@ -341,10 +344,12 @@ check("the config address has the RAM split, the customers and their allowances,
       and all(r.permission == policy.ADMIN and not r.scoped for r in at_config),
       f"{[(r.method, r.pattern.pattern) for r in at_config]}")
 open_there = [r for r in at_console if r.permission == policy.PUBLIC]
-check("the console alone has a customer's account before there is one: six open routes",
+NOTICE = "^/api/hooks/stripe/[^/]+$"
+check("the console alone has a customer's account before there is one: six open routes, "
+      "and a seventh that Stripe's payment notices come to",
       sorted(r.pattern.pattern for r in open_there) == sorted(
-          f"^/api/account/{tail}$" for tail in ("options", "signup", "link", "finish",
-                                                 "reset", "reset/finish"))
+          [f"^/api/account/{tail}$" for tail in ("options", "signup", "link", "finish",
+                                                  "reset", "reset/finish")] + [NOTICE])
       and [r.method for r in open_there].count("GET") == 1,
       f"{[(r.method, r.pattern.pattern) for r in open_there]}")
 OWN = [pat(m, p) for m, p in (
@@ -382,11 +387,20 @@ check("...so the split cannot be read or set from the panel, the console or home
           for d in ("panel", "console", "home", "dash", "support")))
 console_rules = [r for r in policy.RULES if "console" in r.doors]
 check("everything the console can call is signing in, a customer's account and own "
-      "things, those eight, or liveness",
+      "things, those eight, liveness, or the notice address",
       all(r.pattern.pattern.startswith(("^/api/auth/", "^/api/account/", "^/api/console/",
                                         "^/api/healthz"))
-          or (r.method, r.pattern.pattern) in SHARED for r in console_rules),
+          or (r.method, r.pattern.pattern) in SHARED + [("POST", NOTICE)]
+          for r in console_rules),
       f"{len(console_rules)} rules at the console")
+check("...and the notice address is the console's only: a POST, there, and nothing at "
+      "home or at a house address",
+      [(r.method, sorted(r.doors)) for r in policy.RULES if r.pattern.pattern == NOTICE]
+      == [("POST", ["console"])]
+      and all(policy.required(m, "/api/hooks/stripe/test", d)[0] == policy.DENY
+              for d in ("home", "panel", "config", "dash", "support")
+              for m in ("POST", "GET"))
+      and policy.required("GET", "/api/hooks/stripe/test", "console")[0] == policy.DENY)
 check("...and none of the account routes exists at home or at a house address",
       all(policy.required(m, f"/api/account/{tail}", d)[0] == policy.DENY
           for d in ("home", "panel", "config", "dash", "support")
@@ -437,9 +451,10 @@ check("of a server's routes, only the eight the console shares are loaded there:
 check("first-run setup is not reachable from the public process",
       "/api/auth/setup" not in api(public))
 check("what is left there is signing in, a customer's account and own things, those "
-      "eight, liveness and the status page",
+      "eight, liveness, the status page and the notice address",
       all(p.startswith(("/api/auth/", "/api/account/", "/api/console/", "/api/healthz",
-                        "/api/status")) or p in OPENED for p in api(public)),
+                        "/api/status")) or p in OPENED + ["/api/hooks/stripe/{mode}"]
+          for p in api(public)),
       ", ".join(api(public)))
 check("the private process keeps the panel whole",
       "/api/admin/users" in api(private) and "/api/agent/servers" in api(private))

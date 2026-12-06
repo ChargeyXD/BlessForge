@@ -997,8 +997,9 @@ What it does not do, so that nobody assumes it:
 
 Everything that decides what is sold, to whom and for how much is set at the
 **config** address, by the owner and nobody else. None of it needs a restart
-or a deploy. (Taking money is not built yet: plans can be made and priced, and
-the Stripe keys can be put in place ahead of time, but nothing can be bought.)
+or a deploy. (Taking money is being built: plans can be made and priced, Stripe
+can be connected and its payment notices are received and kept, but nothing
+can be bought yet.)
 
 **Two locks.** The config, dashboard and support addresses do nothing for an
 account without two-factor sign-in except offer to set it up, the owner's
@@ -1044,6 +1045,39 @@ slots for DNS and backup storage) are sealed with a key derived from
 `BLESSFORGE_SECRET` when they are saved, and no page or route gives one back:
 the screen shows that a key is in place, since when, and its last four
 characters. One set here stands in for its environment variable.
+
+**Payments.** Stripe has a test mode and a live mode, and each is connected
+on its own: save that mode's secret key under Keys, then press **Connect**,
+which asks for a new code. Connecting asks Stripe whose key it is and registers
+one address there for payment notices, the console's
+(`/api/hooks/stripe/test` or `/live`), for exactly the kinds of notice
+BlessForge acts on. The signing secret Stripe answers with goes straight into
+the sealed store; nobody copies it by hand and no page shows it. Connecting
+again when all is in order changes nothing, and repairs what is not (the
+address moved, the secret is gone, an earlier attempt was cut short) without
+ever leaving two addresses behind. A key that belongs to a different Stripe
+account is refused once anything has been made with the first. A restricted
+key works if it may manage webhook endpoints and read events.
+
+**Payment notices.** A browser is never believed about money: what opens,
+renews or takes back a server is a notice from Stripe. The address they come
+to is the one route here that is called by a machine that is not ours, so it
+takes nothing on trust. The body is capped in size, its signature is checked
+on the exact bytes with that mode's secret and must be less than five minutes
+old, and a notice that disagrees with its address about test or live is
+refused. A caller that is refused is told nothing about why. A notice is
+stored under Stripe's own id for it, so one delivered twice is one notice,
+and Stripe is answered at once. It is applied afterwards by a worker in
+every process: at most one notice per customer at a time, each tried again
+with growing pauses for about two days if it cannot be applied, then left as
+failed in the log on the Payments page, where the owner can run it again.
+Every hour Stripe is asked what it could not deliver, and after a new address
+is registered what the last three days held, so an outage on either side
+loses nothing. What a notice said holds names and addresses: it is in no page
+and no log line, and is blanked ninety days after the notice was dealt with.
+Stripe publishes the addresses its notices come from; limiting the notice
+address to them at the proxy is a sound extra, and not what BlessForge relies
+on.
 
 **Staff.** Billing and support staff are made at config and nowhere else. A
 new one gets a password the program makes up, shown to the owner once: it has
@@ -1494,7 +1528,15 @@ be handed. `test_config.py`, `test_catalogue.py`, `test_site.py` and
 `test_staff.py` hold the config address to its rules: the unlock and the codes,
 prices that are never edited, the floor under every discount, sealed keys,
 mail texts, legal versions published eight at once, and that an admin, billing
-staff, support staff and a customer cannot change a price from any address. CI also runs the pools on a real kernel (`dev/tools/live_pools.py`:
+staff, support staff and a customer cannot change a price from any address.
+`test_stripeapi.py`, `test_stripelink.py` and `test_paynotices.py` are the
+payment side, against a stand-in Stripe (`dev/tools/_fakestripe.py`) that can
+be told to fail, hang up or answer twice: requests that are never sent twice
+by mistake, keys that reach no log, the signature check held against values
+made with Stripe's own library, one notice address per mode whatever goes
+wrong while connecting, every way a forged notice is turned away, and six
+workers applying thirty-six notices exactly once each with never two of one
+customer in flight. CI also runs the pools on a real kernel (`dev/tools/live_pools.py`:
 the installer as root, the agent's own code, containers that really take
 memory, and Linux made to choose who gives way). And it runs two customers
 side by side for real (`dev/tools/live_soldnet.py`: the firewall installer as

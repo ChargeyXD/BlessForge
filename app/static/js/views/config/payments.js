@@ -11,14 +11,25 @@
    Looking is free. Asking Stripe again needs the session
    unlocked; connecting needs a fresh code of its own, because
    it stores a secret (app/stripelink.py).
+
+   Below the two connections is the NOTICES LOG: every notice
+   Stripe sent, what kind, about which thing, and what became
+   of it. Never what it said: that holds names and addresses
+   and stays on the server (app/paynotices.py).
    ============================================================ */
 
 import {
-  h, api, mount, page, card, sub, note, facts, button, state, formDialog, change, ago,
-  toast, toastError,
+  h, api, mount, page, card, sub, note, facts, table, actions, button, state, field,
+  selectInput, formDialog, change, ago, day, plural, toast, toastError,
 } from './kit.js';
 
 const NAMES = { test: 'Test mode', live: 'Live mode' };
+const SHORT = { test: 'Test', live: 'Live' };
+/* A notice's state, in the owner's words. */
+const BECAME = {
+  received: ['waiting', 'info'], applied: ['applied', 'ok'],
+  ignored: ['nothing to do', 'ghost'], failed: ['failed', 'bad'],
+};
 
 /* What the last connect in this visit could not do, per mode: shown on the
    card until the next attempt, since a toast is gone in a moment. */
@@ -92,6 +103,111 @@ function modeCard(m, active, repaint) {
   said[m.mode] ? note(said[m.mode], 'warn') : null);
 }
 
+/* --- the notices log ---------------------------------------------- */
+
+function became(n) {
+  const again = n.state === 'received' && n.attempts > 0;
+  const [word, tone] = BECAME[n.state] || [n.state, ''];
+  const under = again && n.next_try_at
+    ? `${n.note || 'not applied'}; next try ${n.next_try_at * 1000 > Date.now()
+      ? `at ${day(n.next_try_at)}` : 'now'}`
+    : n.note;
+  return h('div.cf-two',
+    h('span', again ? state(`trying again, ${plural(n.attempts, 'try', 'tries')} so far`, 'warn')
+      : state(word, tone)),
+    under ? h('span.cf-under', under) : null);
+}
+
+function heard(mode, counts, connected, missed) {
+  const asked = counts.asked;
+  return h('span.cf-states',
+    counts.failed ? state(`${counts.failed} failed`, 'bad') : null,
+    counts.waiting ? state(`${counts.waiting} waiting`, counts.retrying ? 'warn' : 'info') : null,
+    !counts.failed && !counts.waiting ? state('nothing waiting', 'ok') : null,
+    h('span.cf-under', counts.last_received
+      ? `Last notice ${ago(counts.last_received)}.` : 'No notice yet.',
+    asked ? (asked.error ? ` Stripe could not be asked ${ago(asked.at)}.`
+      : ` Stripe was last asked ${ago(asked.at)}.`) : ''),
+    connected ? button('Ask for missed notices', () => missed(mode), { kind: 'ghost' }) : null);
+}
+
+function noticesCard(data) {
+  const connected = Object.fromEntries(
+    data.modes.map((m) => [m.mode, m.key && m.notice_secret]));
+  const filter = { mode: '', state: '' };
+  const summary = h('div');
+  const list = h('div');
+  let shown = [];
+  let next = null;
+
+  const load = async (older) => {
+    const params = new URLSearchParams();
+    if (filter.mode) params.set('mode', filter.mode);
+    if (filter.state) params.set('state', filter.state);
+    if (older && next) params.set('before', String(next));
+    const answer = await api.get(`/api/config/payments/notices?${params}`);
+    shown = older ? shown.concat(answer.notices) : answer.notices;
+    next = answer.more ? answer.next : null;
+    mount(summary, facts(Object.keys(NAMES).map((mode) => [
+      NAMES[mode], heard(mode, answer.status.modes[mode], connected[mode], missed)])));
+    mount(list,
+      table(['When', 'Notice', 'What became of it', ''],
+        shown.map((n) => [
+          h('div.cf-two',
+            h('span.cf-when', { title: day(n.received_at) }, ago(n.received_at)),
+            h('span.cf-under', SHORT[n.mode] || n.mode)),
+          about(n),
+          became(n),
+          actions(n.can_run_again ? button('Run again', () => runAgain(n)) : null),
+        ]),
+        filter.mode || filter.state ? 'Nothing matches.'
+          : 'No notices yet. They appear here as soon as Stripe has something to report.'),
+      next ? h('p.cf-sub', button('Show older', () => load(true).catch(toastError),
+        { kind: 'ghost' })) : null);
+  };
+  const reload = () => load(false).catch(toastError);
+
+  async function missed(mode) {
+    try {
+      const answer = await change(() => api.post(`/api/config/payments/${mode}/missed`, {}));
+      toast(answer.new ? `Stripe had ${plural(answer.new, 'notice')} we did not`
+        : 'Nothing was missed', 'ok');
+      reload();
+    } catch (e) { toastError(e); }
+  }
+
+  async function runAgain(n) {
+    try {
+      await change(() => api.post(`/api/config/payments/notices/${n.id}/again`, {}));
+      toast('Back in the queue', 'ok');
+      reload();
+    } catch (e) { toastError(e); }
+  }
+
+  const which = selectInput('', [['', 'Both modes'], ['test', 'Test'], ['live', 'Live']]);
+  const what = selectInput('', [['', 'Everything'], ['failed', 'Failed'],
+    ['received', 'Waiting'], ['applied', 'Applied'], ['ignored', 'Nothing to do']]);
+  which.addEventListener('change', () => { filter.mode = which.value; reload(); });
+  what.addEventListener('change', () => { filter.state = what.value; reload(); });
+
+  const built = card({
+    icon: 'log', title: 'Payment notices',
+    actions: [button('Refresh', reload, { kind: 'ghost' })],
+  },
+  sub('Each notice is checked, stored and then applied. One that cannot be applied is '
+    + 'tried again for about two days, then left here as failed. What a notice said is '
+    + `not shown, and is cleared ${data.notices.keep_days} days after it was dealt with.`),
+  summary,
+  h('div.cf-filters', field('Mode', which), field('State', what)),
+  list);
+  return load(false).then(() => built);
+}
+
+/* The kind of notice; under it the thing it is about and Stripe's id for the
+   notice itself, which is what to search for at Stripe. */
+const about = (n) => h('div.cf-two', h('span', h('code.cf-hint', n.kind)),
+  h('span.cf-under.cf-mono', [n.about, n.event].filter(Boolean).join(' \u00b7 ')));
+
 export async function paymentsTab(body, repaint) {
   const data = await api.get('/api/config/payments');
   mount(body, page('Payments',
@@ -99,6 +215,7 @@ export async function paymentsTab(body, repaint) {
     + 'Stripe\'s own pages; what reaches this program is a signed notice of what '
     + 'happened, sent to the address shown here.',
     ...data.modes.map((m) => modeCard(m, data.active, repaint)),
+    await noticesCard(data),
     card({ icon: 'key', title: 'How the two are kept apart' },
       sub('Nothing made in test exists in live. Each mode has its own key, its own '
         + 'address for notices and its own signing secret, and a notice marked for one '

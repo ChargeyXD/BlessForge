@@ -137,6 +137,9 @@ RULES: list[Rule] = [
     _r("POST", "/api/account/finish", PUBLIC, doors=CONSOLE_ONLY),
     _r("POST", "/api/account/reset", PUBLIC, doors=CONSOLE_ONLY),
     _r("POST", "/api/account/reset/finish", PUBLIC, doors=CONSOLE_ONLY),
+    # Stripe's notices (app/paynotices.py). No session to check: the proof
+    # is the signature on the body, and it is the route that checks it.
+    _r("POST", "/api/hooks/stripe/{mode}", PUBLIC, doors=CONSOLE_ONLY),
 
     # --- the console: a customer's allowances, and making a server in one
     # (the routes look everything up as the caller's own) ----------------
@@ -204,6 +207,9 @@ RULES: list[Rule] = [
     _r("GET", "/api/config/payments", ADMIN, doors=CONFIG_ONLY),
     _r("POST", "/api/config/payments/{mode}/check", ADMIN, doors=CONFIG_ONLY),
     _r("POST", "/api/config/payments/{mode}/connect", ADMIN, doors=CONFIG_ONLY),
+    _r("POST", "/api/config/payments/{mode}/missed", ADMIN, doors=CONFIG_ONLY),
+    _r("GET", "/api/config/payments/notices", ADMIN, doors=CONFIG_ONLY),
+    _r("POST", "/api/config/payments/notices/{notice_id}/again", ADMIN, doors=CONFIG_ONLY),
     # What is for sale (app/catalogue.py): plans, their prices, coupons.
     _r("GET", "/api/config/plans", ADMIN, doors=CONFIG_ONLY),
     _r("POST", "/api/config/plans", ADMIN, doors=CONFIG_ONLY),

@@ -164,14 +164,16 @@ class FakeStripe:
     # --- notices --------------------------------------------------------------------
 
     def event(self, mode: str, kind: str, obj: dict[str, Any], *, event_id: str | None = None,
-              created: float | None = None) -> dict[str, Any]:
-        """An event as Stripe would build it for this account and mode."""
+              created: float | None = None, delivered: bool = False) -> dict[str, Any]:
+        """An event as Stripe would build it for this account and mode. It
+        counts as not yet delivered (`pending_webhooks` 1) unless said."""
         world = self.worlds[mode]
         version = next((e.get("api_version") for e in world.endpoints.values()
                         if e.get("api_version")), None) or "2026-11-18.endive"
         event = {"id": event_id or "evt_" + secrets.token_hex(12), "object": "event",
                  "api_version": version, "created": int(created or self.clock()),
-                 "data": {"object": obj}, "livemode": world.live, "pending_webhooks": 1,
+                 "data": {"object": obj}, "livemode": world.live,
+                 "pending_webhooks": 0 if delivered else 1,
                  "request": {"id": None, "idempotency_key": None}, "type": kind}
         world.events.append(event)
         return event
@@ -277,6 +279,44 @@ class FakeStripe:
         parts = [p for p in path.split("/") if p][1:]          # after "v1"
         if parts == ["account"] and method == "GET":
             return self._may(key, "account:read") or self._ok(dict(world.account))
+
+        if parts[:1] == ["events"] and method == "GET":
+            # https://docs.stripe.com/api/events/list: newest first, thirty
+            # days back, `delivery_success=false` for what is still pending
+            # or was given up on.
+            refused = self._may(key, "events:read")
+            if refused:
+                return refused
+            if len(parts) == 2:
+                found = next((e for e in world.events if e["id"] == parts[1]), None)
+                if found is None:
+                    return self._error(404, f"No such event: '{parts[1]}'",
+                                       code="resource_missing", param="id")
+                return self._ok(found)
+            horizon = self.clock() - 30 * 86400
+            rows = [e for e in world.events if e["created"] >= horizon]
+            rows.sort(key=lambda e: (e["created"], world.events.index(e)), reverse=True)
+            since = asked.get("created") if isinstance(asked.get("created"), dict) else {}
+            if "gte" in since:
+                rows = [e for e in rows if e["created"] >= int(since["gte"])]
+            if "delivery_success" in asked:
+                want = asked["delivery_success"] == "true"
+                rows = [e for e in rows if (e["pending_webhooks"] == 0) == want]
+            if "types" in asked:
+                if len(asked["types"]) > 20:
+                    return self._error(400, "Too many values for `types`: at most 20.",
+                                       param="types")
+                rows = [e for e in rows if e["type"] in asked["types"]]
+            after = asked.get("starting_after")
+            if after:
+                at = next((i for i, e in enumerate(rows) if e["id"] == after), None)
+                if at is None:
+                    return self._error(404, f"No such event: '{after}'",
+                                       code="resource_missing", param="starting_after")
+                rows = rows[at + 1:]
+            limit = max(1, min(int(asked.get("limit", 10)), 100))
+            return self._ok({"object": "list", "data": rows[:limit],
+                             "has_more": len(rows) > limit, "url": "/v1/events"})
 
         if parts[:1] == ["webhook_endpoints"]:
             write = method in ("POST", "DELETE")

@@ -11,8 +11,8 @@ always kept with its mode.
 just enough to say "seen". A payment notice has to be more than seen: it is
 stored when it arrives and applied afterwards, by whichever process gets to
 it, with retries. So the row gains what that takes (a state, the content,
-tries, a claim), and `processed_at` gets the name of what it has always
-recorded: when the notice was received.
+whose business it is, tries, a claim), and `processed_at` gets the name of
+what it has always recorded: when the notice was received.
 
 Nothing that exists changes meaning. A notice that was recorded before had
 been dealt with, and stays so. (No code has ever written one.)
@@ -63,12 +63,14 @@ def upgrade() -> None:
                                    server_default=''))
         batch.add_column(sa.Column('object_id', sa.String(length=128), nullable=False,
                                    server_default=''))
+        batch.add_column(sa.Column('subject', sa.String(length=128), nullable=False,
+                                   server_default=''))
         batch.add_column(sa.Column('payload', _JSON, nullable=True))
         batch.add_column(sa.Column('state', sa.String(length=12), nullable=False,
                                    server_default='received'))
         batch.add_column(sa.Column('attempts', sa.Integer(), nullable=False,
                                    server_default='0'))
-        batch.add_column(sa.Column('error', sa.String(length=300), nullable=False,
+        batch.add_column(sa.Column('note', sa.String(length=300), nullable=False,
                                    server_default=''))
         batch.add_column(sa.Column('next_try_at', _TS, nullable=True))
         batch.add_column(sa.Column('claimed_until', _TS, nullable=True))
@@ -93,9 +95,9 @@ def downgrade() -> None:
     with op.batch_alter_table('webhook_events') as batch:
         batch.drop_constraint('ck_webhook_events_state', type_='check')
         batch.drop_constraint('ck_webhook_events_mode', type_='check')
-        for column in ('done_at', 'claimed_until', 'next_try_at', 'error', 'attempts',
-                       'state', 'payload', 'object_id', 'api_version', 'occurred_at',
-                       'mode'):
+        for column in ('done_at', 'claimed_until', 'next_try_at', 'note', 'attempts',
+                       'state', 'payload', 'subject', 'object_id', 'api_version',
+                       'occurred_at', 'mode'):
             batch.drop_column(column)
         batch.alter_column('received_at', new_column_name='processed_at',
                            existing_type=_TS, existing_nullable=False,

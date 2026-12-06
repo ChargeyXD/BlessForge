@@ -216,8 +216,10 @@ async def run():
         def reached_by(name, door):
             return reach.get((name, door), set())
 
+        # The address Stripe's notices come to is open to any caller and
+        # believes none of them: what it takes is decided by a signature.
         auth_only = lambda hits: all(p.startswith(("/api/auth/", "/api/account/",  # noqa: E731
-                                                   "/api/console/"))
+                                                   "/api/console/", "/api/hooks/stripe/"))
                                      or p == "/api/healthz" for _, p in hits)
         check("a customer reaches only signing in, their own account and their own "
               "things, at the console -- and no server that is not theirs",

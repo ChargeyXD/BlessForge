@@ -334,6 +334,10 @@ def verify(payload: bytes, header: Any, secret: str, *, now: float | None = None
     being replaced; any one matching is enough. A signature older (or
     newer) than `tolerance` is refused even if it is right, so a notice
     somebody recorded cannot be played back later.
+
+    Stripe adds other entries as it pleases (`v0` on test notices, and
+    `secret`, `destination` and `payload` to help with debugging). None of
+    them is signed, so none of them is read: only `t` and `v1` count.
     """
     if not isinstance(header, str) or not header or len(header) > 2048:
         raise BadSignature("missing")

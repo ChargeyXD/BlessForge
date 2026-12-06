@@ -75,7 +75,7 @@ _connecting: dict[str, asyncio.Lock] = {}
 
 # Kinds of reference there is one of per mode; everything else is one per
 # thing of ours (a customer, a price) and means business has been done.
-_ONE_PER_MODE = ("account", "webhook_endpoint")
+_ONE_PER_MODE = ("account", "webhook_endpoint", "catchup")
 
 
 class LinkError(Exception):

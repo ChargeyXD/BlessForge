@@ -1358,7 +1358,8 @@ html .sec-head h2,html .adm-title{font-family:var(--brush);text-transform:none;l
   max-width:var(--measure);line-height:1.5}
 .cf-nothing{margin:0;color:var(--faint);font-size:var(--fs-text)}
 .cf-two{display:grid;gap:2px;min-width:0}
-.cf-under{display:block;font-size:var(--fs-note);color:var(--faint);font-weight:400}
+.cf-under{display:block;font-size:var(--fs-note);color:var(--faint);font-weight:400;
+  overflow-wrap:anywhere}
 .cf-states{display:inline-flex;flex-wrap:wrap;gap:var(--sp-2);align-items:center;
   max-width:100%}
 /* A long value in the row (an address, an id) breaks inside its own chip
