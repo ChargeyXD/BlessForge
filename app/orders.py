@@ -792,6 +792,26 @@ async def _named(mode: str, kind: str, local_id: Any, make) -> str:
     return str(made["id"])
 
 
+async def price_at_stripe(mode: str, *, plan: dict[str, Any], price: dict[str, Any],
+                         inclusive: bool) -> str:
+    """What this price of this plan is called at Stripe, making it there
+    (and its plan's product) the first time it is needed. Whether a price
+    has tax in it is fixed on Stripe's copy when the copy is made, so each
+    way of showing it has a copy of its own."""
+    product = await _named(mode, "product", plan["id"], lambda: stripeapi.post(
+        mode, "/v1/products",
+        {"name": plan["name"], "metadata": {"blessforge_plan": plan["code"]}},
+        once=f"bf:{mode}:product:{plan['id']}"))
+    copy = f"{price['id']}:{'in' if inclusive else 'ex'}"
+    return await _named(mode, "price", copy, lambda: stripeapi.post(
+        mode, "/v1/prices",
+        {"product": product, "currency": price["currency"],
+         "unit_amount": int(price["amount_minor"]), "recurring": _interval(price["term"]),
+         "tax_behavior": "inclusive" if inclusive else "exclusive",
+         "metadata": {"blessforge_price": str(price["id"])}},
+        once=f"bf:{mode}:price:{copy}"))
+
+
 async def _page(order_id: int, *, email: str, conf: dict[str, Any]) -> str:
     """The address of Stripe's payment page for this order, asking Stripe
     to make it (and the customer, the product, the price and the discount
@@ -829,20 +849,10 @@ async def _page(order_id: int, *, email: str, conf: dict[str, Any]) -> str:
         mode, "/v1/customers",
         {"email": email, "metadata": {"blessforge_customer": str(cust_id)}},
         once=f"bf:{mode}:customer:{cust_id}"))
-    product = await _named(mode, "product", plan_id, lambda: stripeapi.post(
-        mode, "/v1/products",
-        {"name": plan_name, "metadata": {"blessforge_plan": plan_code}},
-        once=f"bf:{mode}:product:{plan_id}"))
-    # Whether a price has tax in it is fixed on Stripe's copy when the copy
-    # is made, so each way of showing it has a copy of its own.
-    copy = f"{price_id}:{'in' if inclusive else 'ex'}"
-    stripe_price = await _named(mode, "price", copy, lambda: stripeapi.post(
-        mode, "/v1/prices",
-        {"product": product, "currency": currency, "unit_amount": amount,
-         "recurring": _interval(term),
-         "tax_behavior": "inclusive" if inclusive else "exclusive",
-         "metadata": {"blessforge_price": str(price_id)}},
-        once=f"bf:{mode}:price:{copy}"))
+    stripe_price = await price_at_stripe(
+        mode, plan={"id": plan_id, "name": plan_name, "code": plan_code},
+        price={"id": price_id, "amount_minor": amount, "currency": currency, "term": term},
+        inclusive=inclusive)
     asked: dict[str, Any] = {
         "mode": "subscription", "customer": customer, "client_reference_id": number,
         "line_items": [{"price": stripe_price, "quantity": 1}],

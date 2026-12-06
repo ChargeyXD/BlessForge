@@ -107,13 +107,13 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import or_, select, text
+from sqlalchemy import func, or_, select, text
 from sqlalchemy.orm import aliased
 
 from app import (accounts, allowances, auth, catalogue, db, mail, paynotices, settings,
                  stripeapi, stripelink, surfaces, throttle)
-from app.db.models import (Allowance, Customer, InvoiceCopy, Order, Server, Subscription,
-                           User, now as _utcnow)
+from app.db.models import (Allowance, Customer, InvoiceCopy, Order, PlanChange, Server,
+                           Subscription, User, now as _utcnow)
 from app.stripeapi import StripeError
 
 log = logging.getLogger("blessforge.billing")
@@ -271,6 +271,12 @@ async def _about(s, sub: Subscription, *, lock: bool = False) -> _About:
         # Its room went back when it was cancelled; its server may be kept.
         server = await _kept(s, sub.id, lock=lock)
     snap = order.plan if order is not None and isinstance(order.plan, dict) else {}
+    # A plan change that took effect (app/planchange.py) says what it is on now.
+    now = (await s.execute(select(PlanChange.plan).where(
+        PlanChange.subscription_id == sub.id, PlanChange.state.in_(("applying", "done")))
+        .order_by(PlanChange.id.desc()).limit(1))).scalar_one_or_none()
+    if isinstance(now, dict):
+        snap = now
     return _About(number=order.number if order is not None else f"#{sub.id}",
                   plan=str(snap.get("name") or ""), email=user.email if user else None,
                   room=room, server=server)
@@ -541,33 +547,43 @@ async def settle(sub_id: int, *, why: str | None = None, now: float | None = Non
 
 
 async def _settle(sub_id: int, why: str | None, stamp: float, take_down: bool = True) -> str:
+    out, theirs = await _settle_one(sub_id, why, stamp, take_down)
+    # What became of a change of its plan (app/planchange.py) is decided by
+    # the same look.
+    from app import planchange
+    await planchange.follow(sub_id, theirs, stamp)
+    return out
+
+
+async def _settle_one(sub_id: int, why: str | None, stamp: float, take_down: bool
+                      ) -> tuple[str, dict[str, Any] | None]:
     async with db.session() as s:
         sub = await s.get(Subscription, sub_id)
         if sub is None:
-            return "gone"
+            return "gone", None
         status, mode, theirs_id = sub.status, sub.mode, sub.stripe_subscription_id
     if status == "ending":
-        return await _end(sub_id, stamp) if take_down else status
+        return (await _end(sub_id, stamp) if take_down else status), None
     if status == "cancelled":
         out = await _keep(sub_id, stamp)
-        return await _end(sub_id, stamp) if out == "ending" and take_down else out
+        return (await _end(sub_id, stamp) if out == "ending" and take_down else out), None
     if status not in LIVING or not theirs_id:
-        return status
+        return status, None
     theirs = await stripeapi.get(mode, f"/v1/subscriptions/{stripeapi.ident(theirs_id)}")
     said = str(theirs.get("status") or "")
     if said in ("active", "trialing"):
-        return await _paid(sub_id, theirs, stamp)
+        return await _paid(sub_id, theirs, stamp), theirs
     if said in ("past_due", "unpaid"):
         out = await _unpaid(sub_id, theirs, stamp, why=why, over=False)
     elif said == "canceled" and status == "active" and await _paid_up(mode, theirs):
-        return await _lapse(sub_id, theirs, stamp)
+        return await _lapse(sub_id, theirs, stamp), theirs
     elif said in ("canceled", "incomplete_expired"):
         out = await _unpaid(sub_id, theirs, stamp, why="ended", over=True)
     else:
-        return await _odd(sub_id, said)
+        return await _odd(sub_id, said), theirs
     if out == "ending" and take_down:
-        return await _end(sub_id, stamp)
-    return out
+        return await _end(sub_id, stamp), theirs
+    return out, theirs
 
 
 def _ends(theirs: dict[str, Any], until: float | None) -> float | None:
@@ -592,7 +608,13 @@ async def _paid_up(mode: str, theirs: dict[str, Any]) -> bool:
     if not invoice_id:
         return True
     invoice = await stripeapi.get(mode, f"/v1/invoices/{stripeapi.ident(invoice_id)}")
-    return invoice.get("status") not in ("open", "uncollectible")
+    if invoice.get("status") not in ("open", "uncollectible"):
+        return True
+    # The charge of an upgrade that never took effect (app/planchange.py) is
+    # not a term left unpaid: what was paid for was had.
+    async with db.session() as s:
+        return (await s.execute(select(PlanChange.id).where(
+            PlanChange.invoice_id == invoice_id[:64]).limit(1))).first() is not None
 
 
 async def _odd(sub_id: int, said: str) -> str:
@@ -1119,6 +1141,9 @@ async def _claim(stamp: float, limit: int = 20, warn_days: int = 0) -> list[int]
             & (S.warn_at < S.delete_at),
             (S.status == "active") & S.cancel_at_period_end & (S.ends_at <= at),
             (S.status == "cancelled") & S.id.in_(kept_due),
+            # A plan change waiting for a renewal that has come (app/planchange.py).
+            S.status.in_(LIVING) & S.id.in_(select(PlanChange.subscription_id).where(
+                PlanChange.state == "waiting", PlanChange.applies_at <= at)),
             S.status.in_(LIVING) & or_(S.checked_at.is_(None), S.checked_at < daily),
         )).order_by(S.id).limit(limit)
     async with db.session() as s:
@@ -1160,6 +1185,8 @@ async def sweep(now: float | None = None) -> dict[str, int]:
                       type(e).__name__)
     out["running"] = await _enforce(stamp)
     await _stuck(stamp)
+    from app import planchange
+    await planchange.sweep(stamp)
     return out
 
 
@@ -1213,6 +1240,14 @@ async def run_forever() -> None:
 # --- what the customer is shown ----------------------------------------------------------
 
 _Kept = aliased(Server)
+_Now = aliased(PlanChange)          # the change that decides what it is on now
+_Next = aliased(PlanChange)         # the change being paid for, or waiting for the renewal
+
+
+def _change_id(states: tuple[str, ...]):
+    return select(func.max(PlanChange.id)).where(
+        PlanChange.subscription_id == Subscription.id, PlanChange.state.in_(states)) \
+        .correlate(Subscription).scalar_subquery()
 
 
 @dataclass
@@ -1223,12 +1258,19 @@ class _Row:
     room: Allowance | None
     server_name: str | None
     kept: Server | None
+    now: PlanChange | None = None
+    next: PlanChange | None = None
 
 
 def _view(row: _Row, now: float | None = None) -> dict[str, Any]:
+    from app import planchange
     stamp = clock() if now is None else now
     sub, order, room = row.sub, row.order, row.room
     snap = order.plan if order is not None and isinstance(order.plan, dict) else {}
+    terms = None if order is None else (order.list_minor, order.currency, order.term)
+    if row.now is not None:
+        snap = row.now.plan if isinstance(row.now.plan, dict) else snap
+        terms = (row.now.list_minor, row.now.currency, row.now.term)
     late = sub.unpaid_since is not None and sub.status in ("past_due", "suspended", "ending")
     living = sub.status in LIVING and bool(sub.stripe_subscription_id)
     ends = db.epoch(sub.ends_at) if sub.status == "active" and sub.cancel_at_period_end \
@@ -1238,10 +1280,10 @@ def _view(row: _Row, now: float | None = None) -> dict[str, Any]:
         "order": order.number if order is not None else None,
         "plan": str(snap.get("name") or ""), "status": sub.status,
         "test": sub.mode == "test",
-        # What each renewal costs, before tax, as it was sold.
-        "price": None if order is None else {
-            "minor": int(order.list_minor), "currency": order.currency, "term": order.term,
-            "decimals": catalogue.CURRENCIES.get(order.currency, (2, 0))[0]},
+        # What each renewal costs, before tax, as it was sold (or changed to).
+        "price": None if terms is None else {
+            "minor": int(terms[0]), "currency": terms[1], "term": terms[2],
+            "decimals": catalogue.CURRENCIES.get(terms[1], (2, 0))[0]},
         "paid_until": None if late else db.epoch(sub.current_period_end),
         # Set to end on this date, as its customer (or somebody at Stripe) asked.
         "ends_at": ends,
@@ -1250,6 +1292,12 @@ def _view(row: _Row, now: float | None = None) -> dict[str, Any]:
                            and not sub.cancel_at_period_end),
         "can_resume": bool(living and ends is not None and ends > stamp),
         "can_change_card": living,
+        # A change of its plan (app/planchange.py): one that can be asked
+        # for, and one that is being paid for or waits for the renewal.
+        "can_change": bool(living and sub.status == "active" and not late
+                           and not sub.cancel_at_period_end and room is not None
+                           and row.next is None),
+        "change": planchange.view(row.next) if row.next is not None else None,
         "server_id": room.server_id if room is not None
         else (kept.uuid if kept is not None else None),
         "server_name": row.server_name or (kept.name if kept is not None else None),
@@ -1267,7 +1315,7 @@ def _view(row: _Row, now: float | None = None) -> dict[str, Any]:
 
 
 def _theirs(user_id: int):
-    return select(Subscription, Order, Allowance, Server.name, _Kept) \
+    return select(Subscription, Order, Allowance, Server.name, _Kept, _Now, _Next) \
         .join(Customer, Customer.id == Subscription.customer_id) \
         .outerjoin(Order, Order.id == Subscription.order_id) \
         .outerjoin(Allowance, (Allowance.id == Subscription.allowance_id)
@@ -1275,6 +1323,8 @@ def _theirs(user_id: int):
         .outerjoin(Server, Server.uuid == Allowance.server_id) \
         .outerjoin(_Kept, (_Kept.subscription_id == Subscription.id)
                    & _Kept.shelved_at.is_not(None)) \
+        .outerjoin(_Now, _Now.id == _change_id(("applying", "done"))) \
+        .outerjoin(_Next, _Next.id == _change_id(("paying", "waiting"))) \
         .where(Customer.user_id == int(user_id))
 
 
@@ -1688,9 +1738,9 @@ async def _settle_quietly(sub_id: int) -> None:
 
 
 def _owner_view(sub: Subscription, order: Order | None, room: Allowance | None,
-                server_name: str | None, kept: Server | None, email: str | None
-                ) -> dict[str, Any]:
-    view = _view(_Row(sub, order, room, server_name, kept))
+                server_name: str | None, kept: Server | None, now: PlanChange | None,
+                nxt: PlanChange | None, email: str | None) -> dict[str, Any]:
+    view = _view(_Row(sub, order, room, server_name, kept, now, nxt))
     return {**view, "id": sub.id, "email": email or "",
             "mode": sub.mode, "stripe_status": sub.stripe_status or "",
             "stripe_id": sub.stripe_subscription_id or "",
@@ -1698,6 +1748,7 @@ def _owner_view(sub: Subscription, order: Order | None, room: Allowance | None,
             "created": db.epoch(sub.created_at), "checked": db.epoch(sub.checked_at),
             "warned": db.epoch(sub.warned_at), "ended": db.epoch(sub.ended_at),
             "pay_method": sub.pay_method or None,
+            "change": None if nxt is None else {**view["change"], "by": nxt.by},
             "note": sub.note or "",
             "needs_you": bool(sub.note) or bool(
                 sub.unpaid_why == "ended" and sub.status in ("past_due", "suspended")
@@ -1705,7 +1756,8 @@ def _owner_view(sub: Subscription, order: Order | None, room: Allowance | None,
 
 
 def _everyones():
-    return select(Subscription, Order, Allowance, Server.name, _Kept, User.email) \
+    return select(Subscription, Order, Allowance, Server.name, _Kept, _Now, _Next,
+                  User.email) \
         .join(Customer, Customer.id == Subscription.customer_id) \
         .outerjoin(User, User.id == Customer.user_id) \
         .outerjoin(Order, Order.id == Subscription.order_id) \
@@ -1713,7 +1765,9 @@ def _everyones():
                    & Allowance.revoked_at.is_(None)) \
         .outerjoin(Server, Server.uuid == Allowance.server_id) \
         .outerjoin(_Kept, (_Kept.subscription_id == Subscription.id)
-                   & _Kept.shelved_at.is_not(None))
+                   & _Kept.shelved_at.is_not(None)) \
+        .outerjoin(_Now, _Now.id == _change_id(("applying", "done"))) \
+        .outerjoin(_Next, _Next.id == _change_id(("paying", "waiting")))
 
 
 async def listing(*, status: Any = None, before: Any = None, limit: int = 50

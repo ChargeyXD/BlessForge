@@ -170,6 +170,13 @@ RULES: list[Rule] = [
     _r("POST", "/api/console/billing/{number}/card", ANY, doors=CONSOLE_ONLY),
     _r("GET", "/api/console/billing/invoices", ANY, doors=CONSOLE_ONLY),
     _r("POST", "/api/console/billing/invoices/{invoice_id}/pdf", ANY, doors=CONSOLE_ONLY),
+    # Changing the plan (app/planchange.py): what it can move to, what a
+    # move comes to, yes, Stripe's page for its charge, and taking it back.
+    _r("GET", "/api/console/billing/{number}/plans", ANY, doors=CONSOLE_ONLY),
+    _r("POST", "/api/console/billing/{number}/quote", ANY, doors=CONSOLE_ONLY),
+    _r("POST", "/api/console/billing/{number}/change", ANY, doors=CONSOLE_ONLY),
+    _r("POST", "/api/console/billing/{number}/change/pay", ANY, doors=CONSOLE_ONLY),
+    _r("POST", "/api/console/billing/{number}/change/withdraw", ANY, doors=CONSOLE_ONLY),
     _r("GET", "/api/console/legal/{document}", ANY, doors=CONSOLE_ONLY),
 
     # --- the node agents (node token, checked in the route) -------------
@@ -215,6 +222,9 @@ RULES: list[Rule] = [
     _r("GET", "/api/config/subscriptions", ADMIN, doors=CONFIG_ONLY),
     _r("POST", "/api/config/subscriptions/{sub_id}/compare", ADMIN, doors=CONFIG_ONLY),
     _r("POST", "/api/config/subscriptions/{sub_id}/more-time", ADMIN, doors=CONFIG_ONLY),
+    _r("GET", "/api/config/subscriptions/{sub_id}/prices", ADMIN, doors=CONFIG_ONLY),
+    _r("POST", "/api/config/subscriptions/{sub_id}/move", ADMIN, doors=CONFIG_ONLY),
+    _r("POST", "/api/config/subscriptions/{sub_id}/call-off", ADMIN, doors=CONFIG_ONLY),
     _r("POST", "/api/config/allowances", ADMIN, doors=CONFIG_ONLY),
     _r("DELETE", "/api/config/allowances/{allowance_id}", ADMIN, doors=CONFIG_ONLY),
     _r("DELETE", "/api/config/allowances/{allowance_id}/server", ADMIN, doors=CONFIG_ONLY),

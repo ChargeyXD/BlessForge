@@ -28,7 +28,19 @@ What it models, as Stripe documents it:
     `pays` is the customer paying an invoice on Stripe's page, `gives_up`
     is Stripe's retries running out, `ends` is somebody ending it in the
     dashboard; an invoice says whose it is under `parent`, as the pinned
-    API version does, and can be voided.
+    API version does, and can be voided;
+  * what a plan change needs (app/planchange.py): a subscription's
+    discounts (a coupon that runs past the first payment stays on it, and
+    takes its amount off each renewal until its `end`); changing its price
+    at once with the difference charged (`proration_behavior=always_invoice`
+    with `payment_behavior=pending_if_incomplete`: a charge that does not
+    go through leaves a `pending_update` and an open invoice, and the
+    change happens only when that invoice is paid), or from the next
+    renewal (`proration_behavior=none`); and a preview of that charge
+    (`/v1/invoices/create_preview`). The difference is worked out as the
+    flexible billing mode does: the time left, credited at what was last
+    billed for it, and charged at the new price after its discount. Whether
+    the next charge goes through is `charges`.
 
 It is NOT Stripe. A behaviour is only here because a document of Stripe's
 says so; where one is modelled from memory the comment says so, and the run
@@ -114,6 +126,15 @@ class FakeStripe:
         # again. (From Stripe's documentation of subscription statuses; the
         # run against the real test mode settles it.)
         self.void_revives = True
+        # What becomes of the next charges a subscription change makes, in
+        # order: "ok", "decline" (the card is turned down) or "action" (the
+        # bank wants the customer to confirm). Empty: they go through.
+        self.charges: list[str] = []
+        # Per subscription: what was last billed for a whole term (the
+        # credit for time not used is worked out from it), and the change
+        # that waits for its invoice to be paid.
+        self._billed: dict[str, int] = {}
+        self._pending: dict[str, dict[str, Any]] = {}
 
     # --- setting the stage ----------------------------------------------------------
 
@@ -557,6 +578,14 @@ class FakeStripe:
             found = world.of("customers").get(parts[1])
             return self._ok(found) if found else self._missing("customer", parts[1])
 
+        if head == "coupons" and len(parts) == 2 and method == "GET":
+            found = world.of("coupons").get(parts[1])
+            return self._ok(found) if found else self._missing("coupon", parts[1])
+
+        if head == "invoices" and parts == ["invoices", "create_preview"] \
+                and method == "POST":
+            return self._preview(world, asked)
+
         if head == "payment_methods" and len(parts) == 2 and method == "GET":
             found = world.of("payment_methods").get(parts[1])
             return self._ok(found) if found else self._missing("payment_method", parts[1])
@@ -569,7 +598,7 @@ class FakeStripe:
             if found is None:
                 return self._missing("subscription", parts[1])
             if method == "GET":
-                return self._ok(found)
+                return self._ok(self._sub_view(world, found, asked.get("expand")))
             if method == "POST":
                 return self._sub_update(world, found, asked)
             if method == "DELETE":
@@ -600,6 +629,13 @@ class FakeStripe:
             found["status_transitions"]["voided_at"] = int(self.clock())
             self.event(self._mode(world), "invoice.voided", dict(found))
             theirs = world.of("subscriptions").get(self._owner_of(found) or "")
+            if theirs is not None and self._pending.get(theirs["id"], {}).get(
+                    "invoice") == found["id"]:
+                # https://docs.stripe.com/billing/subscriptions/pending-updates:
+                # voiding the invoice cancels the pending update.
+                self._pending.pop(theirs["id"])
+                theirs["pending_update"] = None
+                self.event(self._mode(world), "customer.subscription.updated", dict(theirs))
             if self.void_revives and theirs is not None \
                     and theirs["status"] == "past_due" \
                     and theirs["latest_invoice"] == found["id"]:
@@ -684,8 +720,221 @@ class FakeStripe:
                     return self._missing("payment_method", str(chosen),
                                          "default_payment_method")
                 sub["default_payment_method"] = chosen
+        if "items" in asked or "discounts" in asked:
+            return self._change(world, sub, asked)
         self.event(self._mode(world), "customer.subscription.updated", dict(sub))
         return self._ok(sub)
+
+    # --- changing what a subscription is for ------------------------------------------
+
+    def _sub_view(self, world: _World, sub: dict[str, Any], expand: Any
+                  ) -> dict[str, Any]:
+        wanted = expand if isinstance(expand, list) else []
+        if "discounts" not in wanted:
+            return sub
+        return {**sub, "discounts": [world.of("discounts")[d] for d in sub["discounts"]]}
+
+    def _active(self, world: _World, sub: dict[str, Any], at: float
+                ) -> list[dict[str, Any]]:
+        """The coupons of a subscription's discounts that still run at `at`."""
+        out = []
+        for ident in sub.get("discounts") or []:
+            found = world.of("discounts")[ident]
+            if found["end"] is None or at < found["end"]:
+                out.append(world.of("coupons")[found["source"]["coupon"]])
+        return out
+
+    @staticmethod
+    def _off(coupons: list[dict[str, Any]], unit: int) -> int:
+        off = 0
+        for c in coupons:
+            off += c["amount_off"] if c["amount_off"] is not None \
+                else unit * float(c["percent_off"] or 0) / 100
+        return int(min(unit, round(off)))
+
+    def _asked_coupons(self, world: _World, asked: dict[str, Any]
+                       ) -> tuple[list[dict[str, Any]] | None, httpx.Response | None]:
+        """The coupons `discounts` names: None if it says nothing (the
+        subscription's own go on), [] if it is "" (none)."""
+        if "discounts" not in asked:
+            return None, None
+        if asked["discounts"] == "":
+            return [], None
+        if not isinstance(asked["discounts"], list):
+            return None, self._error(400, "Invalid array", param="discounts")
+        out = []
+        for i, d in enumerate(asked["discounts"]):
+            found = world.of("coupons").get(str((d or {}).get("coupon")))
+            if found is None:
+                return None, self._missing("coupon", str((d or {}).get("coupon")),
+                                           f"discounts[{i}][coupon]")
+            if found["max_redemptions"] is not None \
+                    and found["times_redeemed"] >= found["max_redemptions"]:
+                return None, self._error(400, "This coupon has been used up.",
+                                         code="coupon_expired")
+            out.append(found)
+        return out, None
+
+    def _proration(self, world: _World, sub: dict[str, Any], price: dict[str, Any],
+                   coupons: list[dict[str, Any]] | None, at: float) -> int:
+        """The difference a change to `price` at `at` comes to, as the
+        flexible billing mode works it out: the time left is credited at
+        what was last billed for a term, and charged at the new price after
+        the discounts it will have."""
+        item = sub["items"]["data"][0]
+        start, end = item["current_period_start"], item["current_period_end"]
+        left = max(0.0, min(1.0, (end - at) / (end - start)))
+        if coupons is None:
+            coupons = self._active(world, sub, at)
+        new = price["unit_amount"] - self._off(coupons, price["unit_amount"])
+        billed = self._billed.get(sub["id"], item["price"]["unit_amount"])
+        return int(round(new * left)) - int(round(billed * left))
+
+    def _preview(self, world: _World, asked: dict[str, Any]) -> httpx.Response:
+        sub = world.of("subscriptions").get(str(asked.get("subscription")))
+        if sub is None:
+            return self._missing("subscription", str(asked.get("subscription")),
+                                 "subscription")
+        details = asked.get("subscription_details") if isinstance(
+            asked.get("subscription_details"), dict) else {}
+        items = details.get("items") if isinstance(details.get("items"), list) else []
+        item = sub["items"]["data"][0]
+        if len(items) != 1 or items[0].get("id") != item["id"]:
+            return self._error(400, "This stand-in previews a change of the one item.",
+                               param="subscription_details[items]")
+        price = world.of("prices").get(str(items[0].get("price")))
+        if price is None:
+            return self._missing("price", str(items[0].get("price")),
+                                 "subscription_details[items][0][price]")
+        if details.get("proration_behavior") != "always_invoice":
+            return self._error(400, "This stand-in previews the charge of an upgrade.",
+                               param="subscription_details[proration_behavior]")
+        at = self._whole(details.get("proration_date"))
+        if at is None or not item["current_period_start"] <= at <= item["current_period_end"]:
+            return self._error(400, "proration_date must be within the current period.",
+                               param="subscription_details[proration_date]")
+        coupons, refused = self._asked_coupons(world, asked)
+        if refused:
+            return refused
+        amount = max(0, self._proration(world, sub, price, coupons, at))
+        return self._ok({"object": "invoice", "id": "upcoming_" + secrets.token_hex(8),
+                         "customer": sub["customer"], "currency": sub["currency"],
+                         "status": "draft", "billing_reason": "subscription_update",
+                         "subtotal": amount, "total": amount, "amount_due": amount,
+                         "total_excluding_tax": amount, "total_taxes": [],
+                         "subscription_details": {"proration_date": at}})
+
+    def _discounts(self, world: _World, sub: dict[str, Any],
+                   coupons: list[dict[str, Any]]) -> list[str]:
+        made = []
+        for c in coupons:
+            c["times_redeemed"] += 1
+            if c["duration"] == "once":
+                continue        # taken off the next invoice, then gone (modelled lightly)
+            now = int(self.clock())
+            end = None if c["duration"] == "forever" \
+                else now + int(c["duration_in_months"]) * 30 * 86400
+            made.append(self._made(world, "discounts", "di_", {
+                "object": "discount", "source": {"type": "coupon", "coupon": c["id"]},
+                "customer": sub["customer"], "start": now, "end": end,
+                "subscription": sub["id"], "invoice": None, "promotion_code": None})["id"])
+        return made
+
+    def _apply(self, world: _World, sub: dict[str, Any], price: dict[str, Any],
+               coupons: list[dict[str, Any]] | None, *, billed: bool) -> None:
+        item = sub["items"]["data"][0]
+        item["price"] = dict(price)
+        if coupons is not None:
+            sub["discounts"] = self._discounts(world, sub, coupons)
+        if billed:
+            unit = price["unit_amount"]
+            self._billed[sub["id"]] = unit - self._off(
+                self._active(world, sub, self.clock()), unit)
+
+    def _change(self, world: _World, sub: dict[str, Any], asked: dict[str, Any]
+                ) -> httpx.Response:
+        mode = self._mode(world)
+        coupons, refused = self._asked_coupons(world, asked)
+        if refused:
+            return refused
+        if "items" not in asked:
+            if coupons is not None:
+                sub["discounts"] = self._discounts(world, sub, coupons)
+            self.event(mode, "customer.subscription.updated", dict(sub))
+            return self._ok(sub)
+        items = asked["items"] if isinstance(asked["items"], list) else []
+        item = sub["items"]["data"][0]
+        if len(items) != 1 or items[0].get("id") != item["id"]:
+            return self._error(400, "This stand-in changes the one item it has.",
+                               param="items")
+        price = world.of("prices").get(str(items[0].get("price")))
+        if price is None:
+            return self._missing("price", str(items[0].get("price")), "items[0][price]")
+        if price["currency"] != sub["currency"]:
+            return self._error(400, "The price's currency must match the subscription's.",
+                               param="items[0][price]")
+        how = asked.get("proration_behavior")
+        if sub["id"] in self._pending:
+            # A later change of the items takes the waiting one's place: its
+            # invoice is voided (Stripe's documentation, pending updates).
+            gone = world.of("invoices")[self._pending.pop(sub["id"])["invoice"]]
+            gone.update(status="void", amount_remaining=0, hosted_invoice_url=None)
+            sub["pending_update"] = None
+        if how == "none":
+            self._apply(world, sub, price, coupons, billed=False)
+            self.event(mode, "customer.subscription.updated", dict(sub))
+            return self._ok(sub)
+        if how != "always_invoice" or asked.get("payment_behavior") != "pending_if_incomplete":
+            return self._error(400, "This stand-in models two changes only: from the next "
+                                    "renewal, or at once with the charge first.",
+                               param="proration_behavior")
+        at = self._whole(asked.get("proration_date"))
+        at = int(self.clock()) if at is None else at
+        if not item["current_period_start"] <= at <= item["current_period_end"]:
+            return self._error(400, "proration_date must be within the current period.",
+                               param="proration_date")
+        amount = max(0, self._proration(world, sub, price, coupons, at))
+        outcome = self.charges.pop(0) if self.charges else "ok"
+        paid = outcome == "ok" or amount == 0
+        invoice = self._invoice(world, customer=sub["customer"], currency=sub["currency"],
+                                total=amount, paid=paid, reason="subscription_update")
+        self._belongs(invoice, sub)
+        sub["latest_invoice"] = invoice["id"]
+        if paid:
+            self._apply(world, sub, price, coupons, billed=True)
+            self.event(mode, "invoice.paid", dict(invoice))
+            self.event(mode, "customer.subscription.updated", dict(sub))
+            return self._ok(sub)
+        expires = min(int(self.clock()) + 23 * 3600, item["current_period_end"])
+        self._pending[sub["id"]] = {"invoice": invoice["id"], "price": price["id"],
+                                    "coupons": None if coupons is None
+                                    else [c["id"] for c in coupons]}
+        sub["pending_update"] = {"expires_at": expires, "subscription_items": [
+            {"id": item["id"], "price": dict(price), "quantity": 1}]}
+        self.event(mode, "invoice.payment_action_required" if outcome == "action"
+                   else "invoice.payment_failed", dict(invoice))
+        self.event(mode, "customer.subscription.updated", dict(sub))
+        return self._ok(sub)
+
+    def expire_pending(self, mode: str, sub_id: str) -> list[dict[str, Any]]:
+        """The time of a change that waits for its charge runs out: Stripe
+        voids its invoice and forgets it."""
+        world = self.worlds[mode]
+        sub = world.of("subscriptions")[sub_id]
+        waiting = self._pending.pop(sub_id)
+        invoice = world.of("invoices")[waiting["invoice"]]
+        invoice.update(status="void", amount_remaining=0, hosted_invoice_url=None)
+        sub["pending_update"] = None
+        return [self.event(mode, "invoice.voided", dict(invoice)),
+                self.event(mode, "customer.subscription.pending_update_expired", dict(sub))]
+
+    def discounts_of(self, mode: str, sub_id: str) -> list[dict[str, Any]]:
+        """A subscription's discounts, each with its coupon, as they stand."""
+        world = self.worlds[mode]
+        sub = world.of("subscriptions")[sub_id]
+        return [{**world.of("discounts")[d],
+                 "coupon": world.of("coupons")[world.of("discounts")[d]["source"]["coupon"]]}
+                for d in sub.get("discounts") or []]
 
     def _portal(self, world: _World, method: str, rest: list[str], asked: dict[str, Any]
                 ) -> httpx.Response:
@@ -930,6 +1179,7 @@ class FakeStripe:
             "object": "subscription", "customer": page["customer"],
             "status": "active" if paid else "incomplete",
             "billing_mode": {"type": "flexible"}, "cancel_at": None,
+            "discounts": [], "pending_update": None,
             "default_payment_method": card["id"] if card else None,
             "cancellation_details": {"reason": None, "comment": None, "feedback": None},
             "cancel_at_period_end": False, "currency": page["currency"],
@@ -939,6 +1189,10 @@ class FakeStripe:
                 "price": dict(price), "quantity": 1, "current_period_start": now,
                 "current_period_end": until}]}})
         self._belongs(invoice, sub)
+        self._billed[sub["id"]] = page["amount_total"]
+        if coupon is not None and coupon["duration"] != "once":
+            coupon["times_redeemed"] -= 1           # counted once, above
+            sub["discounts"] = self._discounts(world, sub, [coupon])
         page.update(status="complete", payment_status="paid" if paid else "unpaid",
                     subscription=sub["id"], invoice=invoice["id"], amount_total=total)
         page["total_details"]["amount_tax"] = tax
@@ -1002,9 +1256,11 @@ class FakeStripe:
         item["current_period_start"] = item["current_period_end"]
         item["current_period_end"] += days * 86400 * every["interval_count"]
         paid = ok and not action
+        unit = item["price"]["unit_amount"]
+        total = unit - self._off(self._active(world, sub, item["current_period_start"]), unit)
+        self._billed[sub_id] = total
         invoice = self._invoice(world, customer=sub["customer"], currency=sub["currency"],
-                                total=item["price"]["unit_amount"], paid=paid,
-                                reason="subscription_cycle")
+                                total=total, paid=paid, reason="subscription_cycle")
         self._belongs(invoice, sub)
         sub["latest_invoice"] = invoice["id"]
         if paid:
@@ -1032,6 +1288,17 @@ class FakeStripe:
         invoice["status_transitions"]["paid_at"] = int(self.clock())
         notices = [self.event(mode, "invoice.paid", dict(invoice))]
         sub = world.of("subscriptions").get(self._owner_of(invoice) or "")
+        waiting = self._pending.get(sub["id"]) if sub is not None else None
+        if waiting is not None and waiting["invoice"] == invoice_id:
+            self._pending.pop(sub["id"])
+            sub["pending_update"] = None
+            coupons = None if waiting["coupons"] is None \
+                else [world.of("coupons")[c] for c in waiting["coupons"]]
+            self._apply(world, sub, world.of("prices")[waiting["price"]], coupons,
+                        billed=True)
+            notices.append(self.event(mode, "customer.subscription.pending_update_applied",
+                                      dict(sub)))
+            notices.append(self.event(mode, "customer.subscription.updated", dict(sub)))
         if sub is not None and sub["status"] in ("past_due", "unpaid") \
                 and sub["latest_invoice"] == invoice_id:
             sub["status"] = "active"

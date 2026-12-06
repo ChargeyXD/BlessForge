@@ -233,6 +233,24 @@ async def hold(s, *, user_id: int, node: Node, plan_id: int | None, limits: dict
     return row
 
 
+async def hold_more(s, *, user_id: int, node: Node, size: int, until, note: str
+                    ) -> Allowance:
+    """Keep `size` MB more on `node` for room a customer already has that is
+    being made bigger (app/planchange.py), until `until`. It is a hold of
+    its own, of no plan: when the bigger plan is paid for, the room grows
+    by it and the hold goes, in one transaction, so the pool's sum never
+    counts it twice or not at all. The caller has locked the node's row."""
+    if isinstance(size, bool) or not isinstance(size, int) or not 0 < size <= MAX_MB:
+        raise AllowanceError("That is not an amount of memory a server can grow by.", 409)
+    await fits(s, node, size)
+    row = Allowance(user_id=user_id, node_id=node.id, memory_mb=size,
+                    note=" ".join(str(note or "").split())[:200], plan_id=None,
+                    plan_limits=None, hold_until=until)
+    s.add(row)
+    await s.flush()
+    return row
+
+
 async def held(s, allowance_id: int | None) -> Allowance | None:
     """An order's hold, locked, if it is still being kept."""
     if allowance_id is None:

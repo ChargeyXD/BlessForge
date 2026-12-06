@@ -746,6 +746,83 @@ class WebhookEvent(Base):
     done_at: Mapped[dt.datetime | None] = mapped_column(TS)
 
 
+class PlanChange(Base):
+    """One change of what a subscription pays for (app/planchange.py): a
+    bigger plan (`up`), a smaller one (`down`), or the owner moving it to
+    another price of the same plan (`price`). Written when the customer is
+    shown what the change comes to, and never rewritten afterwards except
+    to say what became of it.
+
+    `state`: quoted (shown, not asked for: a quote is good for a few
+    minutes); paying (an upgrade Stripe has been asked for, whose charge
+    has not gone through yet: the extra memory is held in `hold_id` until
+    `pay_until`); waiting (a downgrade or a move, set at Stripe for the
+    renewal at `applies_at`); applying (in force for billing, the server
+    still to be moved to its new size); done; failed (an upgrade that was
+    not paid for: nothing changed); withdrawn (taken back before it
+    applied: by its customer, by the owner, because the files no longer
+    fit, or because the subscription ended).
+
+    `plan` and `was` are what the new and the old plan said THEN; the
+    amounts are what BlessForge worked out and told Stripe: `list_minor`
+    the new price, `discount_minor` what a coupon still running takes off
+    it, `due_minor` what an upgrade charges at once (Stripe's figure, shown
+    before it was asked for).
+    """
+    __tablename__ = "plan_changes"
+    __table_args__ = (
+        CheckConstraint("mode IN ('test', 'live')", name="ck_plan_changes_mode"),
+        CheckConstraint("kind IN ('up', 'down', 'price')", name="ck_plan_changes_kind"),
+        CheckConstraint(
+            "state IN ('quoted', 'paying', 'waiting', 'applying', 'done', 'failed', "
+            "'withdrawn')", name="ck_plan_changes_state"),
+        Index("ix_plan_changes_subscription_state", "subscription_id", "state"),
+        Index("ix_plan_changes_state", "state"))
+    id: Mapped[int] = _pk()
+    number: Mapped[str] = mapped_column(String(24), unique=True, nullable=False)
+    subscription_id: Mapped[int] = mapped_column(
+        BigID, ForeignKey("subscriptions.id", name="fk_plan_changes_subscription_id_subscriptions",
+                          ondelete="CASCADE"), nullable=False)
+    mode: Mapped[str] = mapped_column(String(4), nullable=False)
+    kind: Mapped[str] = mapped_column(String(8), nullable=False)
+    state: Mapped[str] = mapped_column(String(12), nullable=False)
+    # Who asked: "customer", or the owner's name.
+    by: Mapped[str] = mapped_column(String(80), nullable=False, default="")
+    from_price_id: Mapped[int | None] = mapped_column(
+        BigID, ForeignKey("plan_prices.id", name="fk_plan_changes_from_price_id_plan_prices",
+                          ondelete="SET NULL"))
+    to_plan_id: Mapped[int | None] = mapped_column(
+        BigID, ForeignKey("plans.id", name="fk_plan_changes_to_plan_id_plans",
+                          ondelete="SET NULL"))
+    to_price_id: Mapped[int | None] = mapped_column(
+        BigID, ForeignKey("plan_prices.id", name="fk_plan_changes_to_price_id_plan_prices",
+                          ondelete="SET NULL"))
+    plan: Mapped[dict] = mapped_column(JSONType, nullable=False)
+    was: Mapped[dict] = mapped_column(JSONType, nullable=False)
+    currency: Mapped[str] = mapped_column(String(3), nullable=False)
+    term: Mapped[str] = mapped_column(String(16), nullable=False)
+    list_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    discount_minor: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    due_minor: Mapped[int | None] = mapped_column(BigInteger)
+    extra_mb: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # What it is called at Stripe: the price it moves to, the coupon made
+    # for a discount that runs on, the upgrade's invoice.
+    stripe_price: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    stripe_coupon: Mapped[str | None] = mapped_column(String(64))
+    invoice_id: Mapped[str | None] = mapped_column(String(64))
+    prorate_at: Mapped[dt.datetime | None] = mapped_column(TS)
+    hold_id: Mapped[int | None] = mapped_column(
+        BigID, ForeignKey("allowances.id", name="fk_plan_changes_hold_id_allowances",
+                          ondelete="SET NULL"))
+    pay_until: Mapped[dt.datetime | None] = mapped_column(TS)
+    applies_at: Mapped[dt.datetime | None] = mapped_column(TS)
+    checked_at: Mapped[dt.datetime | None] = mapped_column(TS)
+    why: Mapped[str] = mapped_column(String(300), nullable=False, default="")
+    ip: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    created_at: Mapped[dt.datetime] = _created()
+    done_at: Mapped[dt.datetime | None] = mapped_column(TS)
+
+
 class InvoiceCopy(Base):
     """BlessForge's copy of one of Stripe's invoices for a subscription
     (app/billing.py): what the customer's Billing page lists and what the

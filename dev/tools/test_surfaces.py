@@ -313,6 +313,10 @@ CONFIG = [pat(m, p) for m, p in (
     ("GET", "/api/config/subscriptions"),
     ("POST", "/api/config/subscriptions/{sub_id}/compare"),
     ("POST", "/api/config/subscriptions/{sub_id}/more-time"),
+    # ...and a move to another price of its plan, or calling off a change.
+    ("GET", "/api/config/subscriptions/{sub_id}/prices"),
+    ("POST", "/api/config/subscriptions/{sub_id}/move"),
+    ("POST", "/api/config/subscriptions/{sub_id}/call-off"),
     ("POST", "/api/config/allowances"), ("DELETE", "/api/config/allowances/{allowance_id}"),
     ("DELETE", "/api/config/allowances/{allowance_id}/server"),
     ("GET", "/api/config/unlock"), ("POST", "/api/config/unlock"),
@@ -380,6 +384,12 @@ OWN = [pat(m, p) for m, p in (
     ("POST", "/api/console/billing/{number}/card"),
     ("GET", "/api/console/billing/invoices"),
     ("POST", "/api/console/billing/invoices/{invoice_id}/pdf"),
+    # Changing the plan: the plans, a quote, yes, its charge, taking it back.
+    ("GET", "/api/console/billing/{number}/plans"),
+    ("POST", "/api/console/billing/{number}/quote"),
+    ("POST", "/api/console/billing/{number}/change"),
+    ("POST", "/api/console/billing/{number}/change/pay"),
+    ("POST", "/api/console/billing/{number}/change/withdraw"),
     ("GET", "/api/console/legal/{document}"))]
 signed_in = [r for r in at_console if r.permission != policy.PUBLIC]
 check("...and, signed in, a customer's own things, their orders and what they owe: "

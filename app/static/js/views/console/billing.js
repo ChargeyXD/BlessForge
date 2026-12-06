@@ -17,6 +17,8 @@
    a BlessForge page: "Change" opens Stripe's own page, and coming
    back from it proves nothing; the card shown is read back from
    Stripe. An invoice's PDF is Stripe's, asked for at each press.
+   "Change plan" and the note of a change that is waiting are in
+   views/console/planchange.js.
 
    Built from views/config/kit.js only: no colour, size or
    margin is set in this file.
@@ -26,6 +28,7 @@ import {
   h, api, mount, page, card, sub, note, facts, table, actions, twoLine, button, state,
   price, day, sure, toast, toastError, leaveFor, refusal,
 } from '../config/kit.js';
+import { changeNote, changePlan } from './planchange.js';
 
 const name = (s) => s.server_name || s.plan || `Order ${s.order}`;
 
@@ -181,9 +184,13 @@ function subscriptionCard(s, { press, go, repaint }) {
       + 'for a while before they are deleted. Changed your mind? Resume it, and it goes '
       + 'on as before.', 'warn'));
   }
+  if (s.change) body.push(changeNote(s, press));
   body.push(lines);
 
   const buttons = [];
+  if (s.can_change) {
+    buttons.push(button('Change plan', () => changePlan(s, repaint), { glyph: 'edit' }));
+  }
   if (s.can_resume) {
     buttons.push(button('Resume', () => press(`${path}/resume`, (answer) => {
       toast('It goes on as before.', 'ok');

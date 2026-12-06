@@ -56,6 +56,7 @@ from app import (
     properties,
     overrides,
     paynotices,
+    planchange,
     roulette,
     settings as bizsettings,
     specs,
@@ -5571,6 +5572,69 @@ async def console_billing_invoice_pdf(invoice_id: int, request: Request) -> Resp
         return _billing_refusal(e)
 
 
+@app.get("/api/console/billing/{number}/plans")
+async def console_billing_plans(number: str, request: Request) -> Response:
+    """The plans the subscription that began with order `number` can move
+    to, and whether it can move now."""
+    user = _customer(request)
+    try:
+        return JSONResponse(await planchange.options(user, number), headers=_QUIET)
+    except billing.BillingError as e:
+        return _billing_refusal(e)
+
+
+@app.post("/api/console/billing/{number}/quote")
+async def console_billing_quote(number: str, request: Request,
+                                body: dict = Body(...)) -> Response:
+    """What moving to the plan `plan` comes to: for a bigger one, what is
+    charged now (asked from Stripe); for a smaller one, from which renewal.
+    Good for ten minutes."""
+    user = _customer(request)
+    try:
+        return JSONResponse({"quote": await planchange.quote(
+            user, number, body, ip=_client_ip(request))}, headers=_QUIET)
+    except billing.BillingError as e:
+        return _billing_refusal(e)
+
+
+@app.post("/api/console/billing/{number}/change")
+async def console_billing_change(number: str, request: Request,
+                                 body: dict = Body(...)) -> Response:
+    """Yes to a quote (`change`, with `expect`: the figure the page showed).
+    `url`: Stripe's page for an upgrade's charge that did not go through
+    by itself."""
+    user = _customer(request)
+    try:
+        return JSONResponse(await planchange.confirm(user, number, body,
+                                                     ip=_client_ip(request)),
+                            headers=_QUIET)
+    except billing.BillingError as e:
+        return _billing_refusal(e)
+
+
+@app.post("/api/console/billing/{number}/change/pay")
+async def console_billing_change_pay(number: str, request: Request) -> Response:
+    """Back to Stripe's page for an upgrade's charge that has not gone
+    through."""
+    user = _customer(request)
+    try:
+        return JSONResponse(await planchange.pay_link(user, number), headers=_QUIET)
+    except billing.BillingError as e:
+        return _billing_refusal(e)
+
+
+@app.post("/api/console/billing/{number}/change/withdraw")
+async def console_billing_change_withdraw(number: str, request: Request) -> Response:
+    """"Keep my plan" (a smaller plan waiting for the renewal) or "Never
+    mind" (a bigger one whose charge has not gone through)."""
+    user = _customer(request)
+    try:
+        return JSONResponse({"subscription": await planchange.withdraw(
+            user, number, ip=_client_ip(request))}, headers=_QUIET)
+    except billing.BillingError as e:
+        return _billing_refusal(e)
+
+
 @app.get("/api/console/legal/{document}")
 async def console_legal(document: str, request: Request,
                         version: int | None = None) -> Response:
@@ -6189,6 +6253,60 @@ async def config_subscription_more_time(sub_id: int, request: Request,
                      before={"delete_at": before["unpaid"]["delete_at"]},
                      after={"delete_at": after["unpaid"]["delete_at"]})
     return JSONResponse({"ok": True, "subscription": after})
+
+
+@app.get("/api/config/subscriptions/{sub_id}/prices")
+async def config_subscription_prices(sub_id: int, request: Request) -> Response:
+    """The prices of its own plan a subscription can be moved to, and every
+    change of its plan so far."""
+    _owner_only(request)
+    try:
+        return JSONResponse(await planchange.prices_for(sub_id))
+    except billing.BillingError as e:
+        return _billing_refusal(e)
+
+
+@app.post("/api/config/subscriptions/{sub_id}/move")
+async def config_subscription_move(sub_id: int, request: Request,
+                                   body: dict = Body(...)) -> Response:
+    """Move one subscription to another price of its plan (`price_id`),
+    from its next renewal; its customer is mailed at once. Needs `code`, a
+    fresh two-factor code: it changes what somebody is charged."""
+    actor = await _owner_with_code(request, body, f"move subscription #{sub_id} to "
+                                   "another price", action="config.subscriptions")
+    try:
+        change = await planchange.move(sub_id, body.get("price_id"),
+                                       actor=actor["username"])
+    except billing.BillingError as e:
+        await auth.audit(actor=actor["username"], action="config.subscriptions",
+                         detail=f"subscription #{sub_id}: move to another price refused: "
+                                f"{e}", ip=_client_ip(request), ok=False)
+        return _billing_refusal(e)
+    after = await billing.one(sub_id)
+    await auth.audit(actor=actor["username"], action="config.subscriptions",
+                     detail=f"order {after['order']} ({after['email']}): moves to "
+                            f"{change['price']['minor']} {change['price']['currency']} "
+                            f"from its renewal on {billing._day(change['applies_at'])}",
+                     ip=_client_ip(request), after={"price_id": body.get("price_id")})
+    return JSONResponse({"ok": True, "change": change, "subscription": after})
+
+
+@app.post("/api/config/subscriptions/{sub_id}/call-off")
+async def config_subscription_call_off(sub_id: int, request: Request,
+                                       body: dict = Body(...)) -> Response:
+    """Call off the change waiting for a subscription; its customer is told.
+    Needs `code`, a fresh two-factor code."""
+    actor = await _owner_with_code(request, body, f"call off the change of subscription "
+                                   f"#{sub_id}", action="config.subscriptions")
+    try:
+        change = await planchange.call_off_by_owner(sub_id, actor=actor["username"])
+    except billing.BillingError as e:
+        return _billing_refusal(e)
+    after = await billing.one(sub_id)
+    await auth.audit(actor=actor["username"], action="config.subscriptions",
+                     detail=f"order {after['order']}: plan change {change['number']} "
+                            f"called off ({change['state']})", ip=_client_ip(request))
+    return JSONResponse({"ok": True, "change": change, "subscription": after})
 
 
 @app.post("/api/config/customers/invite")

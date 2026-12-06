@@ -35,6 +35,12 @@ _FIELD_COLUMNS = {"server_name": "name", "server_port": "port",
 def spec_of(row: Server) -> dict:
     """The desired state the agent builds a container from."""
     limits = dict(row.limits or {})
+    # A sold plan's disk is in GB (app/catalogue.py); the agent's disk
+    # watchdog reads MB (agent/containers.py limits_of). Without this a
+    # plan's disk was never held to on its machine.
+    disk_gb = limits.get("disk_gb")
+    if isinstance(disk_gb, int) and not isinstance(disk_gb, bool) and disk_gb > 0:
+        limits["disk_mb"] = disk_gb * 1024
     from app import config
     return {"uuid": row.uuid, "name": row.name, "port": row.port,
             "java_major": row.java_major, "execution_command": row.execution_command,

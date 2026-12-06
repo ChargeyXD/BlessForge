@@ -1010,8 +1010,9 @@ Everything that decides what is sold, to whom and for how much is set at the
 **config** address, by the owner and nobody else. None of it needs a restart
 or a deploy. (Taking money is being built. A customer can order room for a
 server and pay for it on Stripe's page, gets it the moment Stripe says the
-payment arrived, and keeps it for as long as the renewals are paid. Not built
-yet: changing plan, cancelling, refunds on request and tax reports. Until they
+payment arrived, keeps it for as long as the renewals are paid, can cancel it
+and can change its plan. Not built yet: refunds on request, the withdrawal
+form and tax reports. Until they
 are, orders in Stripe's live mode stay shut whatever the settings say, and the
 whole path works in test mode.)
 
@@ -1183,6 +1184,34 @@ customer presses **Change**; its name in Stripe's dashboard is "BlessForge:
 payment method". Leave it as it is: cancelling and changing plans are
 BlessForge's own, because they need the capacity check and the withdrawal
 rule. If it is deleted at Stripe, the next press makes it again.
+
+**Changing plan.** **Change plan** on a subscription lists the other plans
+sold at its currency and term. A **bigger** one is had at once, once it is
+paid for: the page shows what is charged now (Stripe works it out for the time
+left in the term, on the price after any discount that still runs) and what
+each renewal costs after, and the charge is made for that same moment, so what
+was shown is what is taken. Before Stripe is asked, the extra memory is held
+on the server's own machine; a plan the machine has no room for cannot be
+chosen. The change is made only if the charge goes through (Stripe's "pending
+updates"): a card that is turned down, or a bank that wants the customer to
+confirm, leaves an invoice that can be paid on Stripe's page for half an hour,
+after which it is voided and nothing changes. The server takes its new size at
+its next start. A **smaller** one is had from the next renewal: nothing is
+charged now, the server's files must fit the smaller disk when it is asked for
+and again three days before the renewal (if they no longer do, it is called
+off and the customer is mailed), and at the renewal a running server is
+restarted once to move to its new size. **Keep my plan** takes it back until
+then. One change at a time, only on a subscription that is paid up and not set
+to end. A coupon that runs on is worked out again on the new price, for the
+renewals it had left. At config, **New price** on the Subscriptions page moves
+one subscription to another price of its own plan from its next renewal (a
+plan's old price stays with whoever bought it until the owner does this), and
+**Call off** undoes any change that is waiting; both take a fresh code, and the
+customer is mailed at once. A plan's disk size is now enforced on its machine:
+a server over it is stopped by the machine's disk watchdog.
+
+*In Stripe, nothing to set:* upgrades use pending updates, which need no
+setting, and a downgrade is a price change with nothing prorated.
 
 **Test and live.** An account marked **tester** (Customers, Billing) always
 orders through Stripe's test mode: no money moves and the server is real,

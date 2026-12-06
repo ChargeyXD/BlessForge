@@ -45,6 +45,14 @@ FIELDS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "sub_over": ((), ("brand", "order", "plan", "signin")),
     "files_warning": (("delete",), ("brand", "order", "plan", "delete", "signin")),
     "files_deleted": ((), ("brand", "order", "plan", "signin")),
+    # A change of plan or price (app/planchange.py): what it becomes, from
+    # when, and what each renewal costs.
+    "plan_changed": ((), ("brand", "order", "plan", "was", "price", "signin")),
+    "plan_change_set": (("to", "when"),
+                        ("brand", "order", "plan", "to", "when", "price", "signin")),
+    "plan_change_off": (("to",),
+                        ("brand", "order", "plan", "to", "when", "why", "price", "signin")),
+    "price_change": (("when", "price"), ("brand", "order", "plan", "when", "price", "signin")),
 }
 LABELS = {
     "signup": "The link to finish making an account",
@@ -68,13 +76,21 @@ LABELS = {
     "sub_over": "A cancelled subscription ended, with no server in its room",
     "files_warning": "The last warning before a kept server is deleted",
     "files_deleted": "A kept server was deleted at the end of its time",
+    "plan_changed": "A customer moved up to a bigger plan, and it is paid for",
+    "plan_change_set": "A customer chose a smaller plan, from their next renewal",
+    "plan_change_off": "A plan change waiting for the renewal was called off",
+    "price_change": "You moved a subscription to another price, from its next renewal",
 }
 WORDS = {"brand": "the name mail is sent under", "link": "the one-time link",
          "signin": "the console's address", "order": "the order's number",
          "plan": "the plan's name",
          "suspend": "when the server is suspended",
          "delete": "when the server and its files are deleted",
-         "ends": "when a cancelled subscription ends"}
+         "ends": "when a cancelled subscription ends",
+         "was": "the plan it was on before", "to": "the plan it was to move to",
+         "when": "the renewal a change takes effect at",
+         "why": "why a change was called off",
+         "price": "what each renewal costs from then on"}
 
 _FINISH = ("Open this link to choose your password and finish:\n\n{link}\n\n"
            "It works once, for two days.\n\n"
@@ -231,6 +247,36 @@ BUILTIN: dict[str, dict[str, str]] = {
                  "subscription ended is over, and the server and its files have been "
                  "deleted.\n\n"
                  "You are welcome back any time:\n\n{signin}/\n")},
+    "plan_changed": {
+        "subject": "Your {brand} server is now on {plan}",
+        "body": ("Thank you: the payment went through, and your server (order {order}) is "
+                 "now on {plan} instead of {was}.\n\n"
+                 "The server uses its new memory from its next start. If it is running, "
+                 "restart it when it suits you.\n\n"
+                 "From its next renewal it costs {price}.\n\n{signin}/\n")},
+    "plan_change_set": {
+        "subject": "Your {brand} server moves to {to} on {when}",
+        "body": ("As you asked, your server ({plan}, order {order}) moves to {to} at its "
+                 "next renewal, on {when}, and from then on each renewal costs {price}. "
+                 "Until then nothing changes.\n\n"
+                 "If the server is running at that moment, it is restarted once to move "
+                 "it. A few days before, we check that its files still fit the smaller "
+                 "disk; if they do not, the move is called off and we tell you.\n\n"
+                 "Changed your mind? Until then you can keep your plan from Billing:\n\n"
+                 "{signin}/\n")},
+    "plan_change_off": {
+        "subject": "Your {brand} server stays on {plan}",
+        "body": ("The move of your server ({plan}, order {order}) to {to} on {when} has "
+                 "been called off: {why}.\n\n"
+                 "The server stays on {plan}, and each renewal costs {price} as "
+                 "before.\n\n{signin}/\n")},
+    "price_change": {
+        "subject": "The price of your {brand} server changes on {when}",
+        "body": ("From its renewal on {when}, your server ({plan}, order {order}) costs "
+                 "{price}. Nothing else changes.\n\n"
+                 "If you would rather not go on at that price, you can cancel from Billing "
+                 "before then: the server runs to the end of the time already paid for, "
+                 "and nothing more is charged.\n\n{signin}/\n")},
 }
 
 MAX_SUBJECT = 150
