@@ -259,15 +259,27 @@ async def refresh(server_id: str) -> None:
 _STOPS = ("stop", "kill")
 
 
+async def _suspended(drv: ServerEngine, server_id: str) -> bool:
+    """Whether this server's record says it is not being paid for. Only a
+    sold server can be, and a sold server is only ever made on a real
+    machine (`create_server` takes an allowance for no other driver). The
+    mock engine writes no record of its own and runs where there is no
+    database at all, so a start on it must not need one."""
+    from app.engine.agent import AgentEngine
+    if not isinstance(drv, AgentEngine):
+        return False
+    from app import allowances
+    return await allowances.suspended(server_id)
+
+
 async def power(server_id: str, action: str, confirm: bool = False) -> None:
     """Every start in the app comes through here (a person's, a schedule's,
     a world swap's, a jar update's), so this is where a server that is not
     being paid for is refused (app/billing.py). Its machine refuses too."""
-    if power_action(action) not in _STOPS:
-        from app import allowances
-        if await allowances.suspended(server_id):
-            raise EngineError(allowances.SUSPENDED, 409, {"error": "suspended"})
     drv = await _driver(server_id)
+    if power_action(action) not in _STOPS and await _suspended(drv, server_id):
+        from app import allowances
+        raise EngineError(allowances.SUSPENDED, 409, {"error": "suspended"})
     if confirm:
         # Only a driver that knows about pools is told (the mock does not).
         await drv.power(server_id, power_action(action), confirm=True)

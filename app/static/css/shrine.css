@@ -1442,6 +1442,8 @@ html .sec-head h2,html .adm-title{font-family:var(--brush);text-transform:none;l
 .cf-clock{font-family:var(--mono);font-variant-numeric:tabular-nums}
 .cf-gap{margin-top:var(--sp-4)}
 .cf-below{margin-bottom:var(--sp-4)}
+/* The button under what a note says (a missed payment's "Pay now"). */
+.cf-note-act{margin-top:var(--sp-3);justify-content:flex-start}
 .cf-centre{justify-content:center}
 
 /* What customers are told at the top of the page (the console and, later,

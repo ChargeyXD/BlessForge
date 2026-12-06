@@ -24,7 +24,7 @@
 
 import {
   h, api, mount, page, card, sub, note, facts, button, state, field, selectInput,
-  textInput, tick, choice, money, day, modal, refusal, sure, toastError,
+  textInput, tick, choice, money, day, modal, refusal, sure, toastError, leaveFor,
 } from '../config/kit.js';
 
 const TERM = { month: 'Every month', quarter: 'Every 3 months', year: 'Every year' };
@@ -57,15 +57,6 @@ const cores = (pct) => {
 
 const sizes = (plan) => [`${gb(plan.ram_mb)} memory`, cores(plan.cpu_pct),
   `${plan.disk_gb} GB disk`, `${plan.backup_slots} backups kept`].join(' · ');
-
-/* Stripe's page, and nothing else, is where "Pay" may send somebody. */
-function leaveFor(url) {
-  if (typeof url === 'string' && /^https:\/\//.test(url)) {
-    location.assign(url);
-    return true;
-  }
-  return false;
-}
 
 /* --- a legal document, to read before agreeing ----------------- */
 

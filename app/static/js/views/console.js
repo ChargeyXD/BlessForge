@@ -24,6 +24,7 @@ import {
 } from '../core.js';
 import { session, refreshSession, logout, gateFrame } from '../auth.js';
 import { noticeBanner } from '../notices.js';
+import { paintLate } from './console/billing.js';
 
 let host = null;
 let options = { signup: false, reset: false, turnstile: null, brand: 'BlessForge' };
@@ -665,7 +666,8 @@ async function power(server, action) {
     return true;
   } catch (e) {
     toastError(e, `${server.name} did not ${POWER[action][0].toLowerCase()}`);
-    return false;
+    // Suspended since this page was drawn: draw it again, as it is now.
+    return e?.body?.error === 'suspended';
   }
 }
 
@@ -675,13 +677,18 @@ function powerButtons(server, after, { all = false } = {}) {
     onclick: async () => { if (await power(server, action)) after(); },
   }, hl(), icon(POWER[action][1], 14), h('span', POWER[action][0]));
   if (server.installing) return [];
+  // A suspended server can be stopped and nothing else (app/billing.py).
+  const may = !server.suspended;
   return [
-    up ? null : press('start_server', 'primary'),
+    up || !may ? null : press('start_server', 'primary'),
     up ? press('stop_server') : null,
-    up ? press('restart_server') : null,
+    up && may ? press('restart_server') : null,
     up && all ? press('kill_server', 'danger') : null,
   ];
 }
+
+const suspendedPill = () => pill('suspended', 'bad',
+  'Its payment is missing. Paying brings it back.');
 
 function addressLine(server) {
   if (!server.address) return h('span.muted', `Port ${server.port}`);
@@ -706,6 +713,9 @@ const STATE_WORDS = {
    glyph, and not everybody reads those. */
 function stateLine(server) {
   if (server.installing) return 'Being made. This takes a minute or two.';
+  if (server.suspended && server.state !== 'running') {
+    return 'Suspended until it is paid for. It cannot be started.';
+  }
   if (server.state === 'crashed' && server.why === 'memory') {
     return 'It ran out of memory and stopped';
   }
@@ -719,7 +729,8 @@ function serverCard(server, repaint) {
   return h('div.panel.con-server',
     h('header', icon('server', 15), h('h3', server.name),
       state === 'unknown' ? pill('not answering', 'warn',
-        'We could not reach this server\'s machine just now.') : seal(state, { size: 'sm' })),
+        'We could not reach this server\'s machine just now.') : seal(state, { size: 'sm' }),
+      server.suspended ? suspendedPill() : null),
     h('div.pad',
       h('p.con-line', describe(server)),
       h('p.con-line', addressLine(server)),
@@ -732,11 +743,14 @@ function serverCard(server, repaint) {
 
 function roomCard(room, onCreate) {
   return h('div.panel.con-room',
-    h('header', icon('plus', 15), h('h3', 'Room for a server')),
+    h('header', icon('plus', 15), h('h3', 'Room for a server'),
+      room.suspended ? suspendedPill() : null),
     h('div.pad',
       h('p.con-line', `${gb(room.memory_mb)} of memory, yours to use.`),
-      h('p.con-line.muted', 'Nothing has been made in it yet.'),
-      h('div.btnrow',
+      h('p.con-line.muted', room.suspended
+        ? 'Suspended until it is paid for. Nothing can be made in it until then.'
+        : 'Nothing has been made in it yet.'),
+      room.suspended ? null : h('div.btnrow',
         h('button.btn.primary.sm', { onclick: () => onCreate(room) },
           hl(), icon('plus', 14), h('span', 'Create a server')))));
 }
@@ -761,6 +775,8 @@ async function overview(el) {
   const grid = h('div.con-grid');
   // An order still on the payment page, said once per visit to this page.
   const waitingBox = h('div.con-news');
+  // A payment that was missed: what happens when, and "Pay now".
+  const lateBox = h('div.con-news.cf-stack');
   api.get('/api/console/orders').then((d) => {
     const waiting = (d.orders || []).filter((o) => o.state === 'awaiting_payment');
     if (gone || !waiting.length) return;
@@ -787,6 +803,7 @@ async function overview(el) {
     }
     watching = new Set([...watching, ...active.map((j) => j.id)]);
     mount(jobsBox, ...active.map(jobCard));
+    paintLate(lateBox, { after: repaint });
 
     const rooms = data.allowances.filter((a) => !a.used);
     const building = active.length > 0;
@@ -825,7 +842,7 @@ async function overview(el) {
     h('div.cfg-head', h('div',
       h('h2', 'Your servers'),
       h('p.muted', 'Everything on this page is yours, and only you can see it.'))),
-    waitingBox, jobsBox, grid);
+    lateBox, waitingBox, jobsBox, grid);
   await paint();
 }
 
@@ -950,6 +967,9 @@ async function serverView(el, id) {
 
   const head = h('div.con-head');
   const news = h('div.con-news');
+  // This server's missed payment, if it has one, with "Pay now".
+  const late = h('div.con-news.cf-stack');
+  const owed = () => paintLate(late, { server: id, after: soon });
   const tiles = h('div.kpis');
   const paneBox = h('div.con-pane');
 
@@ -958,7 +978,8 @@ async function serverView(el, id) {
     mount(head,
       h('div',
         h('h2', server.name, ' ',
-          state === 'unknown' ? pill('not answering', 'warn') : seal(state, { size: 'sm' })),
+          state === 'unknown' ? pill('not answering', 'warn') : seal(state, { size: 'sm' }),
+          server.suspended ? suspendedPill() : null),
         h('p.con-line', describe(server), ' · ', addressLine(server))),
       h('div.btnrow', ...(may('server.power')
         ? powerButtons(server, soon, { all: may('server.kill') }) : [])));
@@ -987,9 +1008,11 @@ async function serverView(el, id) {
       ]);
       if (gone) return;
       const was = server.state;
+      const held = !!server.suspended;
       server = fresh;
       paintHead();
       paintTiles(stats);
+      if (held !== !!server.suspended) owed();
       if (was !== server.state) pane?.onRunningChanged(server.state === 'running');
     } catch (e) {
       if (e?.status === 401 || e?.status === 404) { route(); return; }
@@ -1005,7 +1028,7 @@ async function serverView(el, id) {
 
   mount(el,
     h('a.con-back', { href: '#/' }, icon('arrowLeft', 14), h('span', 'Your servers')),
-    head, news, tiles,
+    head, late, news, tiles,
     h('div.panel',
       h('header', icon('terminal', 15), h('h3', 'Console')),
       h('div.pad', paneBox)),
@@ -1023,6 +1046,7 @@ async function serverView(el, id) {
           }, hl(), icon('trash', 14), h('span', 'Start over…'))))));
   paintHead();
   paintTiles(null);
+  owed();
 
   if (may('console.read') && !server.installing) {
     const { render } = await import('./tab-console.js');

@@ -45,6 +45,16 @@ export function toMinor(text, decimals = 2) {
   return Number(whole) * 10 ** decimals + Number(part.padEnd(decimals, '0') || 0);
 }
 
+/* Leave for a page somewhere else: Stripe's, to pay. Only an https address
+   is ever followed, and the server is the one that says which. */
+export function leaveFor(url) {
+  if (typeof url === 'string' && /^https:\/\//.test(url)) {
+    location.assign(url);
+    return true;
+  }
+  return false;
+}
+
 export function day(epoch) {
   if (!epoch) return '';
   return new Date(epoch * 1000).toLocaleString(undefined, {
