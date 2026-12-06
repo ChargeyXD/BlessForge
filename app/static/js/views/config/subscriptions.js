@@ -25,10 +25,17 @@
      Call off    a change of plan or price that is waiting
                  (app/planchange.py) is undone at Stripe; the
                  customer is told. Takes a code.
+     Refund      any part of one paid invoice back to the card
+                 it was paid with, as a credit note at Stripe,
+                 and if wanted the subscription ended now
+                 (app/refunds.py). Never more than is left of the
+                 invoice, counting refunds made in Stripe. The
+                 dialog shows every refund, withdrawal and
+                 dispute of it first. Takes a code.
 
-   A customer changes their own plan at the console.
-
-   Money is not moved on this page; that happens at Stripe.
+   A customer changes their own plan, takes back their first
+   order and withdraws at the console. Chargebacks and fraud
+   warnings have their own page (config/disputes.js).
 
    Built from views/config/kit.js only: no file here sets a
    colour, a size or a margin.
@@ -36,7 +43,8 @@
 
 import {
   h, api, mount, page, card, sub, note, table, twoLine, actions, button, state, field,
-  selectInput, numberInput, formDialog, change, day, ago, plural, toast, toastError, price,
+  selectInput, numberInput, textInput, check, formDialog, change, day, ago, plural, toast,
+  toastError, price, toMinor,
 } from './kit.js';
 
 /* A subscription's state, in the owner's words. */
@@ -56,6 +64,16 @@ const WHY = {
   failed: 'the payment did not go through',
   action: 'the bank wants the customer to confirm the payment',
   ended: 'Stripe has ended the subscription',
+  disputed: 'a dispute with the bank was lost',
+};
+
+/* Why money went back, and where it stands. */
+const BACK = {
+  first_order: 'first order taken back', withdrawal: 'withdrawal', owner: 'by you',
+  fraud: 'after a fraud warning', outside: 'made in Stripe', setup_failed: 'never set up',
+};
+const BACK_STATE = {
+  done: ['done', 'ok'], due: ['waiting for Stripe', 'warn'], failed: ['failed', 'bad'],
 };
 
 const capital = (words) => words[0].toUpperCase() + words.slice(1);
@@ -80,6 +98,7 @@ function named(s) {
 function standing(s) {
   const [words, tone] = STATES[s.status] || [s.status, ''];
   const under = [];
+  if (s.disputed) under.push('a payment is disputed with the bank: suspended');
   if (s.unpaid) under.push(WHY[s.unpaid.why] || s.unpaid.why);
   if (s.ends_at) under.push(`set to end ${day(s.ends_at)}`);
   if (s.change) under.push(changeSaid(s.change));
@@ -160,6 +179,88 @@ function callOff(s, repaint) {
   });
 }
 
+/* What has gone back already, and why: shown above the refund form. */
+function history(m) {
+  const show = (minor, currency) => price(minor, currency || m.currency, m.decimals);
+  const out = [];
+  if (m.withdrawal) {
+    const w = m.withdrawal;
+    out.push(note(`Withdrawn by ${w.name} (${w.email}) on ${day(w.received_at)}: `
+      + `${show(w.refund_minor)} back, ${w.worked}.`, 'warn'));
+  }
+  for (const d of m.disputes) {
+    out.push(note(`${d.kind === 'warning' ? 'Fraud warning' : 'Dispute'} of `
+      + `${show(d.amount_minor, d.currency)}, opened ${day(d.opened)}: `
+      + `${d.status.replace(/_/g, ' ')}. See Disputes.`, 'bad'));
+  }
+  out.push(table(['When', 'Why', '#Amount', 'Where it stands'], m.refunds.map((r) => {
+    const [words, tone] = BACK_STATE[r.state] || [r.state, ''];
+    const pending = r.state === 'done' && r.stripe_status === 'pending';
+    return [
+      day(r.done || r.created),
+      twoLine(BACK[r.reason] || r.reason, [r.ends ? 'ended it' : '',
+        r.reason === 'outside' ? '' : r.detail].filter(Boolean).join(' · ')),
+      show(r.amount_minor ?? r.asked_minor, r.currency),
+      twoLine(state(pending ? 'on its way' : words, pending ? 'warn' : tone), r.note),
+    ];
+  }), 'Nothing has gone back yet.'));
+  return out;
+}
+
+async function refund(s, repaint) {
+  let m;
+  try {
+    m = await api.get(`/api/config/subscriptions/${s.id}/money`);
+  } catch (e) { toastError(e); return; }
+  const show = (minor) => price(minor, m.currency, m.decimals);
+  const open = m.invoices.filter((i) => i.left_minor > 0);
+  if (!open.length && !m.can_end) {
+    toast('Nothing paid is left to refund, and it is not running.', 'warn');
+    return;
+  }
+  const pick = selectInput(open.length ? open[open.length - 1].invoice_id : '',
+    open.map((i) => [i.invoice_id, `Paid ${day(i.paid_at)}: ${show(i.paid_minor)}, `
+      + `${show(i.left_minor)} left`]));
+  const howMuch = textInput('', { placeholder: '0.00', mode: 'decimal', max: 16 });
+  const why = textInput('', { max: 200 });
+  const end = check('End the subscription now', false,
+    'Stripe stops charging it, and its server is stopped and kept with its files for a '
+    + 'while, as after a cancellation. Its customer is mailed.');
+  formDialog({
+    title: `Refund ${s.order || `#${s.id}`}`,
+    lead: 'Money goes back to the card it was paid with, as a credit note on the invoice '
+      + `at Stripe. ${s.email || 'Its customer'} is mailed how much.`,
+    wide: true,
+    fields: [
+      ...history(m),
+      open.length ? field('From the invoice', pick) : note('Nothing paid is left to refund.'),
+      open.length ? field('Amount', howMuch, 'Up to what is left of that invoice. Leave it '
+        + 'empty to only end the subscription.') : null,
+      field('Why', why, 'Kept with the refund, for your own record. The customer does not '
+        + 'see it.'),
+      m.can_end ? end : null,
+    ],
+    button: 'Refund',
+    danger: true,
+    needsCode: true,
+    send: (code) => {
+      const minor = howMuch.value.trim() ? toMinor(howMuch.value, m.decimals) : 0;
+      if (minor === null) throw new Error('That is not an amount.');
+      return api.post(`/api/config/subscriptions/${s.id}/refund`, {
+        invoice_id: open.length ? pick.value : null, amount_minor: minor,
+        end: m.can_end ? end.input.checked : false, reason: why.value.trim(), code,
+      });
+    },
+    done: (answer) => {
+      const last = answer.money.refunds[0];
+      return last && last.state === 'due'
+        ? 'Recorded. Stripe could not be reached just now; it is tried again by itself.'
+        : 'Done. The customer has been mailed.';
+    },
+    repaint,
+  });
+}
+
 function moreTime(s, most, repaint) {
   const days = numberInput(7, { min: 1, max: most });
   formDialog({
@@ -233,6 +334,10 @@ export async function subscriptionsTab(body) {
             s.change ? button('Call off', () => callOff(s, reload), {
               kind: 'ghost', title: 'Undo the change of plan or price that is waiting',
             }) : null,
+            s.stripe_id && s.status !== 'failed' ? button('Refund', () => refund(s, reload), {
+              kind: 'ghost', title: 'Give back some or all of a payment, and end it if '
+                + 'wanted; shows what has gone back already',
+            }) : null,
             s.stripe_id && s.status !== 'ended'
               ? button('Compare', () => compare(s), {
                 kind: 'ghost',
@@ -263,7 +368,7 @@ export async function subscriptionsTab(body) {
       + 'warning. "Compare" reads one from Stripe now; "More time" moves a late '
       + 'one\'s dates later and mails the customer the new ones; "New price" moves one '
       + 'to another price of its plan from its renewal; "Call off" undoes a change of '
-      + 'plan or price that is waiting.'),
+      + 'plan or price that is waiting; "Refund" gives back some or all of a payment.'),
     h('div.cf-filters', field('Show', what)),
     list)));
   await load(false);

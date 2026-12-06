@@ -53,6 +53,17 @@ FIELDS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "plan_change_off": (("to",),
                         ("brand", "order", "plan", "to", "when", "why", "price", "signin")),
     "price_change": (("when", "price"), ("brand", "order", "plan", "when", "price", "signin")),
+    # Money going back (app/refunds.py). A withdrawal's confirmation is the
+    # legal proof of receipt: it must repeat the statement and its time.
+    "refunded": (("amount",), ("brand", "order", "plan", "amount", "signin")),
+    "refunded_ended": (("amount", "delete"),
+                       ("brand", "order", "plan", "amount", "delete", "signin")),
+    "withdrawal": (("name", "contract", "email", "received"),
+                   ("brand", "order", "plan", "name", "contract", "email", "received",
+                    "amount", "delete", "signin")),
+    "disputed": ((), ("brand", "order", "plan", "signin")),
+    "dispute_won": ((), ("brand", "order", "plan", "signin")),
+    "dispute_lost": (("delete",), ("brand", "order", "plan", "delete", "signin")),
 }
 LABELS = {
     "signup": "The link to finish making an account",
@@ -80,6 +91,12 @@ LABELS = {
     "plan_change_set": "A customer chose a smaller plan, from their next renewal",
     "plan_change_off": "A plan change waiting for the renewal was called off",
     "price_change": "You moved a subscription to another price, from its next renewal",
+    "refunded": "A refund was made and the subscription goes on",
+    "refunded_ended": "A refund was made and the subscription ended with it",
+    "withdrawal": "The confirmation that a withdrawal (14-day rule) was received",
+    "disputed": "A payment was disputed with the bank: the server is stopped",
+    "dispute_won": "A disputed payment was decided in your favour: the server is back",
+    "dispute_lost": "A disputed payment was decided against you: when the server goes",
 }
 WORDS = {"brand": "the name mail is sent under", "link": "the one-time link",
          "signin": "the console's address", "order": "the order's number",
@@ -90,7 +107,12 @@ WORDS = {"brand": "the name mail is sent under", "link": "the one-time link",
          "was": "the plan it was on before", "to": "the plan it was to move to",
          "when": "the renewal a change takes effect at",
          "why": "why a change was called off",
-         "price": "what each renewal costs from then on"}
+         "price": "what each renewal costs from then on",
+         "amount": "the money that goes back",
+         "name": "the name in a withdrawal statement",
+         "contract": "the contract a withdrawal is from",
+         "email": "where a withdrawal's confirmation goes",
+         "received": "the date and time a withdrawal statement arrived"}
 
 _FINISH = ("Open this link to choose your password and finish:\n\n{link}\n\n"
            "It works once, for two days.\n\n"
@@ -277,6 +299,55 @@ BUILTIN: dict[str, dict[str, str]] = {
                  "If you would rather not go on at that price, you can cancel from Billing "
                  "before then: the server runs to the end of the time already paid for, "
                  "and nothing more is charged.\n\n{signin}/\n")},
+    "refunded": {
+        "subject": "Your {brand} refund of {amount}",
+        "body": ("We have refunded {amount} for your server ({plan}, order {order}). It "
+                 "goes back to the card or account you paid with; your bank usually shows "
+                 "it within 5 to 10 working days.\n\n"
+                 "Your subscription goes on as before.\n\n{signin}/\n")},
+    "refunded_ended": {
+        "subject": "Your {brand} refund of {amount}",
+        "body": ("We have refunded {amount} for your server ({plan}, order {order}). It "
+                 "goes back to the card or account you paid with; your bank usually shows "
+                 "it within 5 to 10 working days.\n\n"
+                 "The subscription has ended, and nothing more will be charged for it. The "
+                 "server has been stopped. Its files are kept until {delete}: you can sign "
+                 "in and download what you want to keep, or order again before then and "
+                 "have the same server back.\n\n{signin}/\n")},
+    "withdrawal": {
+        "subject": "We received your withdrawal from order {contract}",
+        "body": ("This confirms that we received your statement of withdrawal on "
+                 "{received}. It said:\n\n"
+                 "  Name: {name}\n"
+                 "  Contract: order {contract} ({plan})\n"
+                 "  Confirmation to: {email}\n"
+                 "  \"I withdraw from this contract.\"\n\n"
+                 "The contract has ended, and nothing more will be charged for it. "
+                 "{amount} goes back to the card or account you paid with; your bank "
+                 "usually shows it within 5 to 10 working days.\n\n"
+                 "The server has been stopped. Its files are kept until {delete}, so that "
+                 "you can sign in and download what you want to keep.\n\n{signin}/\n")},
+    "disputed": {
+        "subject": "Your {brand} server is stopped: a payment was disputed",
+        "body": ("Your bank has told us that a payment for your server ({plan}, order "
+                 "{order}) is disputed. While the bank looks into it the server is stopped "
+                 "and cannot be started, nothing more is charged for it, and the account "
+                 "cannot place new orders. Its files are kept.\n\n"
+                 "If this is a mistake, please tell your bank, and get in touch with us.\n\n"
+                 "{signin}/\n")},
+    "dispute_won": {
+        "subject": "Your {brand} server can be started again",
+        "body": ("The dispute about a payment for your server ({plan}, order {order}) has "
+                 "been settled in our favour by the bank. The server can be started again, "
+                 "and its subscription goes on as before.\n\n{signin}/\n")},
+    "dispute_lost": {
+        "subject": "Your {brand} subscription has ended",
+        "body": ("The bank has settled the dispute about a payment for your server "
+                 "({plan}, order {order}) in your favour, so its subscription has ended and "
+                 "nothing more will be charged for it.\n\n"
+                 "The server stays stopped. On {delete} the server and all its files will be "
+                 "deleted. Until then you can sign in and download what you want to "
+                 "keep:\n\n{signin}/\n")},
 }
 
 MAX_SUBJECT = 150

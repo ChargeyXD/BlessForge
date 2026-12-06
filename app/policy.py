@@ -177,6 +177,10 @@ RULES: list[Rule] = [
     _r("POST", "/api/console/billing/{number}/change", ANY, doors=CONSOLE_ONLY),
     _r("POST", "/api/console/billing/{number}/change/pay", ANY, doors=CONSOLE_ONLY),
     _r("POST", "/api/console/billing/{number}/change/withdraw", ANY, doors=CONSOLE_ONLY),
+    # Money back (app/refunds.py): the first order's refund, and withdrawal
+    # under the EU's 14-day rule. Each finds the caller's own.
+    _r("POST", "/api/console/billing/{number}/refund", ANY, doors=CONSOLE_ONLY),
+    _r("POST", "/api/console/billing/{number}/withdraw", ANY, doors=CONSOLE_ONLY),
     _r("GET", "/api/console/legal/{document}", ANY, doors=CONSOLE_ONLY),
 
     # --- the node agents (node token, checked in the route) -------------
@@ -225,6 +229,12 @@ RULES: list[Rule] = [
     _r("GET", "/api/config/subscriptions/{sub_id}/prices", ADMIN, doors=CONFIG_ONLY),
     _r("POST", "/api/config/subscriptions/{sub_id}/move", ADMIN, doors=CONFIG_ONLY),
     _r("POST", "/api/config/subscriptions/{sub_id}/call-off", ADMIN, doors=CONFIG_ONLY),
+    _r("GET", "/api/config/subscriptions/{sub_id}/money", ADMIN, doors=CONFIG_ONLY),
+    _r("POST", "/api/config/subscriptions/{sub_id}/refund", ADMIN, doors=CONFIG_ONLY),
+    _r("GET", "/api/config/disputes", ADMIN, doors=CONFIG_ONLY),
+    _r("GET", "/api/config/disputes/{dispute_id}", ADMIN, doors=CONFIG_ONLY),
+    _r("POST", "/api/config/disputes/{dispute_id}/refund-and-end", ADMIN,
+       doors=CONFIG_ONLY),
     _r("POST", "/api/config/allowances", ADMIN, doors=CONFIG_ONLY),
     _r("DELETE", "/api/config/allowances/{allowance_id}", ADMIN, doors=CONFIG_ONLY),
     _r("DELETE", "/api/config/allowances/{allowance_id}/server", ADMIN, doors=CONFIG_ONLY),

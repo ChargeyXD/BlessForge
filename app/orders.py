@@ -1208,6 +1208,7 @@ async def _refund(order_id: int) -> str:
     async with db.session() as s:
         row = (await s.execute(select(Refund, Order).join(Order, Order.id == Refund.order_id)
                                .where(Refund.order_id == int(order_id),
+                                      Refund.reason == "setup_failed",
                                       Refund.state == "due")
                                .order_by(Refund.id))).first()
         if row is None:
@@ -1330,7 +1331,8 @@ async def _claim(stamp: float, limit: int = 20) -> list[int]:
             (Order.state == "awaiting_payment") & Order.checkout_session_id.is_(None)
             & (Order.created_at < no_page),
             (Order.state == "setup_failed") & Order.id.in_(
-                select(Refund.order_id).where(Refund.state == "due")),
+                select(Refund.order_id).where(Refund.state == "due",
+                                              Refund.reason == "setup_failed")),
         )).order_by(Order.id).limit(limit)
     async with db.session() as s:
         if not (await s.execute(wanted.limit(1))).first():

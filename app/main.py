@@ -57,6 +57,7 @@ from app import (
     overrides,
     paynotices,
     planchange,
+    refunds,
     roulette,
     settings as bizsettings,
     specs,
@@ -5635,6 +5636,33 @@ async def console_billing_change_withdraw(number: str, request: Request) -> Resp
         return _billing_refusal(e)
 
 
+@app.post("/api/console/billing/{number}/refund")
+async def console_billing_refund(number: str, request: Request) -> Response:
+    """The first order's refund, inside its window: everything paid goes
+    back and the subscription ends now (app/refunds.py)."""
+    user = _customer(request)
+    try:
+        return JSONResponse({"subscription": await refunds.first_order(
+            user, number, ip=_client_ip(request))}, headers=_QUIET)
+    except billing.BillingError as e:
+        return _billing_refusal(e)
+
+
+@app.post("/api/console/billing/{number}/withdraw")
+async def console_billing_withdraw(number: str, request: Request,
+                                   body: dict = Body(...)) -> Response:
+    """"Confirm withdrawal" (the EU's 14-day rule): the statement (`name`,
+    `email`) is kept with its time and confirmed by mail, the contract ends
+    now, and the money goes back as the owner's rule says."""
+    user = _customer(request)
+    try:
+        return JSONResponse(await refunds.withdraw(user, number, body,
+                                                   ip=_client_ip(request)),
+                            headers=_QUIET)
+    except billing.BillingError as e:
+        return _billing_refusal(e)
+
+
 @app.get("/api/console/legal/{document}")
 async def console_legal(document: str, request: Request,
                         version: int | None = None) -> Response:
@@ -6307,6 +6335,82 @@ async def config_subscription_call_off(sub_id: int, request: Request,
                      detail=f"order {after['order']}: plan change {change['number']} "
                             f"called off ({change['state']})", ip=_client_ip(request))
     return JSONResponse({"ok": True, "change": change, "subscription": after})
+
+
+@app.get("/api/config/subscriptions/{sub_id}/money")
+async def config_subscription_money(sub_id: int, request: Request) -> Response:
+    """A subscription's paid invoices with what is left of each to refund,
+    and every refund, withdrawal and dispute of it."""
+    _owner_only(request)
+    try:
+        return JSONResponse(await refunds.money_of(sub_id))
+    except billing.BillingError as e:
+        return _billing_refusal(e)
+
+
+@app.post("/api/config/subscriptions/{sub_id}/refund")
+async def config_subscription_refund(sub_id: int, request: Request,
+                                     body: dict = Body(...)) -> Response:
+    """Refund `amount_minor` of one paid invoice (`invoice_id`), and end
+    the subscription now if `end`. Needs `code`, a fresh two-factor code:
+    it moves money. Only the owner refunds (the config address is theirs)."""
+    actor = await _owner_with_code(request, body, f"refund subscription #{sub_id}",
+                                   action="config.refunds")
+    try:
+        after = await refunds.by_owner(sub_id, body, actor=actor)
+    except billing.BillingError as e:
+        await auth.audit(actor=actor["username"], action="config.refunds",
+                         detail=f"subscription #{sub_id}: refund refused: {e}",
+                         ip=_client_ip(request), ok=False)
+        return _billing_refusal(e)
+    await auth.audit(actor=actor["username"], action="config.refunds",
+                     detail=f"order {after['order']}: refund of {body.get('amount_minor')} "
+                            f"(smallest unit) from {str(body.get('invoice_id') or '')[:64]}"
+                            + (", and it ends now" if body.get("end") is True else "")
+                            + (f": {str(body.get('reason') or '')[:200]}"
+                               if body.get("reason") else ""),
+                     ip=_client_ip(request),
+                     after={"amount_minor": body.get("amount_minor"),
+                            "end": body.get("end") is True})
+    return JSONResponse({"ok": True, "money": after})
+
+
+@app.get("/api/config/disputes")
+async def config_disputes(request: Request, before: int = 0) -> dict:
+    """Chargebacks, inquiries and fraud warnings, newest first."""
+    _owner_only(request)
+    return await refunds.disputes(before=before or None)
+
+
+@app.get("/api/config/disputes/{dispute_id}")
+async def config_dispute(dispute_id: int, request: Request) -> Response:
+    """One of them, with the facts the bank may want: the order as agreed,
+    the documents accepted, sign-ins, and what was done with the server."""
+    _owner_only(request)
+    try:
+        return JSONResponse(await refunds.dispute(dispute_id))
+    except billing.BillingError as e:
+        return _billing_refusal(e)
+
+
+@app.post("/api/config/disputes/{dispute_id}/refund-and-end")
+async def config_dispute_refund(dispute_id: int, request: Request,
+                                body: dict = Body(...)) -> Response:
+    """After a fraud warning: refund that payment, end its subscription and
+    stop the account ordering. Needs `code`, a fresh two-factor code."""
+    actor = await _owner_with_code(request, body, f"refund and end after warning "
+                                   f"#{dispute_id}", action="config.refunds")
+    try:
+        after = await refunds.refund_and_end(dispute_id, actor=actor)
+    except billing.BillingError as e:
+        return _billing_refusal(e)
+    await auth.audit(actor=actor["username"], action="config.refunds",
+                     detail=f"fraud warning #{dispute_id}"
+                            + (f" (order {after['order']['number']})"
+                               if after.get("order") else "")
+                            + ": refunded and ended; the account may not order",
+                     ip=_client_ip(request))
+    return JSONResponse({"ok": True, "dispute": after})
 
 
 @app.post("/api/config/customers/invite")

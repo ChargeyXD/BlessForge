@@ -95,6 +95,16 @@ customer chooses there becomes the one every one of their servers is paid
 with, if they opened the portal from here in the last day; what is shown
 is read back from Stripe (`pay_method`), never typed here.
 
+**Money going back is app/refunds.py's.** A first order taken back, a
+withdrawal, or the owner's refund with "end it" ends a subscription here at
+once through `shelve` (the same end as a cancellation: room back, server
+kept); Stripe is told straight after, and a refund that cannot reach Stripe
+yet is tried again by the sweep. A payment disputed with the bank holds the
+subscription suspended (`disputed_at`) whatever else is paid, until the
+dispute is won; lost, it runs on the missed-payment clock with the reason
+"disputed", which Stripe ending it does not overwrite and which cannot be
+paid.
+
 No number in this file is the business's: the three timings are settings.
 """
 from __future__ import annotations
@@ -684,7 +694,14 @@ async def _paid(sub_id: int, theirs: dict[str, Any], stamp: float) -> str:
         elif ends is None and was_ending:
             turned = "resumed"
             await _send(s, texts, about, "resumed")
-        if sub.status != "active" or sub.unpaid_since is not None:
+        if sub.disputed_at is not None:
+            # A payment of it is disputed with the bank (app/refunds.py): it
+            # stays suspended, whatever is paid, until the dispute is won.
+            if sub.unpaid_since is not None:
+                kept_since = sub.suspended_at
+                _clear(sub)
+                sub.suspended_at = kept_since
+        elif sub.status != "active" or sub.unpaid_since is not None:
             back = sub.status
             sub.status = "active"
             _clear(sub)
@@ -693,10 +710,11 @@ async def _paid(sub_id: int, theirs: dict[str, Any], stamp: float) -> str:
             await _send(s, texts, about, "paid_again")
         elif sub.note:
             sub.note = ""
+        status = sub.status
     if turned:
         mail.kick()
     if back is None:
-        return "active"
+        return status
     mail.kick()
     await tell_machine(server_id)
     await auth.audit(actor="stripe", action="billing.paid", server_id=server_id or "",
@@ -766,10 +784,11 @@ async def _unpaid(sub_id: int, theirs: dict[str, Any], stamp: float, *, why: str
             sub.unpaid_why = "ended" if over else (why if why in ("failed", "action")
                                                    else "failed")
             did.append("ended" if over else "unpaid")
-        elif over and sub.unpaid_why != "ended":
+        elif over and sub.unpaid_why not in ("ended", "disputed"):
             sub.unpaid_why = "ended"
             did.append("ended")
-        elif not over and why in ("failed", "action") and sub.unpaid_why != "ended":
+        elif not over and why in ("failed", "action") \
+                and sub.unpaid_why not in ("ended", "disputed"):
             sub.unpaid_why = why
         sub.latest_invoice_id = invoice_id[:64] if waiting else None
         sub.checked_at = db.from_epoch(stamp)
@@ -881,23 +900,8 @@ async def _lapse(sub_id: int, theirs: dict[str, Any], stamp: float) -> str:
             return "gone" if sub is None else sub.status
         about = await _about(s, sub, lock=True)
         asked = bool(sub.cancel_at_period_end)
-        server_id = None
-        if about.room is not None:
-            server = await s.get(Server, about.room.server_id, with_for_update=True,
-                                 populate_existing=True) if about.room.server_id else None
-            if server is not None:
-                at = db.from_epoch(stamp)
-                server.shelved_at, server.kept_until = at, db.from_epoch(until)
-                server.shelf_warned_at = None
-                server.suspended_at = server.suspended_at or at
-                server.subscription_id = sub.id
-                server_id = server.uuid
-            about.room.server_id = None
-            about.room.revoked_at = _utcnow()
-        sub.status, sub.ended_at = "cancelled", db.from_epoch(stamp)
+        server_id = await shelve(s, sub, about, stamp, until)
         sub.stripe_status = str(theirs.get("status") or "canceled")[:24]
-        sub.latest_invoice_id, sub.note = None, ""
-        sub.checked_at = db.from_epoch(stamp)
         if server_id:
             await _send(s, texts, about, "sub_lapsed", delete=_day(until))
         else:
@@ -917,6 +921,32 @@ async def _lapse(sub_id: int, theirs: dict[str, Any], stamp: float) -> str:
                                             "its customer's Cancel here. ")
         + kept + "its room went back to the pool.", door=surfaces.CONSOLE)
     return "cancelled"
+
+
+async def shelve(s, sub: Subscription, about: _About, stamp: float, until: float
+                 ) -> str | None:
+    """Inside the caller's transaction, with `sub` and `about` locked: the
+    subscription is over now, not for a missed payment (cancelled, or
+    refunded). Its room goes back to the pool and its server is KEPT,
+    stopped, with its files, until `until`. Returns the kept server's id;
+    the caller tells its machine and stops it once this has committed."""
+    server_id = None
+    if about.room is not None:
+        server = await s.get(Server, about.room.server_id, with_for_update=True,
+                             populate_existing=True) if about.room.server_id else None
+        if server is not None:
+            at = db.from_epoch(stamp)
+            server.shelved_at, server.kept_until = at, db.from_epoch(until)
+            server.shelf_warned_at = None
+            server.suspended_at = server.suspended_at or at
+            server.subscription_id = sub.id
+            server_id = server.uuid
+        about.room.server_id = None
+        about.room.revoked_at = _utcnow()
+    sub.status, sub.ended_at = "cancelled", db.from_epoch(stamp)
+    sub.latest_invoice_id, sub.note = None, ""
+    sub.checked_at = db.from_epoch(stamp)
+    return server_id
 
 
 async def _keep(sub_id: int, stamp: float) -> str:
@@ -1185,8 +1215,9 @@ async def sweep(now: float | None = None) -> dict[str, int]:
                       type(e).__name__)
     out["running"] = await _enforce(stamp)
     await _stuck(stamp)
-    from app import planchange
+    from app import planchange, refunds
     await planchange.sweep(stamp)
+    await refunds.sweep(stamp)
     return out
 
 
@@ -1262,10 +1293,18 @@ class _Row:
     next: PlanChange | None = None
 
 
-def _view(row: _Row, now: float | None = None) -> dict[str, Any]:
+def _view(row: _Row, now: float | None = None, money: dict[str, Any] | None = None
+          ) -> dict[str, Any]:
+    """What the console shows of one subscription. `money`: what its
+    customer can ask for back (app/refunds.py `offers`), where known."""
     from app import planchange
     stamp = clock() if now is None else now
     sub, order, room = row.sub, row.order, row.room
+    money = money or {}
+    # Under dispute with the bank; once lost, it is a late one like any other
+    # (its reason "disputed"), with its dates.
+    disputed = sub.disputed_at is not None and sub.status in LIVING \
+        and sub.unpaid_why != "disputed"
     snap = order.plan if order is not None and isinstance(order.plan, dict) else {}
     terms = None if order is None else (order.list_minor, order.currency, order.term)
     if row.now is not None:
@@ -1289,14 +1328,21 @@ def _view(row: _Row, now: float | None = None) -> dict[str, Any]:
         "ends_at": ends,
         "pay_method": (sub.pay_method or None) if living else None,
         "can_cancel": bool(living and sub.status == "active" and not late
-                           and not sub.cancel_at_period_end),
+                           and not sub.cancel_at_period_end and not disputed),
         "can_resume": bool(living and ends is not None and ends > stamp),
         "can_change_card": living,
         # A change of its plan (app/planchange.py): one that can be asked
         # for, and one that is being paid for or waits for the renewal.
         "can_change": bool(living and sub.status == "active" and not late
                            and not sub.cancel_at_period_end and room is not None
-                           and row.next is None),
+                           and row.next is None and not disputed),
+        # A payment of it is disputed with the customer's bank: it is
+        # suspended until the bank decides (app/refunds.py).
+        "disputed": disputed,
+        # Money back (app/refunds.py): the first order's refund, and the
+        # withdrawal form, each until when and roughly how much.
+        "refund": money.get("refund"),
+        "withdraw": money.get("withdraw"),
         "change": planchange.view(row.next) if row.next is not None else None,
         "server_id": room.server_id if room is not None
         else (kept.uuid if kept is not None else None),
@@ -1311,7 +1357,8 @@ def _view(row: _Row, now: float | None = None) -> dict[str, Any]:
             "suspended": sub.status != "past_due",
             # There is an invoice to pay, and paying it brings the server back.
             "can_pay": bool(sub.status in ("past_due", "suspended")
-                            and sub.unpaid_why != "ended" and sub.latest_invoice_id)}}
+                            and sub.unpaid_why not in ("ended", "disputed")
+                            and sub.latest_invoice_id)}}
 
 
 def _theirs(user_id: int):
@@ -1332,13 +1379,19 @@ async def mine(user: dict) -> list[dict[str, Any]]:
     """This customer's own subscriptions that are running, late, or
     cancelled with a server still kept, oldest first, as their console
     shows them."""
+    from app import refunds
     stamp = clock()
     async with db.session() as s:
-        rows = (await s.execute(_theirs(user["id"]).where(or_(
+        rows = [_Row(*row) for row in (await s.execute(_theirs(user["id"]).where(or_(
             Subscription.status.in_(LIVING + ("ending",)),
             (Subscription.status == "cancelled") & _Kept.uuid.is_not(None)))
-            .order_by(Subscription.id))).all()
-        return [_view(_Row(*row), stamp) for row in rows]
+            .order_by(Subscription.id))).all()]
+    try:
+        money = await refunds.offers(user["id"], rows, stamp)
+    except Exception as e:              # noqa: BLE001
+        log.warning("what can be asked back could not be worked out: %s", type(e).__name__)
+        money = {}
+    return [_view(row, stamp, money.get(row.sub.id)) for row in rows]
 
 
 async def _mine_one(s, user_id: int, number: Any) -> _Row:
@@ -1741,6 +1794,7 @@ def _owner_view(sub: Subscription, order: Order | None, room: Allowance | None,
                 server_name: str | None, kept: Server | None, now: PlanChange | None,
                 nxt: PlanChange | None, email: str | None) -> dict[str, Any]:
     view = _view(_Row(sub, order, room, server_name, kept, now, nxt))
+    disputed = view["disputed"]
     return {**view, "id": sub.id, "email": email or "",
             "mode": sub.mode, "stripe_status": sub.stripe_status or "",
             "stripe_id": sub.stripe_subscription_id or "",
@@ -1750,7 +1804,7 @@ def _owner_view(sub: Subscription, order: Order | None, room: Allowance | None,
             "pay_method": sub.pay_method or None,
             "change": None if nxt is None else {**view["change"], "by": nxt.by},
             "note": sub.note or "",
-            "needs_you": bool(sub.note) or bool(
+            "needs_you": bool(sub.note) or disputed or bool(
                 sub.unpaid_why == "ended" and sub.status in ("past_due", "suspended")
                 and not sub.cancel_at_period_end)}
 

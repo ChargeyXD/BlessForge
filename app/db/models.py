@@ -462,6 +462,10 @@ class Subscription(Base):
     checked_at: Mapped[dt.datetime | None] = mapped_column(TS)
     note: Mapped[str] = mapped_column(String(300), nullable=False, default="",
                                       server_default="")
+    # A payment of it is disputed with the customer's bank (app/refunds.py):
+    # since when. While set, it stays suspended whatever is paid; a dispute
+    # that is won clears it.
+    disputed_at: Mapped[dt.datetime | None] = mapped_column(TS)
 
 
 class Order(Base):
@@ -537,19 +541,34 @@ class Order(Base):
 
 
 class Refund(Base):
-    """Money going back for an order, and whether it has gone yet.
+    """Money going back, and whether it has gone yet (app/refunds.py, and
+    app/orders.py for an order that was paid and could not be set up).
 
-    Written in the same transaction as the reason for it, as `due`; a worker
-    then makes it so at Stripe (a credit note against the invoice, which
-    carries the refund) and marks it `done`. `started_by` is who decided:
-    nobody when BlessForge did, as for an order that was paid and could not
-    be set up.
+    One row is one credit note against one of Stripe's invoices, which
+    carries the refund. Written in the same transaction as the reason for
+    it, as `due`, with what is to go back (`asked_minor`; NULL: all that is
+    left of what was paid) and whether the subscription ends with it
+    (`ends`); a worker then makes it so at Stripe and marks it `done`.
+    `failed`: Stripe said the money could not be sent back.
+
+    `reason`: setup_failed (paid, and no room could be found), first_order
+    (the customer's own refund of a first order, within the window),
+    withdrawal (the EU right of withdrawal), owner (from config), fraud
+    (refunded after a card network's fraud warning), outside (made in
+    Stripe's own dashboard: recorded from its notice, never made here).
+    `started_by` is who decided: nobody when BlessForge did, or Stripe.
+    `stripe_status` is what Stripe says of the refund itself; `detail` how
+    the amount was worked out, or the owner's reason, as said at the time.
     """
     __tablename__ = "refunds"
     __table_args__ = (
         CheckConstraint("mode IN ('test', 'live')", name="ck_refunds_mode"),
         CheckConstraint("state IN ('due', 'done', 'failed')", name="ck_refunds_state"),
-        Index("ix_refunds_state", "state"))
+        CheckConstraint("asked_minor IS NULL OR asked_minor >= 0",
+                        name="ck_refunds_asked"),
+        Index("ix_refunds_state", "state"),
+        Index("ix_refunds_subscription", "subscription_id"),
+        Index("ix_refunds_invoice", "invoice_id"))
     id: Mapped[int] = _pk()
     mode: Mapped[str] = mapped_column(String(4), nullable=False)
     order_id: Mapped[int] = mapped_column(BigID, ForeignKey("orders.id"), nullable=False,
@@ -566,6 +585,101 @@ class Refund(Base):
     note: Mapped[str] = mapped_column(String(300), nullable=False, default="")
     created_at: Mapped[dt.datetime] = _created()
     done_at: Mapped[dt.datetime | None] = mapped_column(TS)
+    # Which subscription and which of Stripe's invoices it is for.
+    subscription_id: Mapped[int | None] = mapped_column(
+        BigID, ForeignKey("subscriptions.id", name="fk_refunds_subscription_id_subscriptions",
+                          ondelete="SET NULL"))
+    invoice_id: Mapped[str | None] = mapped_column(String(64))
+    asked_minor: Mapped[int | None] = mapped_column(BigInteger)
+    ends: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False,
+                                       server_default=false())
+    stripe_refund_id: Mapped[str | None] = mapped_column(String(64), unique=True)
+    stripe_status: Mapped[str] = mapped_column(String(16), nullable=False, default="",
+                                               server_default="")
+    detail: Mapped[str] = mapped_column(String(300), nullable=False, default="",
+                                        server_default="")
+
+
+class Withdrawal(Base):
+    """A customer's withdrawal from a contract, under the EU's 14-day rule
+    (app/refunds.py): the statement as it was sent, when it arrived, when
+    it was confirmed by mail, and how the money going back was worked out.
+    This row is the legal proof, so it is written once and kept when the
+    account goes (`user_id` is then NULL; `name` and `email` are what the
+    statement said).
+    """
+    __tablename__ = "withdrawals"
+    __table_args__ = (
+        CheckConstraint("mode IN ('test', 'live')", name="ck_withdrawals_mode"),
+        CheckConstraint("rule IN ('full', 'deduct')", name="ck_withdrawals_rule"),
+        UniqueConstraint("subscription_id", name="uq_withdrawals_subscription"))
+    id: Mapped[int] = _pk()
+    mode: Mapped[str] = mapped_column(String(4), nullable=False)
+    subscription_id: Mapped[int | None] = mapped_column(
+        BigID, ForeignKey("subscriptions.id", name="fk_withdrawals_subscription_id_subscriptions",
+                          ondelete="SET NULL"))
+    order_id: Mapped[int] = mapped_column(
+        BigID, ForeignKey("orders.id", name="fk_withdrawals_order_id_orders"), nullable=False,
+        index=True)
+    user_id: Mapped[int | None] = mapped_column(
+        BigID, ForeignKey("users.id", name="fk_withdrawals_user_id_users", ondelete="SET NULL"))
+    # The statement: who, which contract, where the confirmation goes.
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    contract: Mapped[str] = mapped_column(String(64), nullable=False)
+    email: Mapped[str] = mapped_column(String(254), nullable=False)
+    statement: Mapped[str] = mapped_column(Text, nullable=False)
+    received_at: Mapped[dt.datetime] = mapped_column(TS, nullable=False)
+    # When the confirmation was handed to the mail queue.
+    confirmed_at: Mapped[dt.datetime | None] = mapped_column(TS)
+    # How the refund was worked out: the rule, and the figures.
+    rule: Mapped[str] = mapped_column(String(8), nullable=False)
+    currency: Mapped[str] = mapped_column(String(3), nullable=False)
+    paid_minor: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    refund_minor: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    worked: Mapped[str] = mapped_column(String(300), nullable=False, default="")
+    ip: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+
+
+class Dispute(Base):
+    """A payment a customer's bank has questioned (app/refunds.py): a
+    chargeback or an inquiry (`kind` dispute), or a card network's early
+    warning that a payment looks like fraud (`kind` warning).
+
+    `status` is Stripe's word for where it stands, kept in step with it;
+    `due_by` the date by which the bank wants an answer. `held` says what
+    BlessForge did about it: suspended (the server was stopped and the
+    account may not order), alerted (only the owner was told), restored
+    (won: the server is back), ended (lost: the subscription ended and the
+    deletion clock runs), refunded (the owner refunded it and ended it).
+    Kept when the account goes: it is part of the money trail.
+    """
+    __tablename__ = "disputes"
+    __table_args__ = (
+        CheckConstraint("mode IN ('test', 'live')", name="ck_disputes_mode"),
+        CheckConstraint("kind IN ('dispute', 'warning')", name="ck_disputes_kind"),
+        UniqueConstraint("mode", "stripe_id", name="uq_disputes_mode_stripe"),
+        Index("ix_disputes_subscription", "subscription_id"))
+    id: Mapped[int] = _pk()
+    mode: Mapped[str] = mapped_column(String(4), nullable=False)
+    kind: Mapped[str] = mapped_column(String(8), nullable=False)
+    stripe_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    subscription_id: Mapped[int | None] = mapped_column(
+        BigID, ForeignKey("subscriptions.id", name="fk_disputes_subscription_id_subscriptions",
+                          ondelete="SET NULL"))
+    customer_id: Mapped[int | None] = mapped_column(
+        BigID, ForeignKey("customers.id", name="fk_disputes_customer_id_customers",
+                          ondelete="SET NULL"))
+    invoice_id: Mapped[str | None] = mapped_column(String(64))
+    payment_id: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    amount_minor: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    currency: Mapped[str] = mapped_column(String(3), nullable=False, default="")
+    reason: Mapped[str] = mapped_column(String(40), nullable=False, default="")
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="")
+    due_by: Mapped[dt.datetime | None] = mapped_column(TS)
+    held: Mapped[str] = mapped_column(String(12), nullable=False, default="")
+    opened_at: Mapped[dt.datetime] = _created()
+    closed_at: Mapped[dt.datetime | None] = mapped_column(TS)
+    note: Mapped[str] = mapped_column(String(300), nullable=False, default="")
 
 
 # --- servers --------------------------------------------------------------------

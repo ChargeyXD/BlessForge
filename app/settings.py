@@ -134,6 +134,19 @@ _SPECS = (
     Spec("timings.warn_days", "int", 3, "timings",
          "Days before deletion that the last warning is sent",
          "Not more than the days a suspended server is kept.", lo=0, hi=30),
+    # --- money going back -------------------------------------------------
+    Spec("refunds.first_hours", "int", 72, "refunds",
+         "Hours a first order can be refunded in full",
+         "A customer's first order, once per customer: the subscription ends, the "
+         "whole payment goes back, and the server is stopped and kept for the time "
+         "a suspended one is. 0 switches this off.", lo=0, hi=720, code=True),
+    Spec("refunds.withdrawal", "choice", "deduct", "refunds",
+         "What goes back when a consumer withdraws within 14 days",
+         "\"deduct\": what was paid, less the days already used, which the law allows "
+         "when the customer asked for the service to start at once (the box ticked "
+         "at the order; without it, everything goes back). \"full\": always "
+         "everything. A withdrawal inside the first-order window above always gets "
+         "everything back.", choices=("deduct", "full"), code=True),
     # --- maintenance ------------------------------------------------------
     Spec("maintenance.on", "bool", False, "maintenance", "Maintenance mode",
          "A banner at the storefront and the console, and checkout is closed. "
@@ -176,8 +189,8 @@ _SPECS = (
     for name in mailtext.BUILTIN
 )
 SPECS: dict[str, Spec] = {spec.key: spec for spec in _SPECS}
-GROUPS = ("shop", "payments", "tax", "timings", "maintenance", "accounts", "mail",
-          "mail texts")
+GROUPS = ("shop", "payments", "tax", "timings", "refunds", "maintenance", "accounts",
+          "mail", "mail texts")
 
 # How stale `peek` may be. The owner's change is in the database at once;
 # the other process (the storefront and the console run apart from config)

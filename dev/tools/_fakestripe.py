@@ -41,6 +41,17 @@ What it models, as Stripe documents it:
     flexible billing mode does: the time left, credited at what was last
     billed for it, and charged at the new price after its discount. Whether
     the next charge goes through is `charges`.
+  * what money going back needs (app/refunds.py): each paid invoice has a
+    payment (a PaymentIntent and its charge, named after the invoice) that
+    `/v1/invoice_payments` finds either way; a credit note with a
+    `refund_amount` makes a refund on that payment (`refund_status` says
+    what Stripe calls it at first; `refund_settles` later); a refund made
+    in the dashboard (`dashboard_refund`); refunds listed per payment or
+    charge; a dispute and how it moves (`dispute`, `dispute_moves`), and a
+    disputed payment refuses a refund; a card network's early fraud
+    warning (`fraud_warning`); and a subscription's paused collection
+    (`pause_collection[behavior]=void`: a renewal's invoice is voided at
+    once and no invoice notice is sent).
 
 It is NOT Stripe. A behaviour is only here because a document of Stripe's
 says so; where one is modelled from memory the comment says so, and the run
@@ -135,6 +146,9 @@ class FakeStripe:
         # that waits for its invoice to be paid.
         self._billed: dict[str, int] = {}
         self._pending: dict[str, dict[str, Any]] = {}
+        # What a refund is called when a credit note makes it: Stripe says
+        # "succeeded" for most cards at once, "pending" for slower ways.
+        self.refund_status = "succeeded"
 
     # --- setting the stage ----------------------------------------------------------
 
@@ -476,7 +490,8 @@ class FakeStripe:
     #   customer and answers with a short-lived https `url`.
 
     _SHOP = ("customers", "products", "prices", "coupons", "checkout", "subscriptions",
-             "invoices", "credit_notes", "payment_methods", "billing_portal")
+             "invoices", "credit_notes", "payment_methods", "billing_portal", "refunds",
+             "invoice_payments", "disputes", "radar", "charges")
     METHODS = ("card", "link", "ideal", "sepa_debit", "bancontact", "paypal")
 
     def _made(self, world: _World, kind: str, prefix: str, obj: dict[str, Any]
@@ -662,16 +677,92 @@ class FakeStripe:
             if asked.get("reason") not in (None, "duplicate", "fraudulent", "order_change",
                                            "product_unsatisfactory"):
                 return self._error(400, "Invalid reason", param="reason")
+            if back and self._open_dispute(world, invoice["id"]):
+                # https://docs.stripe.com/api/errors/codes: charge_disputed.
+                return self._error(400, "The charge you're attempting to refund has been "
+                                        "charged back.", code="charge_disputed")
             invoice["amount_refunded"] += back
             invoice["post_payment_credit_notes_amount"] += amount
+            refunds = []
+            if back:
+                refund = self._refund(world, invoice, back, status=self.refund_status)
+                refunds = [{"amount_refunded": back, "refund": refund["id"],
+                            "type": "refund", "payment_record_refund": None}]
             made = self._made(world, "credit_notes", "cn_", {
                 "object": "credit_note", "invoice": invoice["id"], "amount": amount,
                 "refund_amount": back, "currency": invoice["currency"],
                 "customer": invoice["customer"], "reason": asked.get("reason"),
-                "memo": asked.get("memo"), "status": "issued",
+                "memo": asked.get("memo"), "status": "issued", "refunds": refunds,
+                "post_payment_amount": amount, "pre_payment_amount": 0,
                 "metadata": dict(asked.get("metadata") or {})})
             self.event(self._mode(world), "credit_note.created", dict(made))
+            if refunds:
+                self.event(self._mode(world), "refund.created",
+                           dict(world.of("refunds")[refunds[0]["refund"]]))
+                self.event(self._mode(world), "charge.refunded",
+                           self._charge_of(world, invoice))
             return self._ok(made)
+
+        if head == "credit_notes" and parts == ["credit_notes"] and method == "GET":
+            rows = [n for n in world.of("credit_notes").values()
+                    if not asked.get("invoice") or n["invoice"] == asked["invoice"]]
+            return self._ok({"object": "list", "data": rows[::-1], "has_more": False,
+                             "url": "/v1/credit_notes"})
+
+        if head == "credit_notes" and len(parts) == 2 and method == "GET":
+            found = world.of("credit_notes").get(parts[1])
+            return self._ok(found) if found else self._missing("credit_note", parts[1])
+
+        if head == "invoice_payments" and parts == ["invoice_payments"] and method == "GET":
+            # https://docs.stripe.com/api/invoice-payment/list: by invoice, or
+            # by the payment (payment[type]=payment_intent).
+            wanted_pi = None
+            if isinstance(asked.get("payment"), dict):
+                if asked["payment"].get("type") != "payment_intent":
+                    return self._error(400, "Invalid payment[type]", param="payment[type]")
+                wanted_pi = asked["payment"].get("payment_intent")
+            rows = []
+            for invoice in world.of("invoices").values():
+                if invoice["status"] != "paid" or not invoice["amount_paid"]:
+                    continue
+                if asked.get("invoice") and invoice["id"] != asked["invoice"]:
+                    continue
+                if wanted_pi and self._pi(invoice) != wanted_pi:
+                    continue
+                if asked.get("status") and asked["status"] != "paid":
+                    continue
+                rows.append(self._payment_view(invoice))
+            return self._ok({"object": "list", "data": rows, "has_more": False,
+                             "url": "/v1/invoice_payments"})
+
+        if head == "refunds" and parts == ["refunds"] and method == "GET":
+            rows = [r for r in world.of("refunds").values()
+                    if (not asked.get("payment_intent")
+                        or r["payment_intent"] == asked["payment_intent"])
+                    and (not asked.get("charge") or r["charge"] == asked["charge"])]
+            return self._ok({"object": "list", "data": rows[::-1], "has_more": False,
+                             "url": "/v1/refunds"})
+
+        if head == "refunds" and len(parts) == 2 and method == "GET":
+            found = world.of("refunds").get(parts[1])
+            return self._ok(found) if found else self._missing("refund", parts[1])
+
+        if head == "disputes" and len(parts) == 2 and method == "GET":
+            found = world.of("disputes").get(parts[1])
+            return self._ok({k: v for k, v in found.items() if not k.startswith("_")}) \
+                if found else self._missing("dispute", parts[1])
+
+        if head == "charges" and len(parts) == 2 and method == "GET":
+            invoice = next((i for i in world.of("invoices").values()
+                            if "ch_" + i["id"][3:] == parts[1]), None)
+            return self._ok(self._charge_of(world, invoice)) if invoice \
+                else self._missing("charge", parts[1])
+
+        if head == "radar" and parts[1:2] == ["early_fraud_warnings"] and len(parts) == 3 \
+                and method == "GET":
+            found = world.of("early_fraud_warnings").get(parts[2])
+            return self._ok(found) if found else \
+                self._missing("radar.early_fraud_warning", parts[2])
 
         return self._error(404, "Unrecognized request URL.", kind="invalid_request_error")
 
@@ -710,6 +801,19 @@ class FakeStripe:
                 sub["cancel_at"] = end
             else:
                 sub["cancel_at"] = None
+        if "pause_collection" in asked:
+            # https://docs.stripe.com/billing/subscriptions/pause-payment: the
+            # status stays as it is; "" resumes.
+            value = asked["pause_collection"]
+            if value == "":
+                sub["pause_collection"] = None
+            elif isinstance(value, dict) and value.get("behavior") in (
+                    "void", "keep_as_draft", "mark_uncollectible"):
+                sub["pause_collection"] = {"behavior": value["behavior"],
+                                           "resumes_at": None}
+            else:
+                return self._error(400, "Invalid pause_collection[behavior]",
+                                   param="pause_collection[behavior]")
         if "default_payment_method" in asked:
             chosen = asked["default_payment_method"]
             if chosen == "":
@@ -1263,6 +1367,14 @@ class FakeStripe:
                                 total=total, paid=paid, reason="subscription_cycle")
         self._belongs(invoice, sub)
         sub["latest_invoice"] = invoice["id"]
+        if (sub.get("pause_collection") or {}).get("behavior") == "void":
+            # Collection is paused: the invoice is voided at once, and
+            # Stripe sends no invoice notices for it.
+            invoice.update(status="void", amount_paid=0, amount_remaining=0,
+                           hosted_invoice_url=None)
+            invoice["status_transitions"]["paid_at"] = None
+            invoice["status_transitions"]["voided_at"] = int(self.clock())
+            return [self.event(mode, "customer.subscription.updated", dict(sub))]
         if paid:
             sub["status"] = "active"
             kinds = ["invoice.paid"]
@@ -1360,3 +1472,116 @@ class FakeStripe:
             raise AssertionError(f"that page is already {page['status']}")
         page["status"] = "expired"
         return self.event(mode, "checkout.session.expired", self._page_view(page))
+
+    # --- money going back ---------------------------------------------------------------
+
+    @staticmethod
+    def _pi(invoice: dict[str, Any]) -> str:
+        """The PaymentIntent that paid an invoice: named after it here."""
+        return "pi_" + invoice["id"][3:]
+
+    def _payment_view(self, invoice: dict[str, Any]) -> dict[str, Any]:
+        return {"id": "inpay_" + invoice["id"][3:], "object": "invoice_payment",
+                "amount_paid": invoice["amount_paid"], "currency": invoice["currency"],
+                "invoice": invoice["id"], "is_default": True,
+                "payment": {"type": "payment_intent", "payment_intent": self._pi(invoice)},
+                "status": "paid"}
+
+    def _charge_of(self, world: _World, invoice: dict[str, Any]) -> dict[str, Any]:
+        refunded = sum(r["amount"] for r in world.of("refunds").values()
+                       if r["payment_intent"] == self._pi(invoice)
+                       and r["status"] not in ("failed", "canceled"))
+        return {"id": "ch_" + invoice["id"][3:], "object": "charge",
+                "amount": invoice["amount_paid"], "amount_refunded": refunded,
+                "currency": invoice["currency"], "customer": invoice["customer"],
+                "payment_intent": self._pi(invoice),
+                "refunded": refunded >= invoice["amount_paid"] > 0,
+                "disputed": self._open_dispute(world, invoice["id"])}
+
+    def _refund(self, world: _World, invoice: dict[str, Any], amount: int, *,
+                status: str) -> dict[str, Any]:
+        return self._made(world, "refunds", "re_", {
+            "object": "refund", "amount": amount, "currency": invoice["currency"],
+            "payment_intent": self._pi(invoice), "charge": "ch_" + invoice["id"][3:],
+            "status": status, "failure_reason": None, "reason": None, "metadata": {},
+            "created": int(self.clock())})
+
+    def _open_dispute(self, world: _World, invoice_id: str) -> bool:
+        return any(d["_invoice"] == invoice_id and not d["status"].startswith("warning")
+                   and d["status"] not in ("won", "prevented")
+                   for d in world.of("disputes").values())
+
+    def payment_of(self, mode: str, invoice_id: str) -> str:
+        return self._pi(self.worlds[mode].of("invoices")[invoice_id])
+
+    def dashboard_refund(self, mode: str, invoice_id: str, amount: int
+                         ) -> list[dict[str, Any]]:
+        """Somebody refunds part of a payment in Stripe's dashboard, with no
+        credit note. Returns the notices."""
+        world = self.worlds[mode]
+        invoice = world.of("invoices")[invoice_id]
+        if invoice["amount_refunded"] + amount > invoice["amount_paid"]:
+            raise AssertionError("more than was paid")
+        invoice["amount_refunded"] += amount
+        refund = self._refund(world, invoice, amount, status="succeeded")
+        return [self.event(mode, "refund.created", dict(refund)),
+                self.event(mode, "charge.refunded", self._charge_of(world, invoice))]
+
+    def refund_settles(self, mode: str, refund_id: str, *, ok: bool = True
+                       ) -> dict[str, Any]:
+        """A refund that was on its way arrives, or fails."""
+        world = self.worlds[mode]
+        refund = world.of("refunds")[refund_id]
+        if not ok and refund["status"] != "failed":
+            # The money is back in the balance: the charge no longer counts
+            # it as refunded.
+            refund["failure_reason"] = "expired_or_canceled_card"
+            for invoice in world.of("invoices").values():
+                if self._pi(invoice) == refund["payment_intent"]:
+                    invoice["amount_refunded"] = max(
+                        0, invoice.get("amount_refunded", 0) - refund["amount"])
+        refund["status"] = "succeeded" if ok else "failed"
+        return self.event(mode, "refund.updated" if ok else "refund.failed", dict(refund))
+
+    def dispute(self, mode: str, invoice_id: str, *, status: str = "needs_response",
+                reason: str = "fraudulent") -> dict[str, Any]:
+        """The customer's bank questions the payment of an invoice: a
+        chargeback, or (`warning_needs_response`) an inquiry."""
+        world = self.worlds[mode]
+        invoice = world.of("invoices")[invoice_id]
+        made = self._made(world, "disputes", "du_", {
+            "object": "dispute", "amount": invoice["amount_paid"],
+            "currency": invoice["currency"], "charge": "ch_" + invoice["id"][3:],
+            "payment_intent": self._pi(invoice), "reason": reason, "status": status,
+            "is_charge_refundable": status.startswith("warning"),
+            "evidence_details": {"due_by": int(self.clock()) + 7 * 86400,
+                                 "has_evidence": False, "past_due": False,
+                                 "submission_count": 0},
+            "created": int(self.clock()), "_invoice": invoice_id})
+        return self.event(mode, "charge.dispute.created",
+                          {k: v for k, v in made.items() if not k.startswith("_")})
+
+    def dispute_moves(self, mode: str, dispute_id: str, status: str) -> dict[str, Any]:
+        """Where a dispute stands changes: `won`, `lost`, `warning_closed`
+        and `prevented` close it."""
+        world = self.worlds[mode]
+        found = world.of("disputes")[dispute_id]
+        found["status"] = status
+        found["is_charge_refundable"] = status.startswith("warning")
+        kind = "charge.dispute.closed" if status in ("won", "lost", "warning_closed",
+                                                     "prevented") \
+            else "charge.dispute.updated"
+        return self.event(mode, kind, {k: v for k, v in found.items()
+                                       if not k.startswith("_")})
+
+    def fraud_warning(self, mode: str, invoice_id: str, *, actionable: bool = True
+                      ) -> dict[str, Any]:
+        """A card network's early warning that the payment of an invoice
+        looks like fraud."""
+        world = self.worlds[mode]
+        invoice = world.of("invoices")[invoice_id]
+        made = self._made(world, "early_fraud_warnings", "issfr_", {
+            "object": "radar.early_fraud_warning", "actionable": actionable,
+            "charge": "ch_" + invoice["id"][3:], "payment_intent": self._pi(invoice),
+            "fraud_type": "made_with_stolen_card", "created": int(self.clock())})
+        return self.event(mode, "radar.early_fraud_warning.created", dict(made))

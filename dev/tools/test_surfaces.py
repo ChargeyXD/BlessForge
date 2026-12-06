@@ -317,6 +317,12 @@ CONFIG = [pat(m, p) for m, p in (
     ("GET", "/api/config/subscriptions/{sub_id}/prices"),
     ("POST", "/api/config/subscriptions/{sub_id}/move"),
     ("POST", "/api/config/subscriptions/{sub_id}/call-off"),
+    # ...and money going back (app/refunds.py): what was paid and what has
+    # gone back, a refund, and the chargebacks and fraud warnings.
+    ("GET", "/api/config/subscriptions/{sub_id}/money"),
+    ("POST", "/api/config/subscriptions/{sub_id}/refund"),
+    ("GET", "/api/config/disputes"), ("GET", "/api/config/disputes/{dispute_id}"),
+    ("POST", "/api/config/disputes/{dispute_id}/refund-and-end"),
     ("POST", "/api/config/allowances"), ("DELETE", "/api/config/allowances/{allowance_id}"),
     ("DELETE", "/api/config/allowances/{allowance_id}/server"),
     ("GET", "/api/config/unlock"), ("POST", "/api/config/unlock"),
@@ -390,10 +396,13 @@ OWN = [pat(m, p) for m, p in (
     ("POST", "/api/console/billing/{number}/change"),
     ("POST", "/api/console/billing/{number}/change/pay"),
     ("POST", "/api/console/billing/{number}/change/withdraw"),
+    # Money back: the first order's refund, and withdrawing from the contract.
+    ("POST", "/api/console/billing/{number}/refund"),
+    ("POST", "/api/console/billing/{number}/withdraw"),
     ("GET", "/api/console/legal/{document}"))]
 signed_in = [r for r in at_console if r.permission != policy.PUBLIC]
 check("...and, signed in, a customer's own things, their orders and what they owe: "
-      "twenty-three routes that ask only for a session",
+      "thirty routes that ask only for a session",
       sorted((r.method, r.pattern.pattern) for r in signed_in) == sorted(OWN)
       and all(r.permission == policy.ANY for r in signed_in),
       f"{[(r.method, r.pattern.pattern, r.permission) for r in signed_in]}")

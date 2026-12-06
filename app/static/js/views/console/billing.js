@@ -18,7 +18,9 @@
    back from it proves nothing; the card shown is read back from
    Stripe. An invoice's PDF is Stripe's, asked for at each press.
    "Change plan" and the note of a change that is waiting are in
-   views/console/planchange.js.
+   views/console/planchange.js; the first order's refund, the
+   withdrawal form and the note of a disputed payment are in
+   views/console/moneyback.js.
 
    Built from views/config/kit.js only: no colour, size or
    margin is set in this file.
@@ -29,6 +31,7 @@ import {
   price, day, sure, toast, toastError, leaveFor, refusal,
 } from '../config/kit.js';
 import { changeNote, changePlan } from './planchange.js';
+import { disputedNote, refundNote, withdraw } from './moneyback.js';
 
 const name = (s) => s.server_name || s.plan || `Order ${s.order}`;
 
@@ -51,6 +54,12 @@ function words(s) {
         `The subscription for ${what} has ended and nothing more is charged for it. `
         + `The server is suspended on ${day(u.suspend_at)}, and ${gone}. Download what `
         + 'you want to keep before then.', 'warn'];
+  }
+  if (u.why === 'disputed') {
+    return [`${what} is suspended`,
+      'Its payment was disputed with your bank, and the bank has taken it back, so its '
+      + `subscription has ended and ${gone}. Download what you want to keep before then.`,
+      'bad'];
   }
   if (u.suspended) {
     return [`${what} is suspended`,
@@ -171,6 +180,7 @@ function subscriptionCard(s, { press, go, repaint }) {
   ]);
 
   const body = [];
+  if (s.disputed) body.push(disputedNote(s));
   if (s.unpaid) body.push(lateNote(s, repaint));
   if (s.kept) {
     body.push(keptNote({ ...s.kept, server_id: s.kept.server_id,
@@ -185,6 +195,7 @@ function subscriptionCard(s, { press, go, repaint }) {
       + 'on as before.', 'warn'));
   }
   if (s.change) body.push(changeNote(s, press));
+  if (s.refund) body.push(refundNote(s, press));
   body.push(lines);
 
   const buttons = [];
@@ -213,6 +224,12 @@ function subscriptionCard(s, { press, go, repaint }) {
         return answer;
       });
     }, { kind: 'ghost' }));
+  }
+  if (s.withdraw) {
+    buttons.push(button('Withdraw from contract here', () => withdraw(s, repaint), {
+      kind: 'ghost', title: 'You can withdraw from this contract within 14 days of making '
+        + 'it, without giving a reason',
+    }));
   }
   if (s.server_id && !s.kept) {
     buttons.push(button('Open the server',

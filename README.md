@@ -1010,11 +1010,11 @@ Everything that decides what is sold, to whom and for how much is set at the
 **config** address, by the owner and nobody else. None of it needs a restart
 or a deploy. (Taking money is being built. A customer can order room for a
 server and pay for it on Stripe's page, gets it the moment Stripe says the
-payment arrived, keeps it for as long as the renewals are paid, can cancel it
-and can change its plan. Not built yet: refunds on request, the withdrawal
-form and tax reports. Until they
-are, orders in Stripe's live mode stay shut whatever the settings say, and the
-whole path works in test mode.)
+payment arrived, keeps it for as long as the renewals are paid, can cancel it,
+can change its plan, can take a first order back or withdraw from it, and the
+owner can refund and answer chargebacks. Not built yet: tax and the list of
+countries sold to. Until they are, orders in Stripe's live mode stay shut
+whatever the settings say, and the whole path works in test mode.)
 
 **Two locks.** The config, dashboard and support addresses do nothing for an
 account without two-factor sign-in except offer to set it up, the owner's
@@ -1212,6 +1212,58 @@ a server over it is stopped by the machine's disk watchdog.
 
 *In Stripe, nothing to set:* upgrades use pending updates, which need no
 setting, and a downgrade is a price change with nothing prorated.
+
+**Money going back.** Every refund is a credit note on the invoice at Stripe,
+with the refund on it, so the invoice, the customer's copy and BlessForge's
+record all say the same; never more goes back than is left of a payment,
+counting refunds somebody made in Stripe's dashboard.
+
+- **A first order taken back.** For a few days after a customer's very first
+  order is paid (**Refunds** under Selling sets how many hours; 0 turns it
+  off), the console offers **Refund my order**: all of it goes back, the
+  subscription ends at once, and the server is stopped and kept with its files
+  for the time a suspended server is kept, so ordering again brings it back.
+  Once per customer.
+- **Withdrawal.** A consumer may withdraw from a contract made online within 14
+  days without giving a reason. **Withdraw from contract here** is on each
+  subscription for those 14 days: it asks for their name and where the
+  confirmation goes, shows what comes back, and only **Confirm withdrawal**
+  sends it. The statement is kept with the date and time it was received and
+  mailed at once to the address given and to the account's, even while Stripe
+  cannot be reached (the money then follows by itself). What comes back is the
+  owner's rule (**Refunds** under Selling): everything, or what was paid less
+  the share of the paid time already used, rounded in the customer's favour,
+  per invoice. The days used are only deducted when the customer ticked that
+  the server should start at once, and never inside the first-order window. A
+  customer who bought with a VAT number is a business and is not offered it.
+- **The owner's refunds.** **Refund** on the Subscriptions page at config
+  shows every payment with what is left of it, and every refund, withdrawal and
+  dispute so far; any part of one payment can go back, with or without ending
+  the subscription now. It takes a fresh code. The customer is mailed the
+  amount.
+- **A refund made in Stripe's dashboard** is recorded once, as made outside
+  BlessForge, and changes nothing else: ending a subscription is done here.
+- **A refund that fails later** (an expired card) is marked failed and the
+  owner is told; Stripe returns the money to the balance.
+
+**Chargebacks and fraud warnings.** When a customer's bank takes a payment back
+the server is suspended at once (its memory kept), Stripe stops charging it
+(collection is paused, so a renewal is voided rather than charged), and the
+account may not order. Won, all of it is back as it was. Lost, the subscription
+ends at Stripe and the server is deleted on the missed-payment clock, with its
+last warning. An inquiry (the bank asking first) and a card network's fraud
+warning stop nothing and tell the owner. The **Disputes** page at config lists
+them with what banks usually ask for: the order as agreed (every box ticked,
+when, and from where), the account's sign-ins and what was done with the
+server. A chargeback is answered in Stripe's dashboard, by its date. After a
+fraud warning, **Refund and end** gives the payment back before it turns into a
+chargeback (which costs a fee), ends the subscription and stops the account
+ordering; it takes a fresh code.
+
+*In Stripe, nothing to set:* the notices these need (refunds, credit notes,
+disputes, early fraud warnings) are part of the list BlessForge registers when
+it connects. An address connected before this version gets them after
+**Connect** is pressed again under Payments.
 
 **Test and live.** An account marked **tester** (Customers, Billing) always
 orders through Stripe's test mode: no money moves and the server is real,

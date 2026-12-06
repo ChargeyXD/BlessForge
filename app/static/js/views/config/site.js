@@ -151,6 +151,12 @@ export async function sellingTab(body, repaint) {
       lead: 'How long a server is kept running, then kept at all, after its payment '
         + 'failed.',
     }),
+    settingsCard(data, 'refunds', {
+      icon: 'undo', title: 'Money going back',
+      lead: 'A customer\'s own refund of a first order, and what a withdrawal under the '
+        + 'EU\'s 14-day rule gives back. Refunds you make yourself are under '
+        + 'Subscriptions.',
+    }),
     settingsCard(data, 'accounts', {
       icon: 'users', title: 'Customer accounts',
       extra: note(data.signup.open ? 'Anybody can ask for an account at the console address.'

@@ -65,7 +65,8 @@ EVENTS: tuple[str, ...] = (
     # money going back
     "charge.refunded", "refund.created", "refund.updated", "refund.failed",
     "credit_note.created",
-    "charge.dispute.created", "charge.dispute.closed", "radar.early_fraud_warning.created",
+    "charge.dispute.created", "charge.dispute.updated", "charge.dispute.closed",
+    "radar.early_fraud_warning.created",
     # who the customer is, for the invoice
     "customer.updated", "customer.tax_id.created", "customer.tax_id.updated",
     "customer.tax_id.deleted",

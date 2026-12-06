@@ -613,6 +613,7 @@ const SECTIONS = [
     ['payments', 'Payments', lazy('payments', 'paymentsTab')],
     ['orders', 'Orders', lazy('orders', 'ordersTab')],
     ['subscriptions', 'Subscriptions', lazy('subscriptions', 'subscriptionsTab')],
+    ['disputes', 'Disputes', lazy('disputes', 'disputesTab')],
   ]],
   ['Customers are told', [
     ['mail', 'Mail', lazy('site', 'mailTab')],
