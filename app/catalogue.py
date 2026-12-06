@@ -39,8 +39,8 @@ from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 
 from app import db
-from app.db.models import (Allowance, Coupon, Plan, PlanPrice, Subscription,
-                           now as _utcnow)
+from app.db.models import (Allowance, Coupon, Order, Plan, PlanPrice, StripeRef,
+                           Subscription, now as _utcnow)
 
 
 class CatalogueError(Exception):
@@ -79,6 +79,7 @@ _CONTROL = re.compile(r"[\x00-\x1f\x7f  ]")
 KINDS = ("percent", "amount")
 MAX_REDEMPTIONS = 1_000_000
 MAX_COUPON_DAYS = 5 * 366
+MAX_COUPON_PAYMENTS = 36         # past that, "every payment" is what is meant
 PAST_PRICES_SHOWN = 50
 
 
@@ -214,25 +215,42 @@ async def selling() -> dict[str, Any]:
 
 # --- plans --------------------------------------------------------------------------
 
-def _price_view(row: PlanPrice) -> dict[str, Any]:
+def _price_view(row: PlanPrice, sold: dict[int, set[str]] | None = None) -> dict[str, Any]:
+    modes = (sold or {}).get(row.id, set())
     return {"id": row.id, "currency": row.currency, "term": row.term,
             "amount_minor": int(row.amount_minor), "decimals": CURRENCIES.get(
                 row.currency, (2, 0))[0],
             "on_offer": bool(row.active) and row.retired_at is None,
             "since": db.epoch(row.created_at), "retired": db.epoch(row.retired_at),
-            "in_stripe": bool(row.stripe_price_id)}
+            # Whether a copy of it has been made at Stripe, which happens the
+            # first time it is sold there, and in which of Stripe's worlds.
+            "in_stripe": bool(modes),
+            "stripe": {"test": "test" in modes, "live": "live" in modes}}
+
+
+async def _sold(s) -> dict[int, set[str]]:
+    """{price id: the modes it has a copy at Stripe in} (app/orders.py makes
+    the copy, keyed "<price id>:in" or ":ex" by how tax is shown)."""
+    out: dict[int, set[str]] = {}
+    for mode, local in (await s.execute(select(StripeRef.mode, StripeRef.local_id).where(
+            StripeRef.kind == "price"))).all():
+        head = str(local).split(":", 1)[0]
+        if head.isdigit():
+            out.setdefault(int(head), set()).add(mode)
+    return out
 
 
 def _plan_view(plan: Plan, prices: list[PlanPrice], holders: int = 0,
-               subscribers: int = 0) -> dict[str, Any]:
+               subscribers: int = 0, sold: dict[int, set[str]] | None = None
+               ) -> dict[str, Any]:
     on = sorted((p for p in prices if p.active and p.retired_at is None),
                 key=lambda p: (p.currency, TERMS.get(p.term, 99)))
     past = sorted((p for p in prices if not (p.active and p.retired_at is None)),
                   key=lambda p: -(db.epoch(p.retired_at) or db.epoch(p.created_at) or 0))
     return {"id": plan.id, **snapshot(plan), "blurb": plan.blurb or "",
             "position": int(plan.position or 0), "active": bool(plan.active),
-            "prices": [_price_view(p) for p in on],
-            "past_prices": [_price_view(p) for p in past[:PAST_PRICES_SHOWN]],
+            "prices": [_price_view(p, sold) for p in on],
+            "past_prices": [_price_view(p, sold) for p in past[:PAST_PRICES_SHOWN]],
             "holders": holders, "subscribers": subscribers}
 
 
@@ -245,13 +263,15 @@ async def plans() -> list[dict[str, Any]]:
             prices.setdefault(p.plan_id, []).append(p)
         holders = dict((await s.execute(
             select(Allowance.plan_id, func.count(Allowance.id))
-            .where(Allowance.plan_id.is_not(None), Allowance.revoked_at.is_(None))
+            .where(Allowance.plan_id.is_not(None), Allowance.revoked_at.is_(None),
+                   Allowance.hold_until.is_(None))
             .group_by(Allowance.plan_id))).all())
         subs = dict((await s.execute(
             select(Subscription.plan_id, func.count(Subscription.id))
             .group_by(Subscription.plan_id))).all())
+        sold = await _sold(s)
         return [_plan_view(r, prices.get(r.id, []), int(holders.get(r.id, 0)),
-                           int(subs.get(r.id, 0))) for r in rows]
+                           int(subs.get(r.id, 0)), sold) for r in rows]
 
 
 async def offered() -> list[dict[str, Any]]:
@@ -296,10 +316,11 @@ async def _view_of(s, plan: Plan) -> dict[str, Any]:
     prices = (await s.execute(select(PlanPrice).where(
         PlanPrice.plan_id == plan.id))).scalars().all()
     holders = (await s.execute(select(func.count(Allowance.id)).where(
-        Allowance.plan_id == plan.id, Allowance.revoked_at.is_(None)))).scalar() or 0
+        Allowance.plan_id == plan.id, Allowance.revoked_at.is_(None),
+        Allowance.hold_until.is_(None)))).scalar() or 0
     subs = (await s.execute(select(func.count(Subscription.id)).where(
         Subscription.plan_id == plan.id))).scalar() or 0
-    return _plan_view(plan, list(prices), int(holders), int(subs))
+    return _plan_view(plan, list(prices), int(holders), int(subs), await _sold(s))
 
 
 async def create_plan(body: Any) -> dict[str, Any]:
@@ -337,13 +358,18 @@ async def delete_plan(plan_id: Any) -> dict[str, Any]:
         view = await _view_of(s, row)
         used = (await s.execute(select(func.count(Allowance.id)).where(
             Allowance.plan_id == row.id))).scalar() or 0
-        if used or view["subscribers"]:
+        ordered = (await s.execute(select(func.count(Order.id)).where(
+            Order.plan_id == row.id))).scalar() or 0
+        if used or ordered or view["subscribers"]:
             raise CatalogueError(
-                "Somebody holds or held this plan, so it stays on the books. Take it "
-                "off offer instead.", 409, error="in_use")
+                "Somebody holds, held or ordered this plan, so it stays on the "
+                "books. Take it off offer instead.", 409, error="in_use")
+        sold = await _sold(s)
+        made = (await s.execute(select(func.count(StripeRef.id)).where(
+            StripeRef.kind == "product", StripeRef.local_id == str(row.id)))).scalar() or 0
         for price in (await s.execute(select(PlanPrice).where(
                 PlanPrice.plan_id == row.id))).scalars().all():
-            if price.stripe_price_id:
+            if price.stripe_price_id or price.id in sold or made:
                 raise CatalogueError(
                     "One of this plan's prices exists in Stripe, so it stays on the "
                     "books. Take it off offer instead.", 409, error="in_use")
@@ -459,6 +485,8 @@ def _coupon_view(row: Coupon, *, now: float, floor_pct: int,
             "max_redemptions": row.max_redemptions, "redeemed": int(row.redeemed or 0),
             "expires": db.epoch(row.expires_at), "active": bool(row.active),
             "note": row.note or "", "created": db.epoch(row.created_at),
+            # How many payments it comes off: 1 the first only, 0 every one.
+            "payments": int(row.payments if row.payments is not None else 1),
             "state": coupon_state(row, now),
             # The floor was raised, or the prices changed, since this was
             # made: it takes off less than it says, wherever it is used.
@@ -510,7 +538,8 @@ async def create_coupon(body: Any, *, floor_pct: int, now: float) -> dict[str, A
     if not isinstance(body, dict):
         raise CatalogueError("That is not a coupon.")
     extra = sorted(set(map(str, body)) - {"code", "kind", "value", "currency", "note",
-                                           "active", "max_redemptions", "expires"})
+                                           "active", "max_redemptions", "expires",
+                                           "payments"})
     if extra:
         raise CatalogueError(f"A coupon has no {', '.join(extra)}.")
     code = body.get("code")
@@ -535,8 +564,10 @@ async def create_coupon(body: Any, *, floor_pct: int, now: float) -> dict[str, A
     else:
         currency = _currency(body.get("currency"))
         value = _amount(body.get("value"), currency, "The amount")
+    payments = _whole(body.get("payments", 1), "The number of payments it comes off",
+                      0, MAX_COUPON_PAYMENTS)
     fields = {"active": True, "note": "", "max_redemptions": None, "expires_at": None,
-              **_limits(body, now=now)}
+              "payments": payments, **_limits(body, now=now)}
     try:
         async with db.session() as s:
             if kind == "amount":
@@ -584,7 +615,7 @@ async def update_coupon(coupon_id: Any, body: Any, *, floor_pct: int,
     is worth and what it is called do not change: make another one."""
     if not isinstance(body, dict):
         raise CatalogueError("That is not a change to a coupon.")
-    fixed = sorted(set(map(str, body)) & {"code", "kind", "value", "currency"})
+    fixed = sorted(set(map(str, body)) & {"code", "kind", "value", "currency", "payments"})
     if fixed:
         raise CatalogueError("What a coupon is called and what it is worth are not "
                              "changed once it exists. Switch it off and make another.")
@@ -613,9 +644,12 @@ async def delete_coupon(coupon_id: Any, *, floor_pct: int, now: float) -> dict[s
     an order that names it has to still find it."""
     async with db.session() as s:
         row = await _one_coupon(s, coupon_id)
-        if int(row.redeemed or 0) or row.stripe_promotion_code_id:
-            raise CatalogueError("That coupon has been used, so it stays on the books. "
-                                 "Switch it off instead.", 409, error="in_use")
+        waiting = (await s.execute(select(func.count(Order.id)).where(
+            Order.coupon_id == row.id, Order.state == "awaiting_payment"))).scalar() or 0
+        if int(row.redeemed or 0) or row.stripe_promotion_code_id or waiting:
+            raise CatalogueError("That coupon has been used, or an order that names it "
+                                 "is being paid for, so it stays on the books. Switch "
+                                 "it off instead.", 409, error="in_use")
         view = _coupon_view(row, now=now, floor_pct=floor_pct)
         await s.delete(row)
         return view

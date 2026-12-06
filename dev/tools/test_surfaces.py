@@ -307,6 +307,7 @@ CONFIG = [pat(m, p) for m, p in (
     ("DELETE", "/api/config/pools/{node_id}"),
     ("POST", "/api/config/pools/{node_id}/network"),
     ("GET", "/api/config/customers"), ("POST", "/api/config/customers/invite"),
+    ("POST", "/api/config/customers/{user_id}/billing"), ("GET", "/api/config/orders"),
     ("POST", "/api/config/allowances"), ("DELETE", "/api/config/allowances/{allowance_id}"),
     ("DELETE", "/api/config/allowances/{allowance_id}/server"),
     ("GET", "/api/config/unlock"), ("POST", "/api/config/unlock"),
@@ -357,9 +358,19 @@ OWN = [pat(m, p) for m, p in (
     ("POST", "/api/console/allowances/{allowance_id}/server"),
     ("GET", "/api/console/servers/{server_id}"),
     ("POST", "/api/console/servers/{server_id}/start-over"),
-    ("GET", "/api/console/jobs"), ("GET", "/api/console/jobs/{job_id}"))]
+    ("GET", "/api/console/jobs"), ("GET", "/api/console/jobs/{job_id}"),
+    # Ordering (app/orders.py): the shop, a quote, "Pay", and an order of
+    # the caller's own by its number.
+    ("GET", "/api/console/shop"), ("POST", "/api/console/shop/quote"),
+    ("GET", "/api/console/orders"), ("POST", "/api/console/orders"),
+    ("GET", "/api/console/orders/{number}"),
+    ("POST", "/api/console/orders/{number}/pay"),
+    ("POST", "/api/console/orders/{number}/cancel"),
+    ("POST", "/api/console/orders/{number}/check"),
+    ("GET", "/api/console/legal/{document}"))]
 signed_in = [r for r in at_console if r.permission != policy.PUBLIC]
-check("...and, signed in, a customer's own things: seven routes that ask only for a session",
+check("...and, signed in, a customer's own things and their orders: sixteen routes that "
+      "ask only for a session",
       sorted((r.method, r.pattern.pattern) for r in signed_in) == sorted(OWN)
       and all(r.permission == policy.ANY for r in signed_in),
       f"{[(r.method, r.pattern.pattern, r.permission) for r in signed_in]}")

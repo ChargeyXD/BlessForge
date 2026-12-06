@@ -63,6 +63,23 @@ class Spec:
     code: bool = False
 
 
+# The ways to pay BlessForge will name to Stripe. Every one confirms while
+# the customer is still on the payment page; one that confirms days later
+# would outlive the room kept for the order.
+PAY_METHODS = ("card", "link")
+
+
+def listed(value: Any) -> list[str]:
+    """A setting kept as names with commas between them, as a list with
+    nothing twice."""
+    out: list[str] = []
+    for part in str(value or "").split(","):
+        part = part.strip()
+        if part and part not in out:
+            out.append(part)
+    return out
+
+
 _SPECS = (
     # --- the shop ---------------------------------------------------------
     Spec("checkout.open", "bool", False, "shop", "Checkout is open",
@@ -71,6 +88,17 @@ _SPECS = (
          "The lowest a discount may bring a price to",
          "As a share of the list price, in percent. 100 allows no discount at all; "
          "0 allows giving a plan away.", lo=0, hi=100),
+    Spec("orders.countries", "text", "", "shop", "Countries you sell to",
+         "Two-letter codes with commas between them, such as NL, DE, BE. A customer "
+         "says which country they live in, and can order only from one of these. "
+         "Empty: nowhere yet, and nothing can be ordered.", max_len=1000,
+         pattern=r"[A-Z]{2}(\s*,\s*[A-Z]{2})*",
+         shape="that is two-letter country codes with commas between them, such as "
+               "NL, DE."),
+    Spec("orders.max_unpaid", "int", 1, "shop",
+         "Unpaid orders one account may have at a time",
+         "Each keeps room for half an hour while its customer is on the payment "
+         "page.", lo=1, hi=5),
     # --- payments ---------------------------------------------------------
     Spec("stripe.mode", "choice", "test", "payments", "Stripe mode",
          "Test takes no real money. Live needs the live keys to be in place.",
@@ -83,6 +111,13 @@ _SPECS = (
          "Starts with pk_live_. Not a secret: the browser is given it.",
          max_len=200, pattern=r"pk_live_[A-Za-z0-9_]{8,190}",
          shape="a live publishable key starts with pk_live_."),
+    Spec("orders.methods", "text", "card", "payments",
+         "Ways to pay that the payment page offers",
+         "Names with commas between them. Known: " + ", ".join(PAY_METHODS) + ". "
+         "\"card\" also covers Apple Pay and Google Pay. Only ways that confirm at "
+         "once are known here: room is kept for half an hour, not for days.",
+         max_len=100, pattern=r"[a-z_]+(\s*,\s*[a-z_]+)*",
+         shape="that is names with commas between them, such as card, link."),
     # --- tax --------------------------------------------------------------
     Spec("tax.collect", "bool", False, "tax", "Collect tax at checkout"),
     Spec("tax.inclusive", "bool", False, "tax", "Prices shown already include tax"),
@@ -208,6 +243,12 @@ def _together(values: dict[str, Any]) -> None:
         raise SettingError(
             "The last warning cannot be sent more days ahead than a suspended server "
             "is kept.", 400, "timings.warn_days")
+    unknown = [m for m in listed(values["orders.methods"]) if m not in PAY_METHODS]
+    if unknown or not listed(values["orders.methods"]):
+        raise SettingError(
+            ("BlessForge does not know " + ", ".join(unknown) + " as a way to pay. "
+             if unknown else "The payment page needs at least one way to pay. ")
+            + "Known: " + ", ".join(PAY_METHODS) + ".", 400, "orders.methods")
     mode = values["stripe.mode"]
     if mode == "live" and not values["stripe.publishable.live"]:
         raise SettingError("Stripe cannot go live without the live publishable key.",

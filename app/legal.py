@@ -113,6 +113,19 @@ async def current_versions() -> dict[str, int]:
     return {doc: int(v) for doc, v in rows if doc in DOCUMENTS}
 
 
+async def current() -> list[dict[str, Any]]:
+    """Each published document as it stands now, without its text: what a
+    customer is shown before agreeing to it. One that was never published
+    is left out."""
+    async with db.session() as s:
+        rows = (await s.execute(
+            select(LegalVersion.document, LegalVersion.version, LegalVersion.title)
+            .order_by(LegalVersion.version))).all()
+    latest = {doc: (int(version), title) for doc, version, title in rows}
+    return [{"document": doc, "name": name, "version": latest[doc][0],
+             "title": latest[doc][1]} for doc, name in DOCUMENTS.items() if doc in latest]
+
+
 async def publish(document: str, *, title: Any, body: Any, note: Any = "",
                   by: int | None = None) -> dict[str, Any]:
     """Publish the next version of a document. Returns it, without the text."""

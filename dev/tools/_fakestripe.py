@@ -17,7 +17,12 @@ What it models, as Stripe documents it:
     body is refused;
   * the error body: {"error": {"type", "code", "message", "param"}};
   * notices: built in the pinned API version of the endpoint, signed with
-    its secret, exactly as app/stripeapi.verify expects them.
+    its secret, exactly as app/stripeapi.verify expects them;
+  * what an order needs (app/orders.py): customers, products, prices,
+    coupons, hosted payment pages in subscription mode with their thirty
+    minute rule, subscriptions, invoices and credit notes. Nobody types a
+    card here: `pay` and `lapse` are what a customer, or the clock, would do
+    on Stripe's page.
 
 It is NOT Stripe. A behaviour is only here because a document of Stripe's
 says so; where one is modelled from memory the comment says so, and the run
@@ -77,6 +82,12 @@ class _World:
         self.secrets: dict[str, str] = {}            # endpoint id -> signing secret
         self.replays: dict[str, tuple[str, int, dict[str, Any]]] = {}
         self.events: list[dict[str, Any]] = []
+        # customers, products, prices, coupons, sessions, subscriptions,
+        # invoices, credit_notes: each {id: object}
+        self.things: dict[str, dict[str, dict[str, Any]]] = {}
+
+    def of(self, kind: str) -> dict[str, dict[str, Any]]:
+        return self.things.setdefault(kind, {})
 
 
 class FakeStripe:
@@ -353,6 +364,8 @@ class FakeStripe:
                     if isinstance(asked.get("metadata"), dict):
                         found["metadata"].update(asked["metadata"])
                     return self._ok(self._endpoint_view(found))
+        if parts[:1] and parts[0] in self._SHOP:
+            return self._shop(world, key, method, parts, asked)
         return self._error(404, f"Unrecognized request URL ({method}: {path}).",
                            kind="invalid_request_error")
 
@@ -394,3 +407,384 @@ class FakeStripe:
         world.endpoints[made["id"]] = made
         world.secrets[made["id"]] = secret
         return self._ok({**made, "secret": secret})
+
+    # --- what an order needs ------------------------------------------------------------
+    #
+    # Checked against Stripe's API reference (version 2026-11-18.endive) on
+    # 2026-12-06, parameter by parameter, for what BlessForge sends:
+    #   checkout/sessions create: `expires_at` "can be anywhere from 30 minutes
+    #     to 24 hours after Checkout Session creation"; `discounts`: "only up
+    #     to one may be specified"; `allowed_payment_method_types`;
+    #     `customer_update` "can only be provided when `customer` is provided";
+    #     a session's `url` is "only present when the session is active".
+    #   coupons create: `duration` once | repeating (with `duration_in_months`)
+    #     | forever.
+    #   subscriptions: the paid-until date is on `items.data[].current_period_end`.
+    #   credit_notes create: `invoice`, `amount`, `refund_amount`, `reason`, `memo`.
+    # Modelled FROM MEMORY, to be settled by the run against real test mode:
+    #   only an open page can be expired; `allow_promotion_codes` is refused
+    #   together with `discounts`; with an existing customer, collecting a tax
+    #   number needs `customer_update[name]=auto` and working tax out needs
+    #   `customer_update[address]=auto`; a coupon's name holds 40 characters;
+    #   cancelling a subscription that is already cancelled is a 404.
+
+    _SHOP = ("customers", "products", "prices", "coupons", "checkout", "subscriptions",
+             "invoices", "credit_notes")
+    METHODS = ("card", "link", "ideal", "sepa_debit", "bancontact", "paypal")
+
+    def _made(self, world: _World, kind: str, prefix: str, obj: dict[str, Any]
+              ) -> dict[str, Any]:
+        obj = {"id": prefix + secrets.token_hex(12), "object": obj.pop("object"),
+               "created": int(self.clock()), "livemode": world.live, **obj}
+        world.of(kind)[obj["id"]] = obj
+        return obj
+
+    def _missing(self, what: str, ident: str, param: str = "id") -> httpx.Response:
+        return self._error(404, f"No such {what}: '{ident}'", code="resource_missing",
+                           param=param)
+
+    @staticmethod
+    def _whole(value: Any) -> int | None:
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            return None
+
+    def _shop(self, world: _World, key: str, method: str, parts: list[str],
+              asked: dict[str, Any]) -> httpx.Response:
+        refused = self._may(key, parts[0] + (":write" if method != "GET" else ":read"))
+        if refused:
+            return refused
+        head = parts[0]
+        if head == "checkout":
+            if parts[1:2] != ["sessions"]:
+                return self._error(404, "Unrecognized request URL.")
+            return self._pages(world, method, parts[2:], asked)
+
+        if head == "customers" and parts == ["customers"] and method == "POST":
+            return self._ok(self._made(world, "customers", "cus_", {
+                "object": "customer", "email": asked.get("email"), "name": None,
+                "address": None, "metadata": dict(asked.get("metadata") or {})}))
+
+        if head == "products" and parts == ["products"] and method == "POST":
+            if not asked.get("name"):
+                return self._error(400, "Missing required param: name.", param="name",
+                                   code="parameter_missing")
+            return self._ok(self._made(world, "products", "prod_", {
+                "object": "product", "name": asked["name"], "active": True,
+                "metadata": dict(asked.get("metadata") or {})}))
+
+        if head == "prices" and parts == ["prices"] and method == "POST":
+            amount = self._whole(asked.get("unit_amount"))
+            if asked.get("product") not in world.of("products"):
+                return self._missing("product", str(asked.get("product")), "product")
+            if amount is None or amount < 0:
+                return self._error(400, "Invalid integer: unit_amount", param="unit_amount")
+            recurring = asked.get("recurring") if isinstance(asked.get("recurring"), dict) \
+                else None
+            if recurring is not None:
+                if recurring.get("interval") not in ("day", "week", "month", "year"):
+                    return self._error(400, "Invalid recurring[interval]",
+                                       param="recurring[interval]")
+                recurring = {"interval": recurring["interval"],
+                             "interval_count": self._whole(
+                                 recurring.get("interval_count", 1)) or 1}
+            if asked.get("tax_behavior", "unspecified") not in (
+                    "inclusive", "exclusive", "unspecified"):
+                return self._error(400, "Invalid tax_behavior", param="tax_behavior")
+            return self._ok(self._made(world, "prices", "price_", {
+                "object": "price", "product": asked["product"],
+                "currency": str(asked.get("currency") or "").lower(),
+                "unit_amount": amount, "recurring": recurring, "active": True,
+                "type": "recurring" if recurring else "one_time",
+                "tax_behavior": asked.get("tax_behavior", "unspecified"),
+                "metadata": dict(asked.get("metadata") or {})}))
+
+        if head == "coupons" and parts == ["coupons"] and method == "POST":
+            duration = asked.get("duration", "once")
+            off = self._whole(asked.get("amount_off"))
+            if duration not in ("once", "repeating", "forever"):
+                return self._error(400, "Invalid duration", param="duration")
+            months = self._whole(asked.get("duration_in_months"))
+            if (duration == "repeating") != (months is not None):
+                return self._error(
+                    400, "duration_in_months is required, and only allowed, when "
+                         "duration is repeating.", param="duration_in_months")
+            if off is None and asked.get("percent_off") is None:
+                return self._error(400, "Either amount_off or percent_off is required.",
+                                   param="amount_off")
+            if off is not None and (off <= 0 or not asked.get("currency")):
+                return self._error(400, "amount_off needs a positive amount and a "
+                                        "currency.", param="amount_off")
+            if len(str(asked.get("name") or "")) > 40:
+                return self._error(400, "Invalid string: name is at most 40 characters.",
+                                   param="name")
+            return self._ok(self._made(world, "coupons", "cpn", {
+                "object": "coupon", "amount_off": off, "percent_off": None,
+                "currency": str(asked.get("currency") or "").lower() or None,
+                "duration": duration, "duration_in_months": months,
+                "max_redemptions": self._whole(asked.get("max_redemptions")),
+                "times_redeemed": 0, "name": asked.get("name"), "valid": True,
+                "metadata": dict(asked.get("metadata") or {})}))
+
+        if head == "subscriptions" and len(parts) == 2:
+            found = world.of("subscriptions").get(parts[1])
+            if found is None:
+                return self._missing("subscription", parts[1])
+            if method == "GET":
+                return self._ok(found)
+            if method == "DELETE":
+                if found["status"] == "canceled":
+                    return self._missing("subscription", parts[1])
+                found.update(status="canceled", canceled_at=int(self.clock()),
+                             ended_at=int(self.clock()))
+                self.event(self._mode(world), "customer.subscription.deleted", dict(found))
+                return self._ok(found)
+
+        if head == "invoices" and len(parts) == 2 and method == "GET":
+            found = world.of("invoices").get(parts[1])
+            return self._ok(found) if found else self._missing("invoice", parts[1])
+
+        if head == "credit_notes" and parts == ["credit_notes"] and method == "POST":
+            invoice = world.of("invoices").get(str(asked.get("invoice")))
+            if invoice is None:
+                return self._missing("invoice", str(asked.get("invoice")), "invoice")
+            amount = self._whole(asked.get("amount"))
+            back = self._whole(asked.get("refund_amount")) or 0
+            amount = invoice["total"] if amount is None else amount
+            credited = sum(n["amount"] for n in world.of("credit_notes").values()
+                           if n["invoice"] == invoice["id"])
+            if amount <= 0 or amount + credited > invoice["total"]:
+                return self._error(
+                    400, "The sum of credit amounts is greater than the invoice total.",
+                    param="amount")
+            if back > amount or back + invoice["amount_refunded"] > invoice["amount_paid"]:
+                return self._error(400, "Refund amount is more than was paid.",
+                                   param="refund_amount")
+            if asked.get("reason") not in (None, "duplicate", "fraudulent", "order_change",
+                                           "product_unsatisfactory"):
+                return self._error(400, "Invalid reason", param="reason")
+            invoice["amount_refunded"] += back
+            made = self._made(world, "credit_notes", "cn_", {
+                "object": "credit_note", "invoice": invoice["id"], "amount": amount,
+                "refund_amount": back, "currency": invoice["currency"],
+                "customer": invoice["customer"], "reason": asked.get("reason"),
+                "memo": asked.get("memo"), "status": "issued",
+                "metadata": dict(asked.get("metadata") or {})})
+            self.event(self._mode(world), "credit_note.created", dict(made))
+            return self._ok(made)
+
+        return self._error(404, "Unrecognized request URL.", kind="invalid_request_error")
+
+    def _mode(self, world: _World) -> str:
+        return "live" if world.live else "test"
+
+    # --- the hosted payment page ------------------------------------------------------
+
+    def _page_view(self, page: dict[str, Any]) -> dict[str, Any]:
+        out = {k: v for k, v in page.items() if not k.startswith("_")}
+        if out["status"] != "open":
+            out["url"] = None
+        return out
+
+    def _tick(self, world: _World) -> None:
+        """Close the pages whose time is up, as Stripe's clock does."""
+        for page in world.of("sessions").values():
+            if page["status"] == "open" and page["expires_at"] <= self.clock():
+                page["status"] = "expired"
+                self.event(self._mode(world), "checkout.session.expired",
+                           self._page_view(page))
+
+    def _pages(self, world: _World, method: str, rest: list[str],
+               asked: dict[str, Any]) -> httpx.Response:
+        self._tick(world)
+        pages = world.of("sessions")
+        if not rest and method == "POST":
+            return self._page_create(world, asked)
+        found = pages.get(rest[0]) if rest else None
+        if found is None:
+            return self._missing("checkout.session", rest[0] if rest else "")
+        if len(rest) == 1 and method == "GET":
+            return self._ok(self._page_view(found))
+        if rest[1:] == ["expire"] and method == "POST":
+            if found["status"] != "open":
+                return self._error(
+                    400, "Only Checkout Sessions with a status in [\"open\"] can be "
+                         f"expired. This Checkout Session has a status of "
+                         f"{found['status']}.")
+            found["status"] = "expired"
+            self.event(self._mode(world), "checkout.session.expired",
+                       self._page_view(found))
+            return self._ok(self._page_view(found))
+        return self._error(404, "Unrecognized request URL.", kind="invalid_request_error")
+
+    def _page_create(self, world: _World, asked: dict[str, Any]) -> httpx.Response:
+        now = self.clock()
+        if asked.get("mode") != "subscription":
+            return self._error(400, "This stand-in only makes subscription pages.",
+                               param="mode")
+        for name in ("success_url",):
+            if not str(asked.get(name) or "").startswith(("https://", "http://")):
+                return self._error(400, f"Missing required param: {name}.", param=name,
+                                   code="parameter_missing")
+        items = asked.get("line_items")
+        if not isinstance(items, list) or len(items) != 1:
+            return self._error(400, "Missing required param: line_items.",
+                               param="line_items", code="parameter_missing")
+        price = world.of("prices").get(str(items[0].get("price")))
+        if price is None:
+            return self._missing("price", str(items[0].get("price")), "line_items[0][price]")
+        if not price["recurring"]:
+            return self._error(400, "You must provide at least one recurring price in "
+                                    "`subscription` mode.", param="line_items")
+        customer = asked.get("customer")
+        if customer is not None and customer not in world.of("customers"):
+            return self._missing("customer", str(customer), "customer")
+        update = asked.get("customer_update") if isinstance(
+            asked.get("customer_update"), dict) else {}
+        if update and customer is None:
+            return self._error(400, "`customer_update` can only be used with `customer`.",
+                               param="customer_update")
+        closes = self._whole(asked.get("expires_at"))
+        if closes is None:
+            closes = int(now) + 24 * 3600
+        elif not now + 30 * 60 <= closes <= now + 24 * 3600:
+            return self._error(
+                400, "The `expires_at` timestamp must be at least 30 minutes and at most "
+                     "24 hours from Checkout Session creation.", param="expires_at")
+        discounts = asked.get("discounts") or []
+        if len(discounts) > 1:
+            return self._error(400, "Only one discount may be specified.",
+                               param="discounts")
+        if discounts and "allow_promotion_codes" in asked:
+            return self._error(400, "You may only specify one of these parameters: "
+                                    "allow_promotion_codes, discounts.")
+        coupon = None
+        if discounts:
+            coupon = world.of("coupons").get(str(discounts[0].get("coupon")))
+            if coupon is None:
+                return self._missing("coupon", str(discounts[0].get("coupon")),
+                                     "discounts[0][coupon]")
+            if coupon["max_redemptions"] is not None \
+                    and coupon["times_redeemed"] >= coupon["max_redemptions"]:
+                return self._error(400, "This coupon has been used up.", code="coupon_expired")
+            if coupon["amount_off"] is not None and coupon["currency"] != price["currency"]:
+                return self._error(400, "The coupon's currency does not match.",
+                                   param="discounts")
+        methods = asked.get("allowed_payment_method_types")
+        if methods is not None and (not isinstance(methods, list) or not methods or any(
+                m not in self.METHODS for m in methods)):
+            return self._error(400, "Invalid allowed_payment_method_types.",
+                               param="allowed_payment_method_types")
+        tax = (asked.get("automatic_tax") or {}).get("enabled") == "true"
+        tax_id = (asked.get("tax_id_collection") or {}).get("enabled") == "true"
+        if customer is not None and tax_id and update.get("name") != "auto":
+            return self._error(
+                400, "Tax ID collection requires updating business name on the customer. "
+                     "To enable tax ID collection for an existing customer, please set "
+                     "`customer_update[name]` to `auto`.", param="customer_update[name]")
+        if customer is not None and tax and update.get("address") != "auto" \
+                and not world.of("customers")[customer].get("address"):
+            return self._error(
+                400, "Automatic tax calculation in Checkout requires a valid address on "
+                     "the Customer. Set `customer_update[address]` to `auto`.",
+                param="customer_update[address]")
+        subtotal = price["unit_amount"] * (self._whole(items[0].get("quantity", 1)) or 1)
+        off = 0
+        if coupon is not None:
+            off = min(subtotal, coupon["amount_off"] or 0)
+        page = self._made(world, "sessions", "cs_live_" if world.live else "cs_test_", {
+            "object": "checkout.session", "mode": "subscription", "status": "open",
+            "payment_status": "unpaid", "customer": customer,
+            "client_reference_id": asked.get("client_reference_id"),
+            "metadata": dict(asked.get("metadata") or {}),
+            "currency": price["currency"], "amount_subtotal": subtotal,
+            "amount_total": subtotal - off,
+            "total_details": {"amount_discount": off, "amount_shipping": 0,
+                              "amount_tax": 0},
+            "automatic_tax": {"enabled": tax}, "expires_at": closes,
+            "success_url": asked.get("success_url"), "cancel_url": asked.get("cancel_url"),
+            "subscription": None, "invoice": None,
+            "payment_method_types": list(methods or ["card"]),
+            "_price": price["id"], "_coupon": coupon["id"] if coupon else None,
+            "_sub_meta": dict((asked.get("subscription_data") or {}).get("metadata") or {})})
+        page["url"] = "https://checkout.stripe.com/c/pay/" + page["id"]
+        return self._ok(self._page_view(page))
+
+    # --- what a customer does on that page, and what time does to it -----------------------
+
+    def page(self, mode: str, order: str) -> dict[str, Any]:
+        """The newest payment page made for this order number."""
+        found = [p for p in self.worlds[mode].of("sessions").values()
+                 if p["client_reference_id"] == order]
+        if not found:
+            raise AssertionError(f"no payment page was made for {order}")
+        return found[-1]
+
+    def pay(self, mode: str, session_id: str, *, tax: int = 0, paid: bool = True,
+            delivered: bool = False) -> dict[str, Any]:
+        """The customer pays on Stripe's page. Makes the subscription and
+        its first invoice, completes the page and returns the notice Stripe
+        would send (`checkout.session.completed`). `tax` is what Stripe's
+        tax engine worked out; `paid` False is a way to pay whose money has
+        not arrived yet when the page is done."""
+        world = self.worlds[mode]
+        self._tick(world)
+        page = world.of("sessions")[session_id]
+        if page["status"] != "open":
+            raise AssertionError(f"that page is {page['status']}: nobody can pay on it")
+        price = world.of("prices")[page["_price"]]
+        coupon = world.of("coupons").get(page["_coupon"] or "")
+        if coupon is not None:
+            coupon["times_redeemed"] += 1
+        inclusive = price["tax_behavior"] == "inclusive"
+        total = page["amount_total"] + (0 if inclusive else tax)
+        now = int(self.clock())
+        every = price["recurring"]
+        days = {"day": 1, "week": 7, "month": 30, "year": 365}[every["interval"]]
+        until = now + days * 86400 * every["interval_count"]
+        invoice = self._made(world, "invoices", "in_", {
+            "object": "invoice", "customer": page["customer"], "currency": page["currency"],
+            "status": "paid" if paid else "open", "total": total, "amount_due": total,
+            "amount_paid": total if paid else 0, "amount_refunded": 0,
+            "billing_reason": "subscription_create"})
+        sub = self._made(world, "subscriptions", "sub_", {
+            "object": "subscription", "customer": page["customer"],
+            "status": "active" if paid else "incomplete",
+            "cancel_at_period_end": False, "currency": page["currency"],
+            "latest_invoice": invoice["id"], "metadata": dict(page["_sub_meta"]),
+            "items": {"object": "list", "data": [{
+                "id": "si_" + secrets.token_hex(8), "object": "subscription_item",
+                "price": dict(price), "quantity": 1, "current_period_start": now,
+                "current_period_end": until}]}})
+        invoice["subscription"] = sub["id"]
+        page.update(status="complete", payment_status="paid" if paid else "unpaid",
+                    subscription=sub["id"], invoice=invoice["id"], amount_total=total)
+        page["total_details"]["amount_tax"] = tax
+        return self.event(mode, "checkout.session.completed", self._page_view(page),
+                          delivered=delivered)
+
+    def clears(self, mode: str, session_id: str, *, ok: bool = True) -> dict[str, Any]:
+        """Money that was on its way arrives (or does not)."""
+        world = self.worlds[mode]
+        page = world.of("sessions")[session_id]
+        sub = world.of("subscriptions")[page["subscription"]]
+        invoice = world.of("invoices")[page["invoice"]]
+        if ok:
+            page["payment_status"] = "paid"
+            sub["status"] = "active"
+            invoice.update(status="paid", amount_paid=invoice["total"])
+        else:
+            sub["status"] = "incomplete_expired"
+            invoice["status"] = "void"
+        return self.event(mode, "checkout.session.async_payment_"
+                          + ("succeeded" if ok else "failed"), self._page_view(page))
+
+    def lapse(self, mode: str, session_id: str) -> dict[str, Any]:
+        """The page's time runs out at Stripe. Returns the notice."""
+        world = self.worlds[mode]
+        page = world.of("sessions")[session_id]
+        if page["status"] != "open":
+            raise AssertionError(f"that page is already {page['status']}")
+        page["status"] = "expired"
+        return self.event(mode, "checkout.session.expired", self._page_view(page))

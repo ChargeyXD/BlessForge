@@ -49,6 +49,7 @@ from app import (
     nodes,
     notices,
     optimizer,
+    orders,
     players,
     plugins,
     properties,
@@ -129,6 +130,9 @@ async def _lifespan(_app: FastAPI):
     # like mail: the one that faces the internet stores them, and either
     # being up is enough for a payment to open its server.
     background.append(asyncio.create_task(paynotices.run_forever()))
+    # Orders that were not paid in time give their room back, and a refund
+    # that is due is made, from whichever process looks first.
+    background.append(asyncio.create_task(orders.run_forever()))
     if not config.REDIS_URL and house:
         background.append(asyncio.create_task(watcher.run_forever()))
         from app import history, schedules
@@ -5355,6 +5359,121 @@ async def console_job(job_id: str, request: Request) -> dict:
     return _customer_job(await _own_job(request, job_id))
 
 
+# --- ordering (the customer, at the console) -----------------------------------------
+# app/orders.py has the rules. Nothing here trusts what the page worked out:
+# every route hands the order module what was asked and who asked.
+
+_QUIET = {"Cache-Control": "no-store"}
+
+
+def _order_refusal(e: orders.OrderError) -> JSONResponse:
+    body = {"detail": str(e), **e.body}
+    if e.error:
+        body["error"] = e.error
+    return JSONResponse(body, status_code=e.status, headers=_QUIET)
+
+
+@app.get("/api/console/shop")
+async def console_shop(request: Request) -> Response:
+    """What can be ordered right now, where, and what has to be agreed to;
+    and this customer's orders that are waiting to be paid."""
+    user = _customer(request)
+    try:
+        return JSONResponse(await orders.offer(user), headers=_QUIET)
+    except orders.OrderError as e:
+        return _order_refusal(e)
+
+
+@app.post("/api/console/shop/quote")
+async def console_quote(request: Request, body: dict = Body(...)) -> Response:
+    """What an order would come to: `plan`, `term`, `currency`, and a
+    `coupon` code if there is one. Keeps nothing."""
+    user = _customer(request)
+    try:
+        return JSONResponse(await orders.quote(user, body, ip=_client_ip(request)),
+                            headers=_QUIET)
+    except orders.OrderError as e:
+        return _order_refusal(e)
+
+
+@app.get("/api/console/orders")
+async def console_orders(request: Request) -> Response:
+    """This customer's own orders, newest first."""
+    user = _customer(request)
+    return JSONResponse({"orders": await orders.mine(user)}, headers=_QUIET)
+
+
+@app.post("/api/console/orders")
+async def console_order(request: Request, body: dict = Body(...)) -> Response:
+    """"Pay": `plan`, `term`, `currency`, `country`, optionally `coupon` and
+    `region`; `expect.first_minor`, the price the page showed; `agree`, each
+    document and box with the version that was ticked. Answers with the
+    order and the address of Stripe's payment page for it."""
+    user = _customer(request)
+    try:
+        return JSONResponse(await orders.place(user, body, ip=_client_ip(request)),
+                            headers=_QUIET)
+    except orders.OrderError as e:
+        return _order_refusal(e)
+
+
+@app.get("/api/console/orders/{number}")
+async def console_order_one(number: str, request: Request) -> Response:
+    user = _customer(request)
+    try:
+        return JSONResponse({"order": await orders.get(user, number)}, headers=_QUIET)
+    except orders.OrderError as e:
+        return _order_refusal(e)
+
+
+@app.post("/api/console/orders/{number}/pay")
+async def console_order_pay(number: str, request: Request) -> Response:
+    """Back to the payment page of an order that is still waiting."""
+    user = _customer(request)
+    try:
+        return JSONResponse(await orders.pay(user, number), headers=_QUIET)
+    except orders.OrderError as e:
+        return _order_refusal(e)
+
+
+@app.post("/api/console/orders/{number}/cancel")
+async def console_order_cancel(number: str, request: Request) -> Response:
+    """Give an unpaid order up: its payment page is closed and its room
+    goes back."""
+    user = _customer(request)
+    try:
+        return JSONResponse({"order": await orders.cancel(user, number)}, headers=_QUIET)
+    except orders.OrderError as e:
+        return _order_refusal(e)
+
+
+@app.post("/api/console/orders/{number}/check")
+async def console_order_check(number: str, request: Request) -> Response:
+    """Has the payment arrived? Looks; makes nothing by being asked."""
+    user = _customer(request)
+    try:
+        return JSONResponse({"order": await orders.check(user, number)}, headers=_QUIET)
+    except orders.OrderError as e:
+        return _order_refusal(e)
+
+
+@app.get("/api/console/legal/{document}")
+async def console_legal(document: str, request: Request,
+                        version: int | None = None) -> Response:
+    """A published legal document, for reading before it is agreed to: the
+    current version, or the one asked for."""
+    _customer(request)
+    try:
+        shown = await legal.read(document, version)
+    except legal.LegalError:
+        shown = None
+    if shown is None:
+        raise HTTPException(404, "Not found.")
+    return JSONResponse({k: shown[k] for k in ("document", "version", "title", "body",
+                                               "published")}
+                        | {"name": legal.DOCUMENTS[document]}, headers=_QUIET)
+
+
 # --- two-factor sign-in and API tokens (your own) ----------------------------
 
 
@@ -5867,6 +5986,48 @@ async def config_customers(request: Request) -> dict:
             "sizes": {"min_mb": allowances.MIN_MB, "max_mb": allowances.MAX_MB}}
 
 
+@app.post("/api/config/customers/{user_id}/billing")
+async def config_customer_billing(user_id: int, request: Request,
+                                  body: dict = Body(...)) -> Response:
+    """Mark a customer as a tester (`tester`: their orders use Stripe's
+    test mode, so they pay with play money) or as one who may not order
+    (`flagged`, with a `note`). Needs `code`, a fresh two-factor code: a
+    tester gets real servers without paying."""
+    actor = await _owner_with_code(request, body, f"change how customer #{user_id} "
+                                   "is billed", action="config.customers")
+    try:
+        before, after = await orders.set_billing(
+            user_id, tester=body.get("tester"), flagged=body.get("flagged"),
+            note=body.get("note"))
+    except orders.OrderError as e:
+        await auth.audit(actor=actor["username"], action="config.customers",
+                         detail=f"customer #{user_id}: refused: {e}",
+                         ip=_client_ip(request), ok=False)
+        return _order_refusal(e)
+    said = []
+    if before["tester"] != after["tester"]:
+        said.append("is a tester now (pays in Stripe's test mode)" if after["tester"]
+                    else "is no longer a tester")
+    if before["flagged"] != after["flagged"]:
+        said.append(f"may not order ({after['flag_note'] or 'no reason given'})"
+                    if after["flagged"] else "may order again")
+    await auth.audit(actor=actor["username"], action="config.customers",
+                     detail=f"{after['email']} (#{user_id}) "
+                            + (" and ".join(said) or "unchanged"),
+                     ip=_client_ip(request))
+    return JSONResponse({"ok": True, "customer": {k: after[k] for k in (
+        "id", "tester", "flagged", "flag_note")}})
+
+
+@app.get("/api/config/orders")
+async def config_orders(request: Request, state: str = "", before: int = 0) -> dict:
+    """Orders, newest first, with what became of each; and what stands
+    between each of Stripe's modes and an order being taken."""
+    _owner_only(request)
+    return {**await orders.listing(state=state or None, before=before or None),
+            "states": list(orders.STATES), "ready": await orders.readiness()}
+
+
 @app.post("/api/config/customers/invite")
 async def config_invite(request: Request, body: dict = Body(...)) -> Response:
     """Send an address the link that makes an account. Works with public
@@ -6192,7 +6353,9 @@ async def config_payments(request: Request) -> dict:
     signing secret: whether each is in place."""
     _owner_only(request)
     return {**await stripelink.state(), "active": await bizsettings.get("stripe.mode"),
-            "notices": await paynotices.status(), "unlock": await _unlock_state(request)}
+            "notices": await paynotices.status(), "unlock": await _unlock_state(request),
+            # What is still in the way of taking an order, in each mode.
+            "orders": await orders.readiness()}
 
 
 @app.post("/api/config/payments/{mode}/check")

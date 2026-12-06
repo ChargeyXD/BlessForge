@@ -155,6 +155,16 @@ class Customer(Base):
     vat_verified_at: Mapped[dt.datetime | None] = mapped_column(TS)
     stripe_customer_id: Mapped[str | None] = mapped_column(String(64), unique=True)
     created_at: Mapped[dt.datetime] = _created()
+    # A tester's orders always go through Stripe's test mode, whatever the
+    # shop's switch says (app/orders.py): the owner's own rehearsals. Set by
+    # the owner with a fresh code, because it means "pays with play money".
+    tester: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False,
+                                         server_default=false())
+    # When the owner (or, later, a fraud warning) said this account may not
+    # order, and why. NULL: it may.
+    flagged_at: Mapped[dt.datetime | None] = mapped_column(TS)
+    flag_note: Mapped[str] = mapped_column(String(200), nullable=False, default="",
+                                           server_default="")
 
 
 class AccountToken(Base):
@@ -249,6 +259,12 @@ class Allowance(Base):
         BigID, ForeignKey("plans.id", name="fk_allowances_plan_id_plans",
                           ondelete="SET NULL"))
     plan_limits: Mapped[dict | None] = mapped_column(JSONType)
+    # Set: this is a HOLD, room kept for an order that has not been paid for
+    # yet (app/orders.py). It counts against the pool like any other room,
+    # so what is being paid for cannot be sold twice, but nothing can be
+    # made in it and its customer is not shown it. Payment clears this and
+    # the room is theirs; no payment and the hold is taken back.
+    hold_until: Mapped[dt.datetime | None] = mapped_column(TS)
 
 
 # --- capacity -------------------------------------------------------------------
@@ -350,8 +366,16 @@ class PlanPrice(Base):
 
 
 class Subscription(Base):
-    """Mirrors Stripe through its webhooks."""
+    """What a customer pays for, month after month: one server's room.
+
+    Made when an order is paid (app/orders.py) and kept in step with Stripe
+    by its notices from then on. `status` is BlessForge's own word for it
+    and what everything here reads; `stripe_status` is Stripe's, kept beside
+    it for the owner. `current_period_end` is until when it is paid.
+    """
     __tablename__ = "subscriptions"
+    __table_args__ = (
+        CheckConstraint("mode IN ('test', 'live')", name="ck_subscriptions_mode"),)
     id: Mapped[int] = _pk()
     customer_id: Mapped[int] = mapped_column(
         BigID, ForeignKey("customers.id", ondelete="CASCADE"), nullable=False, index=True)
@@ -362,6 +386,120 @@ class Subscription(Base):
     current_period_end: Mapped[dt.datetime | None] = mapped_column(TS)
     cancel_at_period_end: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     created_at: Mapped[dt.datetime] = _created()
+    mode: Mapped[str] = mapped_column(String(4), nullable=False, default="test",
+                                      server_default="test")
+    stripe_status: Mapped[str] = mapped_column(String(24), nullable=False, default="",
+                                               server_default="")
+    # The order it began with, the price it was sold at, and the room it
+    # pays for.
+    order_id: Mapped[int | None] = mapped_column(
+        BigID, ForeignKey("orders.id", name="fk_subscriptions_order_id_orders",
+                          ondelete="SET NULL"))
+    price_id: Mapped[int | None] = mapped_column(
+        BigID, ForeignKey("plan_prices.id", name="fk_subscriptions_price_id_plan_prices"))
+    allowance_id: Mapped[int | None] = mapped_column(
+        BigID, ForeignKey("allowances.id", name="fk_subscriptions_allowance_id_allowances",
+                          ondelete="SET NULL"))
+
+
+class Order(Base):
+    """One order for one server: what was agreed, and what became of it.
+
+    Written when a customer presses "Pay" (app/orders.py), before Stripe is
+    asked for anything, and never rewritten afterwards except to say what
+    happened next. `plan` and `coupon` are what those said THEN; the amounts
+    are what BlessForge worked out and told Stripe, and `tax_minor` and
+    `paid_minor` are what Stripe says was charged. `number` is what the
+    customer, the invoice and Stripe all call it.
+
+    `state`: awaiting_payment (room is held until `hold_until`), paid (the
+    room is the customer's), expired (not paid; the hold was taken back),
+    setup_failed (paid, and there was no room to give: the money goes back)
+    and refunded.
+    """
+    __tablename__ = "orders"
+    __table_args__ = (
+        CheckConstraint("mode IN ('test', 'live')", name="ck_orders_mode"),
+        CheckConstraint("state IN ('awaiting_payment', 'paid', 'expired', "
+                        "'setup_failed', 'refunded')", name="ck_orders_state"),
+        CheckConstraint("list_minor >= 0 AND discount_minor >= 0 "
+                        "AND discount_minor <= list_minor", name="ck_orders_amounts"),
+        Index("ix_orders_user_id_state", "user_id", "state"),
+        Index("ix_orders_state_hold_until", "state", "hold_until"))
+    id: Mapped[int] = _pk()
+    number: Mapped[str] = mapped_column(String(24), unique=True, nullable=False)
+    # Kept when the account goes: an order is a record of a sale.
+    user_id: Mapped[int | None] = mapped_column(
+        BigID, ForeignKey("users.id", ondelete="SET NULL"))
+    mode: Mapped[str] = mapped_column(String(4), nullable=False)
+    state: Mapped[str] = mapped_column(String(20), nullable=False,
+                                       default="awaiting_payment")
+    plan_id: Mapped[int] = mapped_column(BigID, ForeignKey("plans.id"), nullable=False)
+    price_id: Mapped[int] = mapped_column(BigID, ForeignKey("plan_prices.id"),
+                                          nullable=False)
+    plan: Mapped[dict] = mapped_column(JSONType, nullable=False)
+    currency: Mapped[str] = mapped_column(String(3), nullable=False)
+    term: Mapped[str] = mapped_column(String(16), nullable=False)
+    list_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    discount_minor: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    # Whether the price shown already had tax in it.
+    tax_inclusive: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    tax_minor: Mapped[int | None] = mapped_column(BigInteger)
+    paid_minor: Mapped[int | None] = mapped_column(BigInteger)
+    coupon_id: Mapped[int | None] = mapped_column(
+        BigID, ForeignKey("coupons.id", ondelete="SET NULL"))
+    coupon: Mapped[dict | None] = mapped_column(JSONType)
+    country: Mapped[str] = mapped_column(String(2), nullable=False)
+    region: Mapped[str | None] = mapped_column(
+        String(32), ForeignKey("regions.code", ondelete="SET NULL"))
+    node_id: Mapped[str | None] = mapped_column(
+        String(64), ForeignKey("nodes.id", ondelete="SET NULL"))
+    # The hold, and after payment the room itself.
+    allowance_id: Mapped[int | None] = mapped_column(
+        BigID, ForeignKey("allowances.id", ondelete="SET NULL"))
+    hold_until: Mapped[dt.datetime | None] = mapped_column(TS)
+    checkout_session_id: Mapped[str | None] = mapped_column(String(128), unique=True)
+    stripe_invoice_id: Mapped[str | None] = mapped_column(String(64))
+    ip: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    created_at: Mapped[dt.datetime] = _created()
+    paid_at: Mapped[dt.datetime | None] = mapped_column(TS)
+    # When it reached expired, setup_failed or refunded.
+    closed_at: Mapped[dt.datetime | None] = mapped_column(TS)
+    # The last time Stripe was asked what became of its payment page.
+    checked_at: Mapped[dt.datetime | None] = mapped_column(TS)
+    note: Mapped[str] = mapped_column(String(300), nullable=False, default="")
+
+
+class Refund(Base):
+    """Money going back for an order, and whether it has gone yet.
+
+    Written in the same transaction as the reason for it, as `due`; a worker
+    then makes it so at Stripe (a credit note against the invoice, which
+    carries the refund) and marks it `done`. `started_by` is who decided:
+    nobody when BlessForge did, as for an order that was paid and could not
+    be set up.
+    """
+    __tablename__ = "refunds"
+    __table_args__ = (
+        CheckConstraint("mode IN ('test', 'live')", name="ck_refunds_mode"),
+        CheckConstraint("state IN ('due', 'done', 'failed')", name="ck_refunds_state"),
+        Index("ix_refunds_state", "state"))
+    id: Mapped[int] = _pk()
+    mode: Mapped[str] = mapped_column(String(4), nullable=False)
+    order_id: Mapped[int] = mapped_column(BigID, ForeignKey("orders.id"), nullable=False,
+                                          index=True)
+    reason: Mapped[str] = mapped_column(String(32), nullable=False)
+    currency: Mapped[str] = mapped_column(String(3), nullable=False)
+    # What went back, once Stripe has said.
+    amount_minor: Mapped[int | None] = mapped_column(BigInteger)
+    started_by: Mapped[int | None] = mapped_column(
+        BigID, ForeignKey("users.id", ondelete="SET NULL"))
+    state: Mapped[str] = mapped_column(String(8), nullable=False, default="due")
+    credit_note_id: Mapped[str | None] = mapped_column(String(64), unique=True)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    note: Mapped[str] = mapped_column(String(300), nullable=False, default="")
+    created_at: Mapped[dt.datetime] = _created()
+    done_at: Mapped[dt.datetime | None] = mapped_column(TS)
 
 
 # --- servers --------------------------------------------------------------------
@@ -684,6 +822,10 @@ class Coupon(Base):
     note: Mapped[str] = mapped_column(String(200), nullable=False, default="",
                                       server_default="")
     created_at: Mapped[dt.datetime] = _created()
+    # How many payments of a subscription it comes off: 1 is the first
+    # only, 3 the first three, 0 every payment for as long as it runs.
+    payments: Mapped[int] = mapped_column(Integer, nullable=False, default=1,
+                                          server_default="1")
 
 
 class Bundle(Base):

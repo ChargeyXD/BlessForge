@@ -23,6 +23,8 @@ FIELDS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "exists": (("signin",), ("brand", "signin")),
     "reset": (("link",), ("brand", "link")),
     "changed": ((), ("brand",)),
+    "order": (("order",), ("brand", "order", "plan", "signin")),
+    "order_failed": (("order",), ("brand", "order", "plan")),
 }
 LABELS = {
     "signup": "The link to finish making an account",
@@ -30,9 +32,12 @@ LABELS = {
     "exists": "Somebody asked for an account with an address that has one",
     "reset": "The link to set a new password",
     "changed": "The notice that a password was changed",
+    "order": "The confirmation that an order was paid",
+    "order_failed": "A paid order that could not be set up and was refunded",
 }
 WORDS = {"brand": "the name mail is sent under", "link": "the one-time link",
-         "signin": "the console's address"}
+         "signin": "the console's address", "order": "the order's number",
+         "plan": "the plan's name"}
 
 _FINISH = ("Open this link to choose your password and finish:\n\n{link}\n\n"
            "It works once, for two days.\n\n"
@@ -68,6 +73,21 @@ BUILTIN: dict[str, dict[str, str]] = {
                  "If it was not, somebody can read this mailbox: change its "
                  "password first, then set a new one for your account from the "
                  "sign-in page.\n")},
+    "order": {
+        "subject": "Your {brand} order {order}",
+        "body": ("Thank you. Your order {order} for {plan} is paid, and the room for "
+                 "your server is ready.\n\n"
+                 "Choose what to install on it here:\n\n{signin}/\n\n"
+                 "The invoice comes in a separate email from our payment processor, "
+                 "Stripe.\n")},
+    "order_failed": {
+        "subject": "Your {brand} order {order} was refunded",
+        "body": ("We are sorry. Your payment for order {order} ({plan}) arrived, but "
+                 "we could not set up the room for your server.\n\n"
+                 "The payment has been refunded in full and nothing more will be "
+                 "charged. A refund usually takes a few working days to show on a "
+                 "statement.\n\n"
+                 "This was on our side, not yours, and we have been told about it.\n")},
 }
 
 MAX_SUBJECT = 150

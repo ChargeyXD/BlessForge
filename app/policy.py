@@ -150,6 +150,16 @@ RULES: list[Rule] = [
     _r("POST", "/api/console/servers/{server_id}/start-over", ANY, doors=CONSOLE_ONLY),
     _r("GET", "/api/console/jobs", ANY, doors=CONSOLE_ONLY),
     _r("GET", "/api/console/jobs/{job_id}", ANY, doors=CONSOLE_ONLY),
+    # Ordering (app/orders.py): every order is looked up as the caller's own.
+    _r("GET", "/api/console/shop", ANY, doors=CONSOLE_ONLY),
+    _r("POST", "/api/console/shop/quote", ANY, doors=CONSOLE_ONLY),
+    _r("GET", "/api/console/orders", ANY, doors=CONSOLE_ONLY),
+    _r("POST", "/api/console/orders", ANY, doors=CONSOLE_ONLY),
+    _r("GET", "/api/console/orders/{number}", ANY, doors=CONSOLE_ONLY),
+    _r("POST", "/api/console/orders/{number}/pay", ANY, doors=CONSOLE_ONLY),
+    _r("POST", "/api/console/orders/{number}/cancel", ANY, doors=CONSOLE_ONLY),
+    _r("POST", "/api/console/orders/{number}/check", ANY, doors=CONSOLE_ONLY),
+    _r("GET", "/api/console/legal/{document}", ANY, doors=CONSOLE_ONLY),
 
     # --- the node agents (node token, checked in the route) -------------
     _r("GET", "/api/agent/servers", NODE),
@@ -189,6 +199,8 @@ RULES: list[Rule] = [
     # the owner, and the ones that change something for a fresh code.
     _r("GET", "/api/config/customers", ADMIN, doors=CONFIG_ONLY),
     _r("POST", "/api/config/customers/invite", ADMIN, doors=CONFIG_ONLY),
+    _r("POST", "/api/config/customers/{user_id}/billing", ADMIN, doors=CONFIG_ONLY),
+    _r("GET", "/api/config/orders", ADMIN, doors=CONFIG_ONLY),
     _r("POST", "/api/config/allowances", ADMIN, doors=CONFIG_ONLY),
     _r("DELETE", "/api/config/allowances/{allowance_id}", ADMIN, doors=CONFIG_ONLY),
     _r("DELETE", "/api/config/allowances/{allowance_id}/server", ADMIN, doors=CONFIG_ONLY),
