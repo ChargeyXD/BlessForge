@@ -67,11 +67,22 @@ function saveSettings(changes, specs, repaint, words) {
   });
 }
 
-function settingsCard(data, group, { icon, title, lead, only, extra } = {}) {
+/* `presets` offers a ready-made value for a setting: {key: [label, value]}.
+   Pressing one fills the field; nothing is saved until Save. */
+function settingsCard(data, group, { icon, title, lead, only, extra, presets } = {}) {
   const specs = Object.fromEntries(data.settings.map((s) => [s.key, s]));
   const mine = data.settings.filter((s) => s.group === group && s.kind !== 'template'
     && (!only || only.includes(s.key)));
   const controls = mine.map((spec) => ({ spec, ...control(spec, data.values[spec.key]) }));
+  for (const c of controls) {
+    const preset = presets?.[c.spec.key];
+    if (preset && c.input) {
+      c.node.append(h('div.btnrow', button(preset[0], () => {
+        c.input.value = preset[1];
+        c.input.focus();
+      }, { kind: 'ghost' })));
+    }
+  }
   const problem = h('div');
   const save = async () => {
     const changes = {};
@@ -109,6 +120,11 @@ async function settings(repaint) {
 
 /* --- selling ------------------------------------------------------ */
 
+/* The twenty-seven, by their two-letter codes, for the "countries sold
+   to" field. A starting point the owner can edit before saving. */
+const EU = 'AT, BE, BG, HR, CY, CZ, DK, EE, FI, FR, DE, GR, HU, IE, IT, LV, LT, LU, MT, '
+  + 'NL, PL, PT, RO, SK, SI, ES, SE';
+
 export async function sellingTab(body, repaint) {
   const data = await settings(repaint);
   const live = data.values['stripe.mode'] === 'live';
@@ -118,7 +134,10 @@ export async function sellingTab(body, repaint) {
     data.values['checkout.open'] ? null
       : note('Checkout is closed: the storefront can show the plans, and nothing can '
         + 'be bought until you open it.', 'warn'),
-    settingsCard(data, 'shop', { icon: 'tag', title: 'The shop' }),
+    settingsCard(data, 'shop', {
+      icon: 'tag', title: 'The shop',
+      presets: { 'orders.countries': ['Fill in the EU countries', EU] },
+    }),
     settingsCard(data, 'payments', {
       icon: 'shield', title: 'Payments',
       lead: 'Stripe takes the money. Its secret keys are under Keys; these are the '

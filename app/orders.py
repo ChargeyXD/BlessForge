@@ -110,6 +110,16 @@ COUPON_ACCOUNT = throttle.Limit("coupon.account", free=8, window=3600, base=2, c
 COUPON_NETWORK = throttle.Limit("coupon.network", free=40, window=3600)
 # "Pay" presses by one account: each keeps room for half an hour.
 ORDER_ACCOUNT = throttle.Limit("order.account", free=12, window=3600)
+# "Go to the payment page" presses by one account: each asks Stripe for the
+# page with our key, and Stripe counts what we ask.
+PAGE_ACCOUNT = throttle.Limit("order.page", free=20, window=3600)
+
+# Live orders stay shut in this version, whatever the settings say. A first
+# payment is all that is built so far: nothing here acts yet on a renewal, a
+# missed payment or a cancellation, so real money would buy a subscription
+# that nobody is minding. The part that builds those turns this on. Testers
+# and Stripe's test mode are not affected.
+LIVE_OPEN = False
 
 _wake: asyncio.Event | None = None
 
@@ -263,11 +273,15 @@ async def missing(mode: str, conf: dict[str, Any] | None = None) -> list[str]:
     in the owner's words. Empty: orders can be taken."""
     conf = conf or await _conf()
     out: list[str] = []
+    if mode == "live" and not LIVE_OPEN:
+        out.append("Live orders are not switched on in this version: what follows a "
+                   "first payment (renewals, missed payments, cancelling) is not "
+                   "built yet. Test mode works in full.")
     sell = await catalogue.selling()
     if sell["why"] == "maintenance":
         out.append("Maintenance mode is on.")
     elif not sell["open"]:
-        out.append("Checkout is switched off (Settings, the shop).")
+        out.append("Checkout is switched off (Selling, the shop).")
     if surfaces.origin(surfaces.CONSOLE) is None:
         out.append("The console has no address of its own, so Stripe has nowhere to "
                    "send a customer back to.")
@@ -283,11 +297,11 @@ async def missing(mode: str, conf: dict[str, Any] | None = None) -> list[str]:
     if unpublished:
         out.append("Not published yet: " + ", ".join(unpublished) + ".")
     if not conf["countries"]:
-        out.append("No country to sell to has been chosen (Settings, the shop).")
+        out.append("No country to sell to has been chosen (Selling, the shop).")
     if not await catalogue.offered():
         out.append("No plan is on offer with a price.")
     if not await _rooms():
-        out.append("No machine has memory set aside to sell (RAM pools).")
+        out.append("No machine has memory set aside to sell (Memory).")
     return out
 
 
@@ -862,13 +876,20 @@ async def _page(order_id: int, *, email: str, conf: dict[str, Any]) -> str:
     return url
 
 
-async def pay(user: dict, number: Any) -> dict[str, Any]:
-    """Back to the payment page of an order that is still waiting."""
+async def pay(user: dict, number: Any, *, now: float | None = None) -> dict[str, Any]:
+    """Back to the payment page of an order that is still waiting. Stripe is
+    asked where the page is each time, so the presses are counted: a person
+    needs a handful, and a loop must not spend what Stripe lets us ask."""
+    stamp = time.time() if now is None else now
     async with db.session() as s:
         order = await _mine(s, user["id"], number)
         order_id, state = order.id, order.state
         email = (await s.get(User, int(user["id"]))).email
     if state == "awaiting_payment":
+        wait = await throttle.attempt(PAGE_ACCOUNT, str(user["id"]), stamp)
+        if wait:
+            raise OrderError("That is a lot of presses. Try again "
+                             f"{throttle.words(wait)}.", 429, "slow_down")
         try:
             return {"order": await get(user, number),
                     "url": await _page(order_id, email=email, conf=await _conf())}

@@ -150,10 +150,13 @@ async function act(send, words, repaint, ask) {
 }
 
 function planCard(plan, data, repaint) {
-  const prices = table(['Currency', 'Charged', '#Price', 'Since', ''],
+  const prices = table(['Currency', 'Charged', '#Price', 'Since', 'Copy at Stripe', ''],
     plan.prices.map((p) => [
       p.currency.toUpperCase(), term(p.term),
       money(p.amount_minor, p.currency, p.decimals), ago(p.since),
+      // Made there the first time somebody orders at this price.
+      p.in_stripe ? ['test', 'live'].filter((m) => p.stripe?.[m]).join(' and ')
+        : h('span.muted', 'not yet'),
       actions(
         button('Change', () => priceForm(plan, data, p, repaint)),
         button('Stop offering', () => act(
@@ -231,6 +234,10 @@ const COUPON_STATES = {
 const worth = (c) => (c.kind === 'percent' ? `${c.value}% off`
   : `${money(c.value, c.currency, c.decimals)} off`);
 
+/* How many payments it comes off: 0 is every one. */
+const lasts = (c) => (c.payments === 0 ? 'every payment'
+  : c.payments === 1 ? 'the first payment only' : `the first ${c.payments} payments`);
+
 function newCoupon(data, repaint) {
   const kind = selectInput('percent', [['percent', 'A percentage'], ['amount', 'An amount']]);
   const value = textInput('', { mode: 'decimal', placeholder: '20' });
@@ -240,18 +247,30 @@ function newCoupon(data, repaint) {
   const uses = numberInput('', { min: 1, max: 1000000 });
   const until = h('input.inp', { type: 'datetime-local' });
   const memo = textInput('', { max: 200, placeholder: 'What it is for' });
+  const span = selectInput('1', [['1', 'The first payment only'],
+    ['n', 'The first few payments'], ['0', 'Every payment']]);
+  const count = numberInput(3, { min: 2, max: data.max_payments || 36 });
+  const countField = field('How many payments', count);
   const currencyField = field('Currency', currency,
     'An amount is in one currency and only applies to prices in it.');
-  const sync = () => { currencyField.hidden = kind.value !== 'amount'; };
+  const sync = () => {
+    currencyField.hidden = kind.value !== 'amount';
+    countField.hidden = span.value !== 'n';
+  };
   kind.addEventListener('change', sync);
+  span.addEventListener('change', sync);
   sync();
   formDialog({
     title: 'New coupon',
     lead: `No discount may bring a price under ${data.floor_pct}% of its list price, `
-      + `so a percentage can be at most ${data.most_percent}. What a coupon is worth `
-      + 'is fixed once it exists.',
+      + `so a percentage can be at most ${data.most_percent}. What a coupon is worth, `
+      + 'and how many payments it comes off, are fixed once it exists.',
     fields: [
       h('div.cf-row', field('Takes off', kind), field('How much', value), currencyField),
+      h('div.cf-row',
+        field('Comes off', span, 'A customer pays every month, quarter or year. This '
+          + 'says how many of those payments are discounted.'),
+        countField),
       field('Code', code, 'What the customer types. Letters and digits.'),
       h('div.cf-row',
         field('Can be used', uses, 'Times in all. Empty for no limit.'),
@@ -268,6 +287,7 @@ function newCoupon(data, repaint) {
       }
       return api.post('/api/config/coupons', {
         kind: kind.value, value: number,
+        payments: span.value === 'n' ? Number(count.value) : Number(span.value),
         ...(amount ? { currency: currency.value } : {}),
         ...(code.value.trim() ? { code: code.value.trim() } : {}),
         ...(uses.value ? { max_redemptions: Number(uses.value) } : {}),
@@ -277,7 +297,8 @@ function newCoupon(data, repaint) {
     },
     after: (a) => shownOnce({
       title: 'The coupon',
-      lead: `${worth(a.coupon)}. This is the code to hand out; it stays in the list.`,
+      lead: `${worth(a.coupon)}, on ${lasts(a.coupon)}. This is the code to hand out; `
+        + 'it stays in the list.',
       value: a.coupon.code, after: repaint,
     }),
   });
@@ -290,8 +311,9 @@ function editCoupon(c, repaint) {
   const on = check('It can be used', c.active);
   formDialog({
     title: `Change ${c.code}`,
-    lead: `${worth(c)}, used ${plural(c.redeemed, 'time')}. What it is called and what `
-      + 'it is worth stay as they are: switch it off and make another for that.',
+    lead: `${worth(c)} on ${lasts(c)}, used ${plural(c.redeemed, 'time')}. What it is `
+      + 'called, what it is worth and how long it lasts stay as they are: switch it '
+      + 'off and make another for that.',
     fields: [
       on,
       h('div.cf-row',
@@ -332,7 +354,7 @@ export async function couponsTab(body, repaint) {
     const [words, tone] = COUPON_STATES[c.state] || [c.state, ''];
     return [
       twoLine(c.code, c.note),
-      worth(c),
+      twoLine(worth(c), lasts(c)),
       c.max_redemptions ? `${c.redeemed} of ${c.max_redemptions}` : String(c.redeemed),
       c.expires ? day(c.expires) : 'no end date',
       h('span.cf-states', state(words, tone),

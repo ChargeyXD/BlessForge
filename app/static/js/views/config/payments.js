@@ -22,6 +22,7 @@ import {
   h, api, mount, page, card, sub, note, facts, table, actions, button, state, field,
   selectInput, formDialog, change, ago, day, plural, toast, toastError,
 } from './kit.js';
+import { readyCard } from './orders.js';
 
 const NAMES = { test: 'Test mode', live: 'Live mode' };
 const SHORT = { test: 'Test', live: 'Live' };
@@ -215,6 +216,7 @@ export async function paymentsTab(body, repaint) {
     + 'Stripe\'s own pages; what reaches this program is a signed notice of what '
     + 'happened, sent to the address shown here.',
     ...data.modes.map((m) => modeCard(m, data.active, repaint)),
+    data.orders ? readyCard(data.orders) : null,
     await noticesCard(data),
     card({ icon: 'key', title: 'How the two are kept apart' },
       sub('Nothing made in test exists in live. Each mode has its own key, its own '

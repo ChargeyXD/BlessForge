@@ -1423,6 +1423,23 @@ html .sec-head h2,html .adm-title{font-family:var(--brush);text-transform:none;l
   text-transform:uppercase;color:var(--faint);margin:0 0 var(--sp-2)}
 
 /* Spacing and placement that a screen asks for by name. */
+/* A box to tick with a sentence beside it, and a choice among a few
+   things each shown with what it is (the order page; later the storefront). */
+.cf-tick{display:flex;gap:var(--sp-3);align-items:flex-start;font-size:var(--fs-text);
+  cursor:pointer;max-width:var(--measure)}
+.cf-tick input,.cf-choice input{flex:none;margin:var(--sp-1) 0 0;accent-color:var(--rose)}
+.cf-choices{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));
+  gap:var(--sp-3)}
+.cf-choice{display:flex;gap:var(--sp-3);align-items:flex-start;cursor:pointer;
+  padding:var(--sp-3) var(--sp-4);border:var(--edge) solid var(--rule);background:var(--card)}
+.cf-choice:has(input:checked){border-color:var(--rose);background:var(--rose-soft)}
+.cf-choice:has(input:focus-visible){outline:var(--edge) solid var(--rose);
+  outline-offset:var(--sp-1)}
+.cf-choice.off{cursor:not-allowed;color:var(--faint);border-style:dashed}
+.cf-choice-body{display:grid;gap:2px;flex:1;min-width:0}
+.cf-choice-side{font-family:var(--num);font-weight:800;white-space:nowrap}
+.cf-sum{font-family:var(--num);font-weight:800;font-size:var(--fs-title)}
+.cf-clock{font-family:var(--mono);font-variant-numeric:tabular-nums}
 .cf-gap{margin-top:var(--sp-4)}
 .cf-below{margin-bottom:var(--sp-4)}
 .cf-centre{justify-content:center}

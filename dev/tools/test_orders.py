@@ -1030,8 +1030,23 @@ async def main_() -> bool:
     await settings.write({"stripe.publishable.live": "pk_live_" + "m1N2b3V4c5X6z7L8k9J0hGfD",
                           "stripe.mode": "live"}, by=owner["id"])
     shop = await orders.offer(ben)
-    check("the owner switches the shop to live: now an ordinary customer can order, in "
-          "live mode", shop["open"] and shop["test"] is False, shop)
+    ready = await orders.readiness()
+    r = await refused(orders.place(ben, want(first=800)))
+    check("in this version live orders stay shut whatever the switch and the keys say "
+          "(nothing minds a renewal or a missed payment yet): the shop is closed to an "
+          "ordinary customer, the owner is told why, and Stripe's live side is asked "
+          "for nothing",
+          not shop["open"] and r and r[1] == "closed"
+          and any("not switched on" in m for m in ready["live"]) and not ready["test"]
+          and not asked("/v1/customers", mode="live")
+          and not asked("/v1/checkout/sessions", mode="live"), (shop, r, ready))
+    shop = await orders.offer(lea)
+    check("...while a tester orders as before, in test mode", shop["open"] and shop["test"])
+    # What follows is how live will behave once that is lifted.
+    orders.LIVE_OPEN = True
+    shop = await orders.offer(ben)
+    check("with live orders on and the shop switched to live, an ordinary customer can "
+          "order, in live mode", shop["open"] and shop["test"] is False, shop)
     placed = await orders.place(ben, want(first=800))
     live = placed["order"]
     rowl = await order_row(live["number"])
@@ -1119,6 +1134,40 @@ async def main_() -> bool:
     check("...nor one paid in another currency than was agreed",
           r and (await orders.get(oli, twelve["number"]))["state"] == "awaiting_payment", r)
     page12["currency"] = "eur"
+    # Each of the other things a page must say, one at a time: the customer it
+    # was made for, our own mark on it, and that it is a subscription.
+    wrong = []
+    for key, value in (("customer", "cus_somebodyelse"), ("metadata", {}),
+                       ("metadata", {"blessforge_order": "SOME-BODY-ELSE"}),
+                       ("mode", "payment")):
+        real = page12[key]
+        page12[key] = value
+        try:
+            await orders.settle(row12.id)
+            wrong.append((key, value, "settled"))
+        except orders.Mismatch:
+            pass
+        page12[key] = real
+        if (await orders.get(oli, twelve["number"]))["state"] != "awaiting_payment":
+            wrong.append((key, value, "no longer waiting"))
+    check("...nor one Stripe has under another customer, one without the mark BlessForge "
+          "puts on its own pages, one with another order's mark, or one that is not a "
+          "subscription", not wrong, wrong)
+    # The module adds up a machine's room itself before keeping any. The pool's
+    # own check stands behind that sum: room a machine does not have is refused
+    # there too, whoever asks.
+    async with db.session() as s:
+        node = await pools._lock(s, "n3")
+        free = await allowances.free_mb(s, node)
+        try:
+            await allowances.hold(s, user_id=oli["id"], node=node, plan_id=None,
+                                  limits={"ram_mb": free + 1024}, until=None)
+            r = "kept"
+        except pools.PoolError as e:
+            r = e.body.get("error") if hasattr(e, "body") else str(e)
+        left = await allowances.free_mb(s, node)
+    check("room a machine does not have cannot be kept for an order, even by a caller "
+          "that did not add it up first", r != "kept" and left == free, (r, free, left))
     page12["amount_total"] = 500
     await orders.settle(row12.id)
     alerts = await audits("orders.alert")
@@ -1127,6 +1176,25 @@ async def main_() -> bool:
           (await orders.get(oli, twelve["number"]))["state"] == "paid"
           and any(twelve["number"] in d and "500" in d and "800" in d for d, _ok in alerts)
           and (await orders.listing())["orders"][0]["needs_you"] is True, alerts[-1:])
+
+    # "Go to the payment page" asks Stripe where the page is, each time, with
+    # our key. A person presses it a handful of times; a loop is stopped.
+    pia = await customer("pia@example.org", tester=True)
+    thirteen = (await orders.place(pia, want(first=800)))["order"]
+    before = len(asked("/v1/checkout/sessions/", "GET"))
+    let = 0
+    for _ in range(30):
+        if await refused(orders.pay(pia, thirteen["number"])):
+            break
+        let += 1
+    r = await refused(orders.pay(pia, thirteen["number"]))
+    gets = len(asked("/v1/checkout/sessions/", "GET")) - before
+    check('"go to the payment page" is counted per account: after twenty presses in an '
+          "hour the next one waits, and Stripe is asked nothing for it",
+          let == 20 and r and r[0] == 429 and r[1] == "slow_down" and gets == 20,
+          (let, r, gets))
+    check("...and the order is none the worse for it: still waiting, still cancellable",
+          (await orders.cancel(pia, thirteen["number"]))["state"] == "expired")
 
     # --- 19. over HTTP: the console's routes and the owner's -------------------------------------------------------------
     transport = httpx.ASGITransport(app=main.app, raise_app_exceptions=False)

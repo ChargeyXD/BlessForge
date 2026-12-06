@@ -21,7 +21,7 @@
 import {
   h, hl, mount, icon, api, toast, toastError, modal, field, pill, bar, ago,
 } from '../core.js';
-import { lockBadge, noteUnlock, change } from './config/kit.js';
+import { lockBadge, noteUnlock, change, check } from './config/kit.js';
 
 const gb = (mb) => `${(Number(mb || 0) / 1024).toFixed(1).replace(/\.0$/, '')} GB`;
 const toMb = (value) => Math.round(Number(value) * 1024);
@@ -419,6 +419,32 @@ function endServerForm(a, repaint) {
   });
 }
 
+/* How an account is billed: a tester pays with Stripe's test cards and
+   gets real servers for it, so the switch takes a code of its own. */
+function billingForm(c, repaint) {
+  const tester = check('Tester', c.tester,
+    'Their orders go through Stripe\'s test mode, whatever the shop is set to: no '
+    + 'real money is taken and the server they get is real. For your own rehearsals.');
+  const flagged = check('May not order', c.flagged,
+    'New orders are refused for this account. What they already have is untouched, '
+    + 'and an order already on the payment page can still be paid.');
+  const why = h('input.inp', {
+    type: 'text', maxlength: 200, value: c.flag_note || '',
+    placeholder: 'Why (only you see it)',
+  });
+  codedForm({
+    title: `How ${c.email} is billed`,
+    fields: [tester, flagged, field('Reason for "may not order"', why)],
+    button: 'Save',
+    send: (code) => api.post(`/api/config/customers/${c.id}/billing`, {
+      tester: tester.input.checked, flagged: flagged.input.checked,
+      note: why.value.trim(), code,
+    }),
+    done: () => `${c.email} was changed`,
+    repaint,
+  });
+}
+
 function inviteRow(data, repaint) {
   const cannot = data.signup.problem;
   const address = h('input.inp', {
@@ -472,15 +498,21 @@ async function customersTab(body, repaint) {
     h('tbody', ...data.customers.map((c) => h('tr',
       h('td', h('b', c.email), c.display && c.display !== c.handle
         ? h('span.cf-under', c.display) : null,
-      c.disabled ? pill('disabled', 'bad') : null),
+      c.disabled ? pill('disabled', 'bad') : null,
+      c.tester ? pill('tester', 'warn') : null,
+      c.flagged ? pill('may not order', 'bad') : null,
+      c.flagged && c.flag_note ? h('span.cf-under', c.flag_note) : null),
       h('td', ago(c.created)),
       h('td', c.last_login ? ago(c.last_login) : 'never'),
       h('td.tnum', c.allowances
         ? `${plural(c.servers, 'server')} · room for ${c.allowances} (${gb(c.allowance_mb)})`
         : 'nothing yet'),
-      h('td.act', h('button.btn.sm', {
-        onclick: () => grantForm(c, data, pools.nodes || [], repaint),
-      }, hl(), icon('plus', 14), h('span', 'Give room'))))))))
+      h('td.act',
+        h('button.btn.sm.ghost', { onclick: () => billingForm(c, repaint) },
+          hl(), h('span', 'Billing')),
+        h('button.btn.sm', {
+          onclick: () => grantForm(c, data, pools.nodes || [], repaint),
+        }, hl(), icon('plus', 14), h('span', 'Give room'))))))))
     : h('p.cf-nothing',
       'Nobody yet. Invite somebody above; they appear here once they have opened the '
       + 'link and chosen a password.');
@@ -493,9 +525,13 @@ async function customersTab(body, repaint) {
         ? h('span.cf-under', a.note) : null),
       h('td', a.node_name),
       h('td.tnum', gb(a.memory_mb)),
-      h('td', a.used ? (a.server_name || 'a server') : h('span.muted', 'not made yet')),
+      // Room kept for an order on the payment page is nobody's yet: it
+      // becomes the customer's when the payment arrives and comes back by
+      // itself if it does not, so there is nothing to take back by hand.
+      h('td', a.held ? pill('kept for an order being paid', 'warn')
+        : a.used ? (a.server_name || 'a server') : h('span.muted', 'not made yet')),
       h('td', ago(a.created)),
-      h('td.act', a.used
+      h('td.act', a.held ? null : a.used
         ? h('button.btn.sm.danger', { onclick: () => endServerForm(a, repaint) },
           hl(), h('span', 'End its server'))
         : h('button.btn.sm.ghost', { onclick: () => takeBackForm(a, repaint) },
@@ -525,7 +561,7 @@ async function customersTab(body, repaint) {
           h('span.sp', String(data.customers.length))),
         h('div.pad', people)),
       h('div.panel',
-        h('header', icon('box', 15), h('h3', 'Room given'),
+        h('header', icon('box', 15), h('h3', 'Room given or kept'),
           h('span.sp', String(data.allowances.length))),
         h('div.pad', rooms))));
 }
@@ -575,6 +611,7 @@ const SECTIONS = [
     ['coupons', 'Coupons', lazy('catalogue', 'couponsTab')],
     ['selling', 'Selling', lazy('site', 'sellingTab')],
     ['payments', 'Payments', lazy('payments', 'paymentsTab')],
+    ['orders', 'Orders', lazy('orders', 'ordersTab')],
   ]],
   ['Customers are told', [
     ['mail', 'Mail', lazy('site', 'mailTab')],

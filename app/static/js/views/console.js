@@ -55,15 +55,35 @@ function takeLink() {
   return { kind: found[1], token: found[2] };
 }
 
+/* Stripe's payment page sends the customer back to `/?order=<number>`.
+   That address proves nothing and is kept out of the history: the page it
+   leads to asks the server what became of the order. */
+function takeReturn() {
+  const number = new URLSearchParams(location.search).get('order');
+  if (!number) return;
+  const clean = /^[A-Za-z0-9]{4}(-[A-Za-z0-9]{4}){2}$/.test(number)
+    ? `#/order/${number.toUpperCase()}` : location.hash;
+  history.replaceState(null, '', location.pathname + clean);
+}
+
+/* The order screens are loaded when they are first opened. */
+const orderScreen = (number) => async (el) => {
+  const { orderView } = await import('./console/order.js');
+  await orderView(el, number, { go, leaving: (fn) => { leave = fn; } });
+};
+
 async function route() {
   leave?.();
   leave = null;
   const link = takeLink();
   if (link) { await linkScreen(link); return; }
+  takeReturn();
   if (!session.authenticated) { gate(signInForm); return; }
   const [where, id] = location.hash.replace(/^#\/?/, '').split('/');
   if (where === 'server' && id) {
     await shell('servers', (el) => serverView(el, decodeURIComponent(id)));
+  } else if (where === 'order') {
+    await shell('order', orderScreen(id ? decodeURIComponent(id) : ''));
   } else if (where === 'account') {
     await shell('account', accountView);
   } else {
@@ -518,7 +538,8 @@ async function shell(tab, view) {
     h('header.con-top',
       h('a.con-brand', { href: '#/' }, mascot('idle', 40), h('b', options.brand)),
       h('nav.con-nav', { 'aria-label': 'Sections' },
-        nav('servers', 'Servers', '#/'), nav('account', 'Account', '#/account')),
+        nav('servers', 'Servers', '#/'), nav('order', 'Order', '#/order'),
+        nav('account', 'Account', '#/account')),
       h('div.con-who',
         h('span.muted', { title: who }, who),
         h('button.btn.ghost.sm', { onclick: () => logout() },
@@ -738,6 +759,15 @@ async function overview(el) {
 
   const jobsBox = h('div.con-jobs');
   const grid = h('div.con-grid');
+  // An order still on the payment page, said once per visit to this page.
+  const waitingBox = h('div.con-news');
+  api.get('/api/console/orders').then((d) => {
+    const waiting = (d.orders || []).filter((o) => o.state === 'awaiting_payment');
+    if (gone || !waiting.length) return;
+    mount(waitingBox, h('div.note.warn',
+      'You have an order that is waiting to be paid. ',
+      h('a', { href: `#/order/${waiting[0].number}` }, 'Go to it')));
+  }).catch(() => {});
 
   async function paint() {
     const [data, jobs] = await Promise.all([
@@ -763,8 +793,10 @@ async function overview(el) {
     if (!data.servers.length && !rooms.length) {
       mount(grid, h('div.empty', mascot('idle', 120),
         h('h3', 'No servers yet'),
-        h('p', 'Your account is ready. When room for a server is added to it, the '
-          + 'server is made here.')));
+        h('p', 'Your account is ready. Order a server and it is made here, in the '
+          + 'room that comes with it.'),
+        h('div.btnrow.cf-centre', h('a.btn.primary', { href: '#/order' },
+          hl(), icon('plus', 14), h('span', 'Order a server')))));
     } else {
       mount(grid,
         ...data.servers.map((s) => serverCard(s, repaint)),
@@ -793,7 +825,7 @@ async function overview(el) {
     h('div.cfg-head', h('div',
       h('h2', 'Your servers'),
       h('p.muted', 'Everything on this page is yours, and only you can see it.'))),
-    jobsBox, grid);
+    waitingBox, jobsBox, grid);
   await paint();
 }
 

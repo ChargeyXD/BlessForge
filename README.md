@@ -1008,9 +1008,12 @@ What it does not do, so that nobody assumes it:
 
 Everything that decides what is sold, to whom and for how much is set at the
 **config** address, by the owner and nobody else. None of it needs a restart
-or a deploy. (Taking money is being built: plans can be made and priced, Stripe
-can be connected and its payment notices are received and kept, but nothing
-can be bought yet.)
+or a deploy. (Taking money is being built. A customer can order room for a
+server and pay for it on Stripe's page, and gets it the moment Stripe says the
+payment arrived. What follows a first payment is not built yet: renewals,
+missed payments, changing plan, cancelling, refunds on request and tax
+reports. Until it is, orders in Stripe's live mode stay shut whatever the
+settings say, and the whole path works in test mode.)
 
 **Two locks.** The config, dashboard and support addresses do nothing for an
 account without two-factor sign-in except offer to set it up, the owner's
@@ -1029,13 +1032,15 @@ new one, so whoever pays the old one is not moved and the past stays readable.
 A plan or coupon that was ever used is taken off offer, never deleted. A
 coupon takes a percentage or an amount off, and no discount can bring a price
 under the **floor**, one setting, which is held when a coupon is made and again
-when one is used. Room can be given to a customer by plan, and they keep the
-size the plan had on that day.
+when one is used. A coupon says how many payments it comes off: the first
+only (the default), the first few, or every one. Room can be given to a
+customer by plan, and they keep the size the plan had on that day.
 
 **Settings.** Whether checkout is open, Stripe's mode and publishable keys,
-tax, how long a server is kept after a payment fails, and whether anybody may
-ask for a customer account. Live mode is refused until the live keys are in
-place.
+tax, which countries are sold to (none until you choose; one button fills in
+the EU), how many unpaid orders an account may have at once, how long a
+server is kept after a payment fails, and whether anybody may ask for a
+customer account. Live mode is refused until the live keys are in place.
 
 **Mail.** A mail server set here stands in for the `SMTP_*` variables, and the
 two are never mixed: a server typed at config never gets the environment's
@@ -1089,6 +1094,36 @@ and no log line, and is blanked ninety days after the notice was dealt with.
 Stripe publishes the addresses its notices come from; limiting the notice
 address to them at the proxy is a sound extra, and not what BlessForge relies
 on.
+
+**Orders.** A customer picks a plan at the console, sees what it comes to
+(a discount code is typed there, not at Stripe), ticks the documents in force
+and presses **Pay**. Room on a machine is kept for them at that moment, out of
+the same sum every allowance is counted in, so two people can never be sold
+the last gap. Only then is Stripe asked for a payment page, on Stripe's own
+site: no card is ever typed into a BlessForge page, and no Stripe script runs
+on one. The page is open for half an hour. The order becomes **paid** when
+Stripe's signed notice says so, or when BlessForge asks Stripe itself (the
+waiting page does, at most twice a minute, so a lost notice costs seconds),
+and never because a browser came back saying so. Before a payment is believed
+the page has to be the one made for that order: its number, the mark BlessForge
+put on it, its customer and its currency. An unpaid order gives its room back
+by itself, but only after Stripe has confirmed the page is closed, so a payment
+made in the last second is not lost; one that arrives after the room went to
+somebody else is refunded in full, and the customer is told. What was agreed
+(the plan as it was, the price, the discount, each document's version, the
+time and the address it came from) is kept with the order. The **Orders**
+section lists every order and what became of it, marks the few that need a
+look, and says per mode what, if anything, stands between the shop and an
+order being taken.
+
+**Test and live.** An account marked **tester** (Customers, Billing) always
+orders through Stripe's test mode: no money moves and the server is real,
+which is how the whole path is rehearsed on a running shop. While the shop's
+own switch is on test only testers can order, and everybody else finds it
+closed: Stripe's test cards are public, so "test" must never hand a stranger a
+server. Everything paid for is marked test or live, and Stripe's names for
+plans, prices and customers are kept apart per mode. An account can also be
+marked **may not order**, which stops new orders and touches nothing it has.
 
 **Staff.** Billing and support staff are made at config and nowhere else. A
 new one gets a password the program makes up, shown to the owner once: it has
@@ -1547,7 +1582,12 @@ by mistake, keys that reach no log, the signature check held against values
 made with Stripe's own library, one notice address per mode whatever goes
 wrong while connecting, every way a forged notice is turned away, and six
 workers applying thirty-six notices exactly once each with never two of one
-customer in flight. CI also runs the pools on a real kernel (`dev/tools/live_pools.py`:
+customer in flight. `test_orders.py` is an order from "Pay" to a paid server
+and every way it can go otherwise: two customers after the last gap, a lost
+notice, a lost answer from Stripe, a payment in the last second, a payment
+after the room has gone (refunded), a page that claims to be an order's and
+is not, test and live kept apart, and who may not order at all. Each of its
+guards was removed once, one at a time, to see the suite notice. CI also runs the pools on a real kernel (`dev/tools/live_pools.py`:
 the installer as root, the agent's own code, containers that really take
 memory, and Linux made to choose who gives way). And it runs two customers
 side by side for real (`dev/tools/live_soldnet.py`: the firewall installer as

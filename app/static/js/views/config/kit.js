@@ -159,6 +159,33 @@ export function check(label, checked, help) {
   return node;
 }
 
+/* A box to tick, with words that may hold links ("I agree to the ..."). */
+export function tick(...words) {
+  const input = h('input', { type: 'checkbox' });
+  const node = h('label.cf-tick', input, h('span', ...words));
+  node.input = input;
+  return node;
+}
+
+/* One of a few things, each shown with what it is: `options` are
+   {value, title, under, side, off}; one that is `off` cannot be picked.
+   `node.value` is the choice, and `onPick(value)` hears each change. */
+export function choice(name, options, value, onPick) {
+  const node = h('div.cf-choices', { role: 'radiogroup' },
+    ...options.map((o) => h(`label.cf-choice${o.off ? '.off' : ''}`,
+      h('input', {
+        type: 'radio', name, value: o.value, checked: o.value === value && !o.off,
+        disabled: !!o.off, onchange: () => onPick?.(o.value),
+      }),
+      h('span.cf-choice-body', h('b', o.title),
+        ...[].concat(o.under || []).filter(Boolean).map((line) => h('span.cf-under', line))),
+      o.side ? h('span.cf-choice-side', o.side) : null)));
+  Object.defineProperty(node, 'value', {
+    get: () => node.querySelector('input:checked')?.value ?? null,
+  });
+  return node;
+}
+
 export function codeField() {
   const input = h('input.inp.cf-code', {
     type: 'text', inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: 32,
