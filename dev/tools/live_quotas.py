@@ -206,9 +206,12 @@ async def one(base: pathlib.Path, kind: str) -> None:
     check("...and the file outside keeps its own project", outside_project == 0,
           outside_project)
 
+    # ext4 says EDQUOT; XFS says ENOSPC for a project quota (to a program
+    # in the folder, the project is the whole filesystem).
+    full = (errno.EDQUOT, errno.ENOSPC)
     written, code = write_as(UID, folder / "big.bin", 100)
     check("the server's user writing past the hard limit is refused by the kernel",
-          code == errno.EDQUOT and 40 * MB < written <= 56 * MB,
+          code in full and 40 * MB < written <= 56 * MB,
           (written // MB, errno.errorcode.get(code)))
     check("...and the kernel's count says so at once",
           55 * MB <= kernel.used(folder.name, folder) <= 57 * MB,
@@ -217,7 +220,7 @@ async def one(base: pathlib.Path, kind: str) -> None:
 
     said = in_container(folder, FILL, profile=True)
     check("a game container filling its folder is stopped by the kernel too",
-          said.startswith(f"stopped {errno.EDQUOT}"), said)
+          any(said.startswith(f"stopped {c} ") for c in full), said)
     (folder / "fill.bin").unlink(missing_ok=True)
 
     said = in_container(folder, MOVE_OUT, profile=False)
@@ -250,9 +253,11 @@ async def one(base: pathlib.Path, kind: str) -> None:
     os.chown(f2, UID, UID)
     written, code = write_as(UID, f2 / "x.bin", 100)
     check("a server put through the agent gets its limit",
-          code == errno.EDQUOT and written <= 46 * MB, (written // MB, code))
-    check("...and the watchdog reads the kernel's count",
-          abs(sup._disk_used(sup.servers[uuid]) - written) < 2 * MB)
+          code in full and written <= 46 * MB, (written // MB, code))
+    on_disk = sum(p.stat().st_blocks * 512 for p in f2.rglob("*") if p.is_file())
+    seen = sup._disk_used(sup.servers[uuid])
+    check("...and the watchdog reads the kernel's count: what is on the disk",
+          abs(seen - on_disk) <= 2 * MB and seen <= 47 * MB, (seen // 1024, on_disk // 1024))
     await sup.delete(uuid, delete_files=True)
     check("a delete takes the limit off and frees the id",
           sup.quotas.projects.known(uuid) is None)
