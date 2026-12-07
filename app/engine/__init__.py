@@ -538,9 +538,19 @@ async def node_live(node_id: str, timeout: float = 5) -> dict | None:
             "disk_total_mb": _mb(sysinfo.get("disk_total")),
             "disk_free_mb": _mb(sysinfo.get("disk_free")),
             "disks": _disks(sysinfo.get("disk_used_mb")),
+            # How the machine keeps each server's disk limit: "kernel" or
+            # "watchdog" (with why not the kernel), or None from an older agent.
+            "disk_limits": _disk_limits(sysinfo.get("disk_limits")),
             # When the agent's TLS certificate ends (epoch), if it has one.
             "tls_not_after": _epoch((sysinfo.get("tls") or {}).get("not_after")
                                     if isinstance(sysinfo.get("tls"), dict) else None)}
+
+
+def _disk_limits(value) -> dict | None:
+    if not isinstance(value, dict) or value.get("mode") not in ("kernel", "watchdog", "none"):
+        return None
+    why = value.get("why")
+    return {"mode": value["mode"], "why": str(why)[:300] if why else None}
 
 
 def _epoch(value) -> float | None:

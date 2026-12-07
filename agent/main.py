@@ -113,6 +113,7 @@ def create_app(cfg: AgentConfig | None = None) -> FastAPI:
         tasks = [asyncio.create_task(lag.run()),
                  asyncio.create_task(events.run()),
                  asyncio.create_task(sup.watch_disks()),
+                 asyncio.create_task(sup.keep_disks()),
                  asyncio.create_task(sup.sample_loop()),
                  asyncio.create_task(_stats_loop(sup, events)),
                  # The runtime images its servers use, before anybody waits
@@ -210,6 +211,8 @@ def create_app(cfg: AgentConfig | None = None) -> FastAPI:
                 "boot_time": booted, "kernel": platform.release(),
                 "disk_total": disk.total, "disk_free": disk.free,
                 "os": platform.platform(), "runtime": c.runtime, **rt,
+                # How disk limits are kept: by the kernel, or watched only, and why.
+                "disk_limits": sup().disk_report(),
                 # When this agent's certificate ends: the panel warns ahead.
                 "tls": {"mutual": bool(c.tls_client_ca_pem), "not_after": c.tls_not_after()},
                 "servers": len(sup().servers),

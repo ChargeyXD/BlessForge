@@ -1,0 +1,8 @@
+game.json is built by dev/tools/make_seccomp.py from Docker's default seccomp
+profile (github.com/moby/profiles, seccomp/default.json), Copyright Docker,
+Inc. and the Moby authors, licensed under the Apache License, Version 2.0:
+https://www.apache.org/licenses/LICENSE-2.0
+
+Changed from it: `ioctl` is allowed for every request except
+FS_IOC_FSSETXATTR and FS_IOC_SETFLAGS (and its 32-bit form), which can move
+a file out of its disk quota project; `file_setattr` is not allowed.

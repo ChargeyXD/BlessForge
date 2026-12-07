@@ -108,11 +108,21 @@ function machineCard(m) {
     facts([
       ['Disk', m.disk_total_mb
         ? `${gb(m.disk_free_mb)} free of ${gb(m.disk_total_mb)}` : 'not known'],
+      ['Disk limits', diskLimits(m.disk_limits)],
       ['Last heard from', ago(m.last_seen)],
       m.region ? ['Region', m.region] : null,
     ]),
     diskUsed !== null ? bar(pct(diskUsed, m.disk_total_mb),
       pct(diskUsed, m.disk_total_mb) >= 90 ? 'warn' : 'ok') : null);
+}
+
+/* How each server's disk limit is kept on the machine: by the kernel (a
+   server can never write past it), or only watched (stopped soon after). */
+function diskLimits(d) {
+  if (!d) return 'not known';
+  if (d.mode === 'kernel') return 'kept by the kernel';
+  if (d.mode === 'none') return 'not kept';
+  return d.why ? `watched only: ${d.why}` : 'watched only';
 }
 
 async function machinesTab(body) {

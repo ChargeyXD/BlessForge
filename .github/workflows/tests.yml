@@ -451,3 +451,45 @@ jobs:
           docker ps -a || true
           docker network inspect blessforge-sold || true
           sudo dmesg | tail -40 || true
+
+  quotas:
+    name: Disk limits, live (XFS and ext4 quotas)
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            agent/requirements.txt
+            dev/requirements-test.txt
+
+      - name: Install dependencies
+        run: >-
+          pip install -r requirements.txt -r agent/requirements.txt
+          -r dev/requirements-test.txt
+
+      - name: The filesystem tools
+        run: |
+          sudo apt-get install -y -q xfsprogs e2fsprogs >/dev/null
+          uname -r
+          docker info --format 'docker {{.ServerVersion}}, seccomp: {{.SecurityOptions}}'
+
+      # Root: it mounts two loop filesystems and sets quotas on them.
+      - name: XFS and ext4 keep each server to its disk, and a container cannot step out
+        run: sudo -E env PATH="$PATH" python dev/tools/live_quotas.py --base /srv/bf-quota
+
+      - name: What the kernel said, if any of that failed
+        if: failure()
+        run: |
+          mount | grep bf-quota || true
+          sudo dmesg | tail -40 || true

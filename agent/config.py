@@ -91,7 +91,17 @@ class AgentConfig:
     sold_dns: list[str] = field(default_factory=lambda: ["1.1.1.1", "9.9.9.9"])
     tmp_size_mb: int = 256
     stop_timeout: int = 60               # seconds between "stop" and a kill
-    disk_quota: str = "watchdog"         # xfs | ext4 | watchdog | none
+    # How each server's disk limit is kept (agent/quotas.py): "auto" -- by
+    # the kernel where the servers' filesystem has project quotas on, by the
+    # watchdog alone where it does not; "kernel" the same, but its absence
+    # is an error in the log ("xfs" and "ext4" mean this too); "watchdog";
+    # "none".
+    disk_quota: str = "auto"
+    # Game containers run under BlessForge's seccomp profile (Docker's own,
+    # less the calls that move a file out of its disk quota). Off only for a
+    # Docker that refuses it; the kernel's disk limits can then be stepped
+    # around by a server's own code, and the watchdog still keeps them.
+    game_seccomp: bool = True
     # "hard" (the default): each server's memory is a hard limit, swap equal
     # to it. "soft": a reservation and no hard limit, for a self-hosted box
     # whose owner wants Crafty-like behaviour -- a server may take more than
@@ -216,6 +226,9 @@ def load(path: Path | str | None = None) -> AgentConfig:
     cfg = AgentConfig(**agent)
     if cfg.runtime not in ("docker", "process"):
         raise ValueError(f"runtime must be docker or process, not {cfg.runtime!r}")
+    if cfg.disk_quota not in ("auto", "kernel", "xfs", "ext4", "watchdog", "none"):
+        raise ValueError("disk_quota must be auto, kernel, watchdog or none, not "
+                         f"{cfg.disk_quota!r}")
     if cfg.memory_mode not in ("hard", "soft"):
         raise ValueError(f"memory_mode must be hard or soft, not {cfg.memory_mode!r}")
     for name in ("download_hosts", "loader_hosts"):

@@ -373,7 +373,9 @@ async def machines(*, live: dict[str, dict] | None = None,
                       "running_mb": house_pool.get("running_mb", 0)},
             "servers_sold": int(sold.get(node.id) or 0),
             "disk_total_mb": (here or {}).get("disk_total_mb"),
-            "disk_free_mb": (here or {}).get("disk_free_mb")})
+            "disk_free_mb": (here or {}).get("disk_free_mb"),
+            # How each server's disk limit is kept there (agent/quotas.py).
+            "disk_limits": (here or {}).get("disk_limits")})
     return {"machines": out, "at": now}
 
 

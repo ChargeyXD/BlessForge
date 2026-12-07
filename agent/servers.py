@@ -38,7 +38,7 @@ from typing import Any
 
 import httpx
 
-from agent import addons, downloads, files, memory, pools, soldnet
+from agent import addons, downloads, files, memory, pools, quotas, soldnet
 from agent.config import AgentConfig
 from agent.containers import RuntimeError_, argv_of, limits_of
 
@@ -332,6 +332,25 @@ class Server:
         self.ping = None
 
 
+def disk_mode(cfg: AgentConfig) -> tuple[str, str | None]:
+    """How disk limits are kept on this node, and why not by the kernel
+    when they are not (agent/quotas.py)."""
+    wanted = cfg.disk_quota
+    if wanted in ("watchdog", "none"):
+        return wanted, None
+    try:
+        cfg.servers_root.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+    why = quotas.probe(cfg.servers_root)
+    if why is None:
+        return "kernel", None
+    if wanted != "auto":
+        log.error("disk_quota = %r, but the kernel cannot keep the limits here: %s. "
+                  "The watchdog keeps them meanwhile.", wanted, why)
+    return "watchdog", why
+
+
 class Supervisor:
     def __init__(self, cfg: AgentConfig, runtime, events):
         self.cfg = cfg
@@ -364,6 +383,12 @@ class Supervisor:
         # What each sold server's heap has given back after a kill
         # (agent/memory.py).
         self.trims = memory.Trims(cfg.state_dir)
+        # How disk limits are kept: by the kernel (agent/quotas.py) where it
+        # can, else by the watchdog alone; and why not, when not.
+        self.disk_mode, self.disk_why = disk_mode(cfg)
+        self.quotas = (quotas.Kernel(cfg.servers_root, cfg.state_dir)
+                       if self.disk_mode == "kernel" else None)
+        self.quota_problems: dict[str, str] = {}
 
     # --- desired state -----------------------------------------------------------
 
@@ -463,7 +488,46 @@ class Supervisor:
             srv = self.servers[uuid] = Server(uuid, clean)
         else:
             srv.spec = clean
+        self._keep_disk_later(uuid)
         return self.describe(srv)
+
+    # --- the kernel's disk limits (agent/quotas.py) ---------------------------------
+
+    def keep_disk(self, uuid: str) -> dict | None:
+        """The server's folder made its own quota project and its hard limit
+        set from its spec. Blocking (the first time it walks the folder):
+        run on a thread. None when the kernel does not keep limits here."""
+        srv = self.servers.get(uuid)
+        if self.quotas is None or srv is None:
+            return None
+        try:
+            done = self.quotas.keep(uuid, self.folder(uuid), limits_of(srv.spec)["disk_mb"])
+        except (OSError, quotas.QuotaError) as e:
+            self.quota_problems[uuid] = str(e)
+            log.warning("disk limit of %s not set by the kernel: %s", uuid, e)
+            return None
+        self.quota_problems.pop(uuid, None)
+        return done
+
+    def _keep_disk_later(self, uuid: str) -> None:
+        if self.quotas is None:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            self.keep_disk(uuid)
+            return
+        loop.create_task(asyncio.to_thread(self.keep_disk, uuid))
+
+    async def keep_disks(self) -> None:
+        """At start: every server's folder given its project and limit (the
+        first start after quotas came on walks each folder once)."""
+        for uuid in list(self.servers):
+            await asyncio.to_thread(self.keep_disk, uuid)
+
+    def disk_report(self) -> dict:
+        return {"mode": self.disk_mode, "why": self.disk_why,
+                "problems": len(self.quota_problems)}
 
     async def delete(self, uuid: str, delete_files: bool) -> None:
         srv = self.get(uuid)
@@ -488,6 +552,9 @@ class Supervisor:
             if folder.exists():
                 import shutil
                 shutil.rmtree(folder)
+        if self.quotas is not None:
+            await asyncio.to_thread(self.quotas.forget, uuid)
+        self.disk_seen.pop(uuid, None)
 
     def describe(self, srv: Server) -> dict:
         return {**srv.spec, "state": srv.state,
@@ -1773,21 +1840,34 @@ class Supervisor:
     # --- the disk watchdog --------------------------------------------------------
 
     async def watch_disks(self) -> None:
-        if self.cfg.disk_quota != "watchdog":
+        if self.disk_mode == "none":
             return
         while True:
             await asyncio.sleep(60)
             await self.check_disks()
 
+    def _disk_used(self, srv: Server) -> int:
+        """A server folder's bytes: the kernel's count where it keeps one
+        (instant), else a walk of the folder."""
+        if self.quotas is not None and srv.uuid not in self.quota_problems:
+            try:
+                used = self.quotas.used(srv.uuid, self.folder(srv.uuid))
+                if used is not None:
+                    return used
+            except OSError:
+                pass
+        return files.usage(self.folder(srv.uuid))["total_bytes"]
+
     async def check_disks(self) -> list[str]:
         """One pass: stop every running server over its disk limit.
 
-        A big pack's folder is a long walk, so it runs on a thread -- it used
+        Where the kernel keeps the limits (agent/quotas.py) its count is read
+        every pass, which costs nothing; the kernel's own hard limit sits a
+        little above the plan's, so this gentle stop comes first. Elsewhere a
+        big pack's folder is a long walk, so it runs on a thread -- it used
         to run on the event loop every minute for every server -- and a server
         far from its limit is walked less often: every 10 minutes while under
-        half of it, every 2 under 90%, every pass beyond. (Project quotas,
-        where the kernel enforces the limit, are not set up by the agent;
-        disk_quota = "xfs"/"ext4" only turns this watchdog off.)
+        half of it, every 2 under 90%, every pass beyond.
         """
         stopped = []
         now = time.monotonic()
@@ -1796,14 +1876,14 @@ class Supervisor:
             if not limit or srv.running is None:
                 continue
             seen = self.disk_seen.get(srv.uuid)
-            if seen:
+            counted = self.quotas is not None and srv.uuid not in self.quota_problems
+            if seen and not counted:
                 share = seen[0] / (limit * 1048576)
                 every = 600 if share < 0.5 else 120 if share < 0.9 else 0
                 if now - seen[1] < every:
                     continue
             try:
-                used = (await asyncio.to_thread(files.usage,
-                                                self.folder(srv.uuid)))["total_bytes"]
+                used = await asyncio.to_thread(self._disk_used, srv)
             except Exception:       # noqa: BLE001
                 continue
             self.disk_seen[srv.uuid] = (used, now)

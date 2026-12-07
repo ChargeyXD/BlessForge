@@ -13,6 +13,10 @@ spec builder becomes a refused start rather than an escape:
     block-IO weight;
   * no cgroup parent but its own pool's group (agent/pools.py): one of two
     fixed names, never a path a spec could choose;
+  * BlessForge's seccomp profile (agent/seccomp/game.json): Docker's own,
+    except that a file cannot be moved out of its disk quota project
+    (agent/quotas.py) -- or `game_seccomp = false` in agent.toml, for a
+    Docker that refuses it;
   * every capability dropped, no-new-privileges, a read-only root
     filesystem with only /tmp writable (tmpfs, noexec). The JVM's own temp
     folder is in the server folder instead (NATIVE_TMP): libraries such as
@@ -224,7 +228,7 @@ def container_spec(server: dict, cfg: AgentConfig, folder: Path) -> dict:
             "BlkioWeight": lim["io_weight"],
             "CapDrop": ["ALL"],
             "CapAdd": [],
-            "SecurityOpt": ["no-new-privileges:true"],
+            "SecurityOpt": ["no-new-privileges:true", *seccomp_options(cfg)],
             "ReadonlyRootfs": True,
             "Tmpfs": {"/tmp": f"rw,noexec,nosuid,nodev,size={cfg.tmp_size_mb}m"},
             "PortBindings": bindings,
@@ -290,6 +294,21 @@ def fresh_native_tmp(folder: Path) -> None:
     files.mkdir(folder, ".", NATIVE_TMP)
 
 
+SECCOMP_PROFILE = Path(__file__).resolve().parent / "seccomp" / "game.json"
+_seccomp: str | None = None
+
+
+def seccomp_options(cfg: AgentConfig) -> list[str]:
+    """The game containers' seccomp profile, as Docker's API takes it: the
+    JSON itself. Read once."""
+    global _seccomp
+    if not getattr(cfg, "game_seccomp", True):
+        return []
+    if _seccomp is None:
+        _seccomp = json.dumps(json.loads(SECCOMP_PROFILE.read_text()), separators=(",", ":"))
+    return [f"seccomp={_seccomp}"]
+
+
 _FORBIDDEN_MOUNTS = ("/var/run/docker.sock", "/run/docker.sock", "/proc", "/sys",
                      "/dev", "/etc", "/root", "/home", "/var/lib/docker")
 
@@ -310,6 +329,9 @@ def assert_safe(spec: dict, cfg: AgentConfig, folder: Path) -> None:
     for o in opts:
         if o.endswith("unconfined") or o in ("label=disable", "label:disable"):
             raise UnsafeSpec(f"security option {o}")
+    profiles = [o for o in hc.get("SecurityOpt") or [] if o.startswith("seccomp")]
+    if profiles != seccomp_options(cfg):
+        raise UnsafeSpec("not BlessForge's seccomp profile")
     for mode, label in ((hc.get("NetworkMode"), "network"),
                         (hc.get("PidMode"), "PID namespace"),
                         (hc.get("IpcMode"), "IPC namespace"),

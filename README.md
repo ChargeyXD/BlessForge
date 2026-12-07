@@ -615,6 +615,21 @@ defaults that are right for a Linux node running Docker (`agent/config.py`).
 | `refuse_overcommit` | `false` | Refuse a start that commits more memory than the node has, instead of asking |
 | `sold_dns` | `["1.1.1.1", "9.9.9.9"]` | The name servers a sold server is given. Public IPv4 addresses only: the agent refuses to load with a private one, since a sold server cannot reach it |
 | `ping_host` | *(blank)* | Where player pings go. Blank: the game address, or this machine (`host.docker.internal` for an agent in a container) |
+| `disk_quota` | `"auto"` | How each server's disk limit is kept. `"auto"`: by the kernel where the servers' filesystem has project quotas on (XFS mounted with `prjquota`, or ext4 with its `project` and `quota` features, mounted with `prjquota`; Linux 5.14+, the agent as root), else by the watchdog alone. `"kernel"`: the same, but its absence is an error in the log. `"watchdog"`, `"none"` |
+| `game_seccomp` | `true` | Game containers run under BlessForge's seccomp profile: Docker's own, less the calls that move a file out of its disk quota. Off only for a Docker that refuses it |
+
+**Disk limits the kernel keeps** (`agent/quotas.py`). Each server folder is a
+quota project of its own, with a hard limit a little above its plan's disk
+(a tenth more, at least 512 MB): past it the kernel refuses to write, so one
+server can never fill the machine. The plan's own limit is still kept the
+gentle way: the watchdog warns in the server's console and stops it, now
+reading the kernel's count every minute instead of walking the folder. A
+server's own code cannot step out of its project: the two `ioctl` requests
+that would do it are refused by the containers' seccomp profile
+(`agent/seccomp/game.json`, made by `dev/tools/make_seccomp.py`). The
+dashboard's Machines tab says which way each machine keeps them, and why not
+by the kernel. To have them on a node, put `/srv/blessforge` on an XFS
+filesystem mounted with `prjquota` (or ext4 as above) before registering it.
 
 ### Trying it on one box
 

@@ -161,6 +161,8 @@ async function readSystem(n, host) {
         s.load_1m !== null && s.load_1m !== undefined ? pill(`load ${s.load_1m.toFixed(2)}`, 'ghost') : null,
         pill(`${s.running ?? 0} of ${s.servers ?? 0} running`, 'info'),
         s.runtime ? pill(s.runtime, 'plum') : null,
+        s.disk_limits ? pill(s.disk_limits.mode === 'kernel' ? 'disk limits kept by the kernel'
+          : 'disk limits watched only', s.disk_limits.mode === 'kernel' ? 'ok' : 'warn') : null,
         s.error ? pill('runtime not answering', 'bad') : null),
       s.cpu_model ? h('div.mono.muted', { style: { fontSize: '11px', marginTop: '6px' } }, s.cpu_model)
         : null);
