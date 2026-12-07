@@ -582,9 +582,11 @@ async def main(base: pathlib.Path, minecraft: str) -> int:
         # other customer: never anything but what a made-up id gets.
         from app import policy
         ids = {"server": sid, "room": (rooms or [{}])[0].get("id") or "", "job": job_id}
-        # A made-up id of each kind's own shape, and answers compared with
-        # the id itself taken out (one may be said back in a refusal).
-        fakes = {"server": nowhere, "room": "999999999", "job": "0" * len(str(job_id or ""))}
+        # A made-up id of the same shape as each of hers (a number where hers
+        # is one, letters where hers has them), and answers compared with the
+        # id itself taken out (one may be said back in a refusal).
+        fakes = {k: re.sub(r"[0-9]", "9", re.sub(r"[A-Za-z]", "f", str(v or "")))
+                 for k, v in ids.items()}
 
         def same(a, b, ida, idb):
             return a[0] == b[0] and (json.dumps(a[1], sort_keys=True).replace(ida, "ID")
