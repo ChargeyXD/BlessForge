@@ -128,11 +128,15 @@ async function nodesSection() {
         pill(lit ? 'answering' : n.state, lit ? 'ok' : 'dead')),
       h('div.nc-facts.mono',
         n.agent_version ? h('span', `agent ${n.agent_version}`) : null,
-        n.last_seen ? h('span', `seen ${ago(n.last_seen)}`) : h('span', 'never seen')),
+        n.last_seen ? h('span', `seen ${ago(n.last_seen)}`) : h('span', 'never seen'),
+        tlsFact(n)),
       sys,
       h('div.btnrow',
         h('button.btn.xs', { onclick: () => readSystem(n, sys) }, hl(), icon('refresh', 11),
-          h('span', 'Read the system')))));
+          h('span', 'Read the system')),
+        n.scheme === 'https' ? h('button.btn.xs', { onclick: () => renewCertificate(n) }, hl(),
+          icon('key', 11), h('span', n.tls?.mutual ? 'New certificate' : 'Give it a certificate'))
+          : null)));
     readSystem(n, sys);
   }
   return node;
@@ -163,6 +167,46 @@ async function readSystem(n, host) {
   } catch (e) {
     mount(host, h('div.note.bad', e.message));
   }
+}
+
+/* How the panel reaches the node: two-way TLS with the panel's own
+   certificates (and how long this node's has left), or plain HTTP, which
+   is only right inside one machine. */
+function tlsFact(n) {
+  if (n.scheme !== 'https') return h('span', 'plain HTTP (this machine only)');
+  if (!n.tls?.mutual) return h('span', 'TLS, no panel certificate');
+  const left = n.tls.days_left;
+  return h('span', left === null || left === undefined ? 'two-way TLS'
+    : left < 30 ? `two-way TLS, certificate ends in ${Math.max(0, left)} days`
+      : `two-way TLS, ${left} days left`);
+}
+
+/* A new certificate for the agent: three lines of its agent.toml, shown
+   once. The old one keeps working until it ends, so nothing breaks while
+   they are put in place. */
+async function renewCertificate(n) {
+  let made;
+  try {
+    made = await api.post(`/api/admin/nodes/${encodeURIComponent(n.id)}/certificate`, {});
+  } catch (e) { toastError(e, 'No certificate was made'); return; }
+  const done = h('button.btn.primary', { disabled: true, onclick: () => { close(); go('/gate/nodes'); } },
+    hl(), h('span', 'Done'));
+  modal({
+    title: `${n.name || n.id} — a new certificate, shown once`,
+    dismissable: false,
+    wide: true,
+    body: h('div',
+      h('div.note.warn', h('b', 'Shown once'),
+        'These hold the agent\'s new private key. On that machine, replace the three tls_ '
+        + 'settings in /etc/blessforge-agent/agent.toml with these lines (or add them), then '
+        + 'restart the agent. The old certificate keeps working until it ends.'),
+      h('pre.token-once.mono', made.lines),
+      h('div.btnrow',
+        h('button.btn.sm', { onclick: () => copyText(made.lines, 'The certificate lines') }, hl(),
+          icon('copy', 12), h('span', 'Copy'))),
+      toggle('I have put them on the node', false, (v) => { done.disabled = !v; })),
+    footer: h('div.btnrow', done),
+  });
 }
 
 function meterRow(label, pct, text) {

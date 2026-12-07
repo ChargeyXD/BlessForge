@@ -210,6 +210,8 @@ def create_app(cfg: AgentConfig | None = None) -> FastAPI:
                 "boot_time": booted, "kernel": platform.release(),
                 "disk_total": disk.total, "disk_free": disk.free,
                 "os": platform.platform(), "runtime": c.runtime, **rt,
+                # When this agent's certificate ends: the panel warns ahead.
+                "tls": {"mutual": bool(c.tls_client_ca_pem), "not_after": c.tls_not_after()},
                 "servers": len(sup().servers),
                 "running": sum(1 for s in sup().servers.values() if s.running),
                 # What the running (and queued) servers' memory limits add

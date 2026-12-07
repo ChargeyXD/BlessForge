@@ -96,17 +96,20 @@ def record_of(row: Server) -> dict:
 # second per console viewer, and building one blocks the loop for 60-100 ms.
 # Keyed by URL and token rather than kept on the AgentEngine, because
 # load_nodes() rebuilds the drivers whenever a node is registered.
-_clients: dict[tuple[str, str], tuple[asyncio.AbstractEventLoop, httpx.AsyncClient]] = {}
+_clients: dict[tuple, tuple[asyncio.AbstractEventLoop, httpx.AsyncClient]] = {}
 
 
-def _shared(url: str, header: str) -> httpx.AsyncClient:
+def _shared(url: str, header: str, tls=None) -> httpx.AsyncClient:
+    """`tls`: the panel's mutual-TLS context (app/nodetls.py) for a node
+    reached that way; None for the default checks (or plain HTTP)."""
     loop = asyncio.get_running_loop()
-    held = _clients.get((url, header))
+    key = (url, header, id(tls) if tls is not None else None)
+    held = _clients.get(key)
     if held and held[0] is loop and not held[1].is_closed:
         return held[1]
-    made = httpx.AsyncClient(base_url=url, timeout=60,
+    made = httpx.AsyncClient(base_url=url, timeout=60, verify=tls if tls is not None else True,
                              headers={"Authorization": header})
-    _clients[(url, header)] = (loop, made)
+    _clients[key] = (loop, made)
     return made
 
 
@@ -132,16 +135,19 @@ _stats: dict[str, dict] = {}
 class AgentEngine:
     name = "agent"
 
-    def __init__(self, node: Node, url: str, header: str):
+    def __init__(self, node: Node, url: str, header: str, tls=None):
         self.node_id = node.id
         self.url = url.rstrip("/")
         self.header = header
+        # The panel's mutual-TLS context when this node was given a
+        # certificate by the panel's authority (app/nodetls.py).
+        self.tls = tls
 
     # --- plumbing --------------------------------------------------------------
 
     def _client(self) -> httpx.AsyncClient:
         """This node's one long-lived client (see _shared)."""
-        return _shared(self.url, self.header)
+        return _shared(self.url, self.header, self.tls)
 
     async def _call(self, method: str, path: str, *, timeout: float = 60, **kw) -> Any:
         try:

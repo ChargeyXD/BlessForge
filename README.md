@@ -590,6 +590,19 @@ it, because losing it means registering every node again.
 3. `systemctl enable --now blessforge-agent`. The node reports in and shows
    as online; servers can now be created on it.
 
+A node registered over `https` (the default) is reached with **mutual TLS**
+(`app/nodetls.py`). The panel keeps a small certificate authority of its own,
+used for nothing else, and the config it hands out carries the agent's
+certificate (for the node's address only, for serving only), its key and that
+authority. The agent then refuses any caller without the panel's own
+certificate before reading a byte of HTTP, and the panel accepts only that
+authority's certificate for that address; the node token is still required
+on top. Certificates last 825 days. The panel renews its own by itself; for
+an agent's, **Nodes → New certificate** shows three `tls_` lines to put in its
+`agent.toml` (the old one keeps working until it ends), and the staff alerts
+say when one has 30 days left. The bundled agent of the one-box install is
+reached over plain HTTP inside the Docker network, as before.
+
 A few `agent.toml` settings change how a node behaves; the rest have
 defaults that are right for a Linux node running Docker (`agent/config.py`).
 

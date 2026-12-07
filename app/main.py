@@ -1988,7 +1988,9 @@ async def files_transfer(server_id: str, request: Request,
         raise HTTPException(403, "You do not have permission to do that (files.write).")
     path = files.guard_path(body.get("path"), allow_root=False)
     drv = await engine._driver(server_id)
-    if not isinstance(drv, AgentEngine):
+    # A node reached with mutual TLS answers nobody without the panel's
+    # certificate, so a browser cannot be sent to it.
+    if not isinstance(drv, AgentEngine) or drv.tls is not None:
         return {"available": False}
     perm = "files.read" if mode == "download" else "files.write"
     token, expires = await nodes.sign_browser_token(
@@ -5960,6 +5962,21 @@ async def admin_register_node(request: Request, body: dict = Body(...)) -> dict:
     await auth.audit(actor=request.state.user["username"], action="admin.nodes.create",
                      detail=f"{made['node']['id']} at {made['node']['fqdn']}",
                      after={k: made["node"][k] for k in ("id", "fqdn", "agent_port")},
+                     ip=_client_ip(request))
+    return made
+
+
+@app.post("/api/admin/nodes/{node_id}/certificate")
+async def admin_node_certificate(node_id: str, request: Request) -> dict:
+    """A new certificate for a node reached with mutual TLS: the lines of
+    its agent config, shown once (app/nodetls.py)."""
+    try:
+        made = await nodes.renew_certificate(node_id)
+    except nodes.NodeError as e:
+        raise HTTPException(e.status, str(e))
+    await engine.load_nodes()
+    await auth.audit(actor=request.state.user["username"], action="admin.nodes.certificate",
+                     detail=f"{node_id}: certificate {made['node']['tls']['fingerprint'][:16]}",
                      ip=_client_ip(request))
     return made
 

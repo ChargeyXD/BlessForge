@@ -47,6 +47,7 @@ log = logging.getLogger("blessforge.staffalerts")
 
 EVERY = 60                      # seconds between rounds
 OFFLINE_AFTER = 180             # a machine silent this long is said to be down
+TLS_ALERT_DAYS = 30             # an agent certificate this close to its end is said
 DISK_LOW_PCT = 10               # a machine's disk with less free than this is said
 DISK_OK_PCT = 15                # ...and said again once it is back above this
 LOOK_BACK = 120                 # entries this far before the cursor are read again
@@ -247,6 +248,19 @@ async def watch(now: float | None = None, live: dict[str, dict] | None = None
                         mine.pop("disk_said", None)
                         said.append((True, f"machine {name} has room on its disk again "
                                            f"({pct:.0f}% free)."))
+                ends = here.get("tls_not_after")
+                if ends:
+                    left = (float(ends) - now) / 86400
+                    if left < TLS_ALERT_DAYS and not mine.get("tls_said"):
+                        mine["tls_said"] = True
+                        said.append((False, f"machine {name}'s agent certificate ends in "
+                                            f"{max(0, int(left))} days: the panel cannot "
+                                            "reach it after that. Make a new one under "
+                                            "Nodes and put it on the machine."))
+                    elif left >= TLS_ALERT_DAYS and mine.get("tls_said"):
+                        mine.pop("tls_said", None)
+                        said.append((True, f"machine {name} has a new agent certificate "
+                                           f"({int(left)} days left)."))
             if mine:
                 kept[node.id] = mine
         row.value = kept

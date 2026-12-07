@@ -320,6 +320,13 @@ class Node(Base):
     disk_gb: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     state: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")
     last_seen_at: Mapped[dt.datetime | None] = mapped_column(TS)
+    # Mutual TLS (app/nodetls.py): the SHA-256 of the certificate last issued
+    # to this node's agent, and when it ends. Blank: the node is not reached
+    # through the panel's own authority (plain HTTP inside one machine, or a
+    # node registered before it existed).
+    tls_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False, default="",
+                                                 server_default="")
+    tls_expires_at: Mapped[dt.datetime | None] = mapped_column(TS)
     created_at: Mapped[dt.datetime] = _created()
 
 

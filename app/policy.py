@@ -253,6 +253,7 @@ RULES: list[Rule] = [
     # --- admin only ----------------------------------------------------
     _r("*", "/api/admin/nodes", ADMIN),
     _r("GET", "/api/admin/nodes/{node_id}/system", ADMIN),
+    _r("POST", "/api/admin/nodes/{node_id}/certificate", ADMIN),
     _r("*", "/api/admin/users", ADMIN),
     _r("*", "/api/admin/users/{username}", ADMIN),
     _r("*", "/api/admin/users/{username}/password", ADMIN),

@@ -122,10 +122,15 @@ async def load_nodes() -> int:
     from app.engine.agent import AgentEngine
     rows = await nodes.all_rows()
     fresh = {}
+    tls = None
+    if any(node.tls_fingerprint and node.scheme == "https" for node in rows):
+        from app import nodetls
+        tls = await nodetls.client_context()
     for node in rows:
         try:
-            fresh[node.id] = AgentEngine(node, nodes.agent_url(node),
-                                         nodes.token_header(node))
+            fresh[node.id] = AgentEngine(
+                node, nodes.agent_url(node), nodes.token_header(node),
+                tls if node.tls_fingerprint and node.scheme == "https" else None)
         except Exception as e:      # noqa: BLE001 -- one bad node is not all of them
             import logging
             logging.getLogger(__name__).warning("node %s skipped: %s", node.id, e)
@@ -532,7 +537,16 @@ async def node_live(node_id: str, timeout: float = 5) -> dict | None:
             # measured it (the dashboard, app/dashboard.py).
             "disk_total_mb": _mb(sysinfo.get("disk_total")),
             "disk_free_mb": _mb(sysinfo.get("disk_free")),
-            "disks": _disks(sysinfo.get("disk_used_mb"))}
+            "disks": _disks(sysinfo.get("disk_used_mb")),
+            # When the agent's TLS certificate ends (epoch), if it has one.
+            "tls_not_after": _epoch((sysinfo.get("tls") or {}).get("not_after")
+                                    if isinstance(sysinfo.get("tls"), dict) else None)}
+
+
+def _epoch(value) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+        return None
+    return float(value)
 
 
 def is_agent(node_id: str) -> bool:
