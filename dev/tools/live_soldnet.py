@@ -106,20 +106,6 @@ class Events:
 # server is), and then whatever it is told on its console -- which is how a
 # plugin's code would behave, with none of a plugin's manners.
 CUSTOMER = r'''
-# Connections opened as fast as one program can: a shell forking for each
-# one is too slow, under a sold server's CPU limit, to pass the table's.
-BURST='import java.net.*;
-public class Burst { public static void main(String[] a) {
-  int n = Integer.parseInt(a[0]), r = 0, u = 0;
-  for (int i = 0; i < n; i++) {
-    try (Socket s = new Socket()) {
-      s.connect(new InetSocketAddress(a[1], Integer.parseInt(a[2])), 3000); u++;
-    } catch (ConnectException e) {
-      if (String.valueOf(e.getMessage()).contains("refused")) r++; else u++;
-    } catch (Exception e) { u++; }
-  }
-  System.out.println("burst " + a[0] + " " + a[1] + " " + a[2] + " refused=" + r + " other=" + u);
-} }'
 mkdir -p /server/www && echo "hello from $1" > /server/www/index.html
 jwebserver -b 0.0.0.0 -p "$SERVER_PORT" -d /server/www >/dev/null 2>&1 &
 p() { o=$(timeout 4 bash -c "exec 3<>/dev/tcp/$1/$2" 2>&1); r=$?
@@ -137,8 +123,16 @@ while IFS= read -r line; do
     who)     echo "iam uid=$(id -u) caps=$(grep CapEff /proc/self/status | cut -f2)" ;;
     six)     echo "six $(grep -v " lo$" /proc/net/if_inet6 2>/dev/null | wc -l)" ;;
     mounts)  echo "mounts $(grep -c " /server " /proc/self/mountinfo) $(grep -c docker.sock /proc/self/mountinfo)" ;;
-    burst)   mkdir -p /server/bin && printf '%s\n' "$BURST" > /server/bin/Burst.java
-             timeout 60 java -Xmx48m /server/bin/Burst.java "$2" "$3" "$4" 2>/dev/null ;;
+    burst)   rm -f /tmp/burst.err
+             # In this shell, no process per connection (too slow under a
+             # sold server's CPU limit to pass the table's): `:` with the
+             # socket as a redirection, its error appended to a file.
+             timeout 30 bash -c 'for _ in $(seq "$1"); do
+               : 2>>/tmp/burst.err 3<>"/dev/tcp/$2/$3"; done' burst "$2" "$3" "$4"
+             code=$?
+             r=$(grep -c "dev/tcp.*efused" /tmp/burst.err); a=$(grep -c "dev/tcp" /tmp/burst.err)
+             echo "burst $2 $3 $4 refused=$r other=$((a - r)) exit=$code"
+             grep "dev/tcp" /tmp/burst.err | grep -v efused | head -n 2 ;;
   esac
 done
 '''
@@ -400,13 +394,13 @@ async def main(base: pathlib.Path, systemd: bool, internet: bool) -> int:
         began = time.monotonic()
         burst = await ask("a", f"burst 400 {soldnet.CANARY} {soldnet.PORT}", "burst", 90)
         counted = dict(kv.split("=", 1) for kv in (burst or "").split() if "=" in kv)
-        print(f"      400 connections, one after another from Java, in "
+        print(f"      400 connections, one after another, in "
               f"{time.monotonic() - began:.1f}s: {burst}")
         check("a server opening connections faster than the limit: the first are let "
               "through (refused by the reserved address, as ever), the rest turned back "
               "at once by this machine",
-              int(counted.get("refused", 0)) >= 100 and int(counted.get("other", 0)) > 0,
-              burst)
+              int(counted.get("refused", 0)) >= 100 and int(counted.get("other", 0)) > 0
+              and counted.get("exit") != "124", (burst, lines("a")[-3:]))
         check("...and the other customer's server, at the same moment, is not held back "
               "by it", await tried("b", soldnet.CANARY, soldnet.PORT) == "refused")
         await asyncio.sleep(5)
