@@ -261,6 +261,7 @@ async def main(base: pathlib.Path, minecraft: str) -> int:
         "OLLAMA_URL": "", "UPDATE_CHECK_HOURS": "0",
     }
     env.pop("TEST_DATABASE_URL", None)
+    panel_secret = env["BLESSFORGE_SECRET"]
     procs: list[subprocess.Popen] = []
     made: list[str] = []            # containers to clear away at the end
     panel, config, console_a, console_b, stranger = (
@@ -552,8 +553,10 @@ async def main(base: pathlib.Path, minecraft: str) -> int:
             other_door = Browser(api, door)
             other_door.cookie = console_a.cookie
             elsewhere[door] = other_door.call("GET", "/api/auth/session")
-        check("her console sign-in opens no other address: at each she is nobody",
-              all(st == 200 and not b.get("authenticated") for st, b in elsewhere.values()),
+        check("her console sign-in opens no other address: at each she is nobody (home "
+              "has no sign-in at all)",
+              all((st == 200 and not b.get("authenticated")) or (d == "home" and st == 404)
+                  for d, (st, b) in elsewhere.items()),
               {d: (st, b.get("authenticated")) for d, (st, b) in elsewhere.items()})
         mine = console_a.call("GET", "/api/auth/session")[1]
         token = mine.get("csrf") or ""
@@ -579,19 +582,29 @@ async def main(base: pathlib.Path, minecraft: str) -> int:
         # other customer: never anything but what a made-up id gets.
         from app import policy
         ids = {"server": sid, "room": (rooms or [{}])[0].get("id") or "", "job": job_id}
+        # A made-up id of each kind's own shape, and answers compared with
+        # the id itself taken out (one may be said back in a refusal).
+        fakes = {"server": nowhere, "room": "999999999", "job": "0" * len(str(job_id or ""))}
+
+        def same(a, b, ida, idb):
+            return a[0] == b[0] and (json.dumps(a[1], sort_keys=True).replace(ida, "ID")
+                                     == json.dumps(b[1], sort_keys=True).replace(idb, "ID"))
         swept, leaks = 0, []
         for rule in policy.RULES:
             if "console" not in rule.doors or "[^/]+" not in rule.pattern.pattern:
                 continue
             shape = rule.pattern.pattern.strip("^$").replace("\\-", "-")
             for kind, value in ids.items():
+                value = str(value or "")
+                if not value:
+                    continue
                 path = shape.replace("[^/]+", value, 1).replace("[^/]+", "stop_server")
-                fake = shape.replace("[^/]+", nowhere, 1).replace("[^/]+", "stop_server")
+                fake = shape.replace("[^/]+", fakes[kind], 1).replace("[^/]+", "stop_server")
                 body = {} if rule.method != "GET" else None
                 theirs_ = console_b.call(rule.method, path, body, timeout=30)
                 none_ = console_b.call(rule.method, fake, body, timeout=30)
                 swept += 1
-                if theirs_[0] < 400 or theirs_ != none_:
+                if theirs_[0] < 400 or not same(theirs_, none_, value, fakes[kind]):
                     leaks.append((rule.method, shape, kind, theirs_[0], none_[0]))
         check(f"the other customer tries every console route that takes an id with each of "
               f"hers ({swept} tries): each gets exactly what a made-up id gets, never more",
@@ -635,7 +648,7 @@ async def main(base: pathlib.Path, minecraft: str) -> int:
         check("her server's environment holds no secret: no key, token or password by name, "
               "and not the panel's secret by value",
               not [n for n in names if re.search(r"TOKEN|SECRET|PASSW|_KEY", n)]
-              and env["BLESSFORGE_SECRET"] not in values, names)
+              and panel_secret not in values, names)
         jail = sh("docker", "exec", container, "bash", "-c",
                   "touch /etc/x /opt/x /usr/x 2>&1; cp /bin/true /tmp/t 2>&1 && /tmp/t 2>&1;"
                   " grep NoNewPrivs /proc/self/status; unshare -r true 2>&1 || echo no-ns;"
