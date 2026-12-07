@@ -1093,6 +1093,9 @@ Every hour Stripe is asked what it could not deliver, and after a new address
 is registered what the last three days held, so an outage on either side
 loses nothing. What a notice said holds names and addresses: it is in no page
 and no log line, and is blanked ninety days after the notice was dealt with.
+Calls the address refuses are counted (the Payments page shows how many, and
+when the last came); twenty within ten minutes tell the owner, at most once an
+hour, and so does a notice that is given up on after all its tries.
 Stripe publishes the addresses its notices come from; limiting the notice
 address to them at the proxy is a sound extra, and not what BlessForge relies
 on.
@@ -1113,7 +1116,10 @@ by itself, but only after Stripe has confirmed the page is closed, so a payment
 made in the last second is not lost; one that arrives after the room went to
 somebody else is refunded in full, and the customer is told. What was agreed
 (the plan as it was, the price, the discount, each document's version, the
-time and the address it came from) is kept with the order. The **Orders**
+time and the address it came from) is kept with the order. **Pay** can be
+pressed a dozen times an hour by one account, and thirty times by one network
+(an IPv4 address, or an IPv6 /64) across all the accounts it signs in to:
+room kept for orders nobody pays is room nobody can buy. The **Orders**
 section lists every order and what became of it, marks the few that need a
 look, and says per mode what, if anything, stands between the shop and an
 order being taken.
@@ -1326,6 +1332,20 @@ own look.
 - **Live selling waits for who sells:** the business's name, postal address
   and email for customers (Selling, The business). They are what About us
   shows, with the company and tax numbers when set.
+
+**The billing rules, checked.** Billing keeps five rules wherever it acts:
+no sold server without a paid order or the owner's grant; no paid order without
+its room or a refund; no payment at Stripe that BlessForge does not know of;
+one notice changes things once; test never touches live. Once a day one process
+checks that they HELD: it reads the books, and Stripe's paid invoices and
+charges since the last check (in each connected mode, up to an hour ago, so a
+payment whose notice is still on its way is not taken for a stranger), and
+lists at **Payments** what does not add up. It changes nothing, here or at
+Stripe. Each thing found is said once in the log, the day it is first found;
+a payment found at Stripe stays on the list for a week. **Check now** runs it
+again at once (with the session unlocked), after putting something right.
+When Stripe cannot be read its part waits for the next day, and the page says
+so.
 
 **Test and live.** An account marked **tester** (Customers, Billing) always
 orders through Stripe's test mode: no money moves and the server is real,
@@ -1802,8 +1822,12 @@ is not, test and live kept apart, and who may not order at all.
 renewals, missed payments, the three dates, suspension held by the panel and by
 the machine, a payment in the instant before the invoice is voided, Stripe
 down or a machine refusing in the middle of a deletion, Stripe ending one by
-itself, and "Pay now" for nobody else's invoice. The guards of both suites
-were removed once, one at a time, to see the suite notice. CI also runs the pools on a real kernel (`dev/tools/live_pools.py`:
+itself, and "Pay now" for nobody else's invoice. `test_billingcheck.py` breaks
+each of billing's five rules by hand and sees the daily check find it, say it
+once and change nothing; it also signs two customers in and tries every console
+route that names a thing with the other one's names (a new route joins the sweep
+by itself). The guards of these suites were removed once, one at a time, to see
+the suite notice. CI also runs the pools on a real kernel (`dev/tools/live_pools.py`:
 the installer as root, the agent's own code, containers that really take
 memory, and Linux made to choose who gives way). And it runs two customers
 side by side for real (`dev/tools/live_soldnet.py`: the firewall installer as

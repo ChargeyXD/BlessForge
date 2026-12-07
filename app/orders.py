@@ -113,6 +113,9 @@ COUPON_ACCOUNT = throttle.Limit("coupon.account", free=8, window=3600, base=2, c
 COUPON_NETWORK = throttle.Limit("coupon.network", free=40, window=3600)
 # "Pay" presses by one account: each keeps room for half an hour.
 ORDER_ACCOUNT = throttle.Limit("order.account", free=12, window=3600)
+# ...and from one network, across every account it signs in to: accounts
+# are cheap, and room kept for orders nobody pays is room nobody can buy.
+ORDER_NETWORK = throttle.Limit("order.network", free=30, window=3600)
 # "Go to the payment page" presses by one account: each asks Stripe for the
 # page with our key, and Stripe counts what we ask.
 PAGE_ACCOUNT = throttle.Limit("order.page", free=20, window=3600)
@@ -662,7 +665,15 @@ async def place(user: dict, body: Any, *, ip: str = "", now: float | None = None
         if back is None:
             raise OrderError("That server can no longer be brought back. You can order "
                              "a new one.", 409, "bring_back")
-    wait = await throttle.attempt(ORDER_ACCOUNT, str(user["id"]), stamp)
+    # The network is counted only for a call that came over the network
+    # (the console's route always passes its address).
+    net = throttle.network(ip) if ip else None
+    wait = (await throttle.waiting(ORDER_NETWORK, net, stamp) if net else 0) \
+        or await throttle.attempt(ORDER_ACCOUNT, str(user["id"]), stamp)
+    if wait:
+        raise OrderError("That is a lot of orders in an hour. Try again "
+                         f"{throttle.words(wait)}.", 429, "slow_down")
+    wait = await throttle.attempt(ORDER_NETWORK, net, stamp) if net else 0
     if wait:
         raise OrderError("That is a lot of orders in an hour. Try again "
                          f"{throttle.words(wait)}.", 429, "slow_down")

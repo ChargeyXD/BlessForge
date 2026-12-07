@@ -41,14 +41,15 @@ import datetime as dt
 import logging
 import time
 import traceback
+from collections import deque
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
 
 from sqlalchemy import func, null, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 
-from app import db, stripeapi, stripelink, vault
-from app.db.models import StripeRef, WebhookEvent
+from app import auth, db, stripeapi, stripelink, surfaces, vault
+from app.db.models import Meta, StripeRef, WebhookEvent
 
 log = logging.getLogger("blessforge.paynotices")
 
@@ -105,6 +106,25 @@ class Refused(Exception):
 
 _refusals: dict[str, float] = {}
 
+# Refused calls are also COUNTED, per mode. Stripe's own notices carry a
+# good signature, so a few refusals are a secret that changed or a clock
+# that drifted; many in a short time are somebody trying their luck. Past
+# ALERT_AFTER of them within ALERT_WINDOW seconds (in the process that took
+# them) the owner is told, at most once per ALERT_EVERY. The count itself is
+# added to the database by the notice worker's next round, not at each
+# call: a call anybody can make must not be a write. A refusal for want of
+# a signing secret (503) is ours, not a caller's, and is not counted.
+ALERT_AFTER = 20
+ALERT_WINDOW = 600
+ALERT_EVERY = 3600
+COUNTED = (400, 413)
+REFUSED_KEY = "notices.refused."            # + mode: the Meta row of the count
+_pending: dict[str, int] = {m: 0 for m in MODES}
+_pending_first: dict[str, float] = {}
+_pending_last: dict[str, float] = {}
+_recent: dict[str, deque] = {m: deque(maxlen=ALERT_AFTER) for m in MODES}
+_alerted: dict[str, float] = {}
+
 
 def _log_refusal(mode: str, why: str) -> None:
     """Once a minute per reason: this address can be called by anybody, and
@@ -114,6 +134,68 @@ def _log_refusal(mode: str, why: str) -> None:
     if now - _refusals.get(key, -1e9) >= 60:
         _refusals[key] = now
         log.warning("a call to the %s notice address was refused: %s", mode, why)
+
+
+def _count(mode: str, status: int, stamp: float) -> bool:
+    """Count one refused call. True when it is time to tell the owner."""
+    if mode not in MODES or status not in COUNTED:
+        return False
+    if not _pending[mode]:
+        _pending_first[mode] = stamp
+    _pending[mode] += 1
+    _pending_last[mode] = max(stamp, _pending_last.get(mode, stamp))
+    recent = _recent[mode]
+    recent.append(stamp)
+    if len(recent) < ALERT_AFTER or recent[0] < stamp - ALERT_WINDOW:
+        return False
+    if stamp - _alerted.get(mode, float("-inf")) < ALERT_EVERY:
+        return False
+    _alerted[mode] = stamp
+    return True
+
+
+async def _add_up() -> None:
+    """Add what this process has counted to the count kept in the database
+    (for the Payments screen, which another process may serve). What
+    cannot be written now is kept for the next round."""
+    for mode in MODES:
+        n, last = _pending[mode], _pending_last.get(mode)
+        first = _pending_first.get(mode, last)
+        if not n or last is None:
+            continue
+        _pending[mode] = 0
+        try:
+            async with db.session() as s:
+                if db.dialect() == "sqlite":
+                    await s.execute(text("UPDATE meta SET key = key WHERE key = ''"))
+                row = await s.get(Meta, REFUSED_KEY + mode, with_for_update=True)
+                if row is None:
+                    s.add(Meta(key=REFUSED_KEY + mode,
+                               value={"count": n, "first": first, "last": last}))
+                else:
+                    was = dict(row.value or {})
+                    row.value = {"count": int(was.get("count") or 0) + n,
+                                 "first": was.get("first") or first,
+                                 "last": max(float(was.get("last") or 0), last)}
+        except Exception as e:          # noqa: BLE001 -- counted again next round
+            _pending[mode] += n
+            log.warning("refused notices could not be counted: %s", type(e).__name__)
+
+
+async def refused_counts() -> dict[str, dict[str, Any]]:
+    """How many calls to each mode's address were refused, first and last."""
+    async with db.session() as s:
+        rows = {r.key: dict(r.value or {}) for r in (await s.execute(select(Meta).where(
+            Meta.key.in_([REFUSED_KEY + m for m in MODES])))).scalars().all()}
+    out = {}
+    for mode in MODES:
+        got = rows.get(REFUSED_KEY + mode, {})
+        out[mode] = {"count": int(got.get("count") or 0) + _pending[mode],
+                     "first": got.get("first") or (_pending_first.get(mode)
+                                                   if _pending[mode] else None),
+                     "last": max(float(got.get("last") or 0),
+                                 _pending_last.get(mode, 0.0)) or None}
+    return out
 
 
 async def _secret(mode: str) -> str | None:
@@ -158,6 +240,15 @@ async def receive(mode: str, payload: bytes, header: Any, *,
             raise Refused(400, f"signed, but {e}") from None
     except Refused as e:
         _log_refusal(mode, e.why)
+        if _count(mode, e.status, time.time() if now is None else now):
+            await auth.audit(
+                actor="stripe", action="billing.alert", ok=False, door=surfaces.CONSOLE,
+                detail=f"{ALERT_AFTER} calls to the {mode} address for payment notices "
+                       f"were refused within {ALERT_WINDOW // 60} minutes (the last: "
+                       f"{e.why}). Nothing they said was taken. Stripe's own notices "
+                       "are signed, so this is somebody trying, or Stripe sending with a "
+                       "signing secret that changed: if Stripe's dashboard shows failing "
+                       "deliveries, press Connect again at Payments.")
         raise
     return {"new": new, "event": event["id"]}
 
@@ -380,15 +471,25 @@ async def _work(row_id: int, stamp: float) -> str:
             row.state, row.done_at = outcome, db.from_epoch(stamp)
             return outcome
         row.attempts = int(row.attempts or 0) + 1
-        if row.attempts >= MAX_ATTEMPTS:
-            row.state, row.done_at = "failed", db.from_epoch(stamp)
-            log.error("notice %s (%s, %s) was given up on after %d tries: %s",
-                      row.event_id, row.type, row.mode, row.attempts, note)
-            return "failed"
-        row.next_try_at = db.from_epoch(stamp + RETRY_AFTER[row.attempts - 1])
-        log.warning("notice %s (%s, %s) was not applied (try %d): %s",
-                    row.event_id, row.type, row.mode, row.attempts, note)
-        return "retry"
+        if row.attempts < MAX_ATTEMPTS:
+            row.next_try_at = db.from_epoch(stamp + RETRY_AFTER[row.attempts - 1])
+            log.warning("notice %s (%s, %s) was not applied (try %d): %s",
+                        row.event_id, row.type, row.mode, row.attempts, note)
+            return "retry"
+        row.state, row.done_at = "failed", db.from_epoch(stamp)
+        log.error("notice %s (%s, %s) was given up on after %d tries: %s",
+                  row.event_id, row.type, row.mode, row.attempts, note)
+        kind, mode = row.type, row.mode
+    # Said in the owner's log once the row is written (never from inside
+    # its transaction: one database writer at a time on SQLite).
+    await auth.audit(actor="blessforge", action="billing.alert", ok=False,
+                     door=surfaces.CONSOLE,
+                     detail=f"payment notice #{row_id} ({kind}, {mode}) could not be "
+                            f"applied in {MAX_ATTEMPTS} tries over about two days and "
+                            f"was given up on: {note or 'no reason given'}. What it "
+                            "should have changed has not changed. It can be run again "
+                            "at Payments, Payment notices, once the cause is put right.")
+    return "failed"
 
 
 async def drain(limit: int = 10, now: float | None = None) -> dict[str, int]:
@@ -606,6 +707,9 @@ async def status() -> dict[str, Any]:
             "ignored": by_state["ignored"],
             "last_received": db.epoch(last.get(mode)),
             "asked": dict(asked["detail"]) if asked and asked["detail"] else None}
+    refused = await refused_counts()
+    for mode in MODES:
+        out[mode]["refused"] = refused[mode]        # calls to the address turned away
     return {"modes": out, "handled": sorted(_handlers), "keep_days": KEEP_PAYLOAD_DAYS}
 
 
@@ -650,6 +754,7 @@ async def run_forever() -> None:
                 more = bool(sum(done.values()) - done["skipped"])
                 if not more:
                     break
+            await _add_up()
             if time.time() - last_sweep > 300:
                 last_sweep = time.time()
                 await sweep()

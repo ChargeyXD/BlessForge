@@ -15,7 +15,8 @@
    Below the two connections is the NOTICES LOG: every notice
    Stripe sent, what kind, about which thing, and what became
    of it. Never what it said: that holds names and addresses
-   and stays on the server (app/paynotices.py).
+   and stays on the server (app/paynotices.py). Then THE BILLING
+   RULES: the last daily check of the five (app/billingcheck.py).
    ============================================================ */
 
 import {
@@ -145,14 +146,18 @@ function became(n) {
 
 function heard(mode, counts, connected, missed) {
   const asked = counts.asked;
+  const turned = counts.refused || {};
   return h('span.cf-states',
     counts.failed ? state(`${counts.failed} failed`, 'bad') : null,
+    turned.count ? state(`${plural(turned.count, 'call')} refused`, 'warn') : null,
     counts.waiting ? state(`${counts.waiting} waiting`, counts.retrying ? 'warn' : 'info') : null,
     !counts.failed && !counts.waiting ? state('nothing waiting', 'ok') : null,
     h('span.cf-under', counts.last_received
       ? `Last notice ${ago(counts.last_received)}.` : 'No notice yet.',
     asked ? (asked.error ? ` Stripe could not be asked ${ago(asked.at)}.`
-      : ` Stripe was last asked ${ago(asked.at)}.`) : ''),
+      : ` Stripe was last asked ${ago(asked.at)}.`) : '',
+    turned.count ? ` A call to the address without Stripe's signature was last refused `
+      + `${ago(turned.last)}; nothing it said was taken.` : ''),
     connected ? button('Ask for missed notices', () => missed(mode), { kind: 'ghost' }) : null);
 }
 
@@ -228,6 +233,48 @@ function noticesCard(data) {
   return load(false).then(() => built);
 }
 
+/* --- the daily check of the billing rules ------------------------ */
+
+const LOOKED = { read: 'ok', 'not connected': 'ghost' };
+
+function rulesCard(first) {
+  const body = h('div');
+  const paint = (c) => mount(body,
+    facts([
+      ['Last checked', c.at ? h('span', { title: day(c.at) }, ago(c.at))
+        : state('not yet', 'ghost')],
+      ...Object.entries(c.rules).map(([n, words]) => [`${n}. ${words}`,
+        !c.at ? state('not checked yet', 'ghost')
+          : c.counts[n] ? state(`${plural(c.counts[n], 'thing')} to look at`, 'bad')
+            : state('holds', 'ok')]),
+      ['Read at Stripe', h('span.cf-states', ...Object.entries(c.stripe).map(([mode, said]) =>
+        state(`${SHORT[mode] || mode}: ${said}`, LOOKED[said] || 'warn')))],
+    ]),
+    c.findings.length ? table(['Since', 'Rule', 'What does not add up'],
+      c.findings.map((f) => [
+        h('span.cf-when', { title: day(f.since) }, ago(f.since)), String(f.rule), f.text]))
+      : null);
+  paint(first);
+
+  async function now() {
+    try {
+      const answer = await change(() => api.post('/api/config/payments/rules', {}));
+      paint(answer.check);
+      toast(answer.check.ok ? 'All five rules hold' : 'Some things do not add up',
+        answer.check.ok ? 'ok' : 'warn');
+    } catch (e) { toastError(e); }
+  }
+
+  return card({
+    icon: 'log', title: 'The billing rules',
+    actions: [button('Check now', now, { kind: 'ghost' })],
+  },
+  sub('Once a day the books, and Stripe in each connected mode, are checked against the '
+    + 'five rules billing keeps. Nothing is changed: what does not add up is listed here, '
+    + 'and said once in the log the day it is found.'),
+  body);
+}
+
 /* The kind of notice; under it the thing it is about and Stripe's id for the
    notice itself, which is what to search for at Stripe. */
 const about = (n) => h('div.cf-two', h('span', h('code.cf-hint', n.kind)),
@@ -242,6 +289,7 @@ export async function paymentsTab(body, repaint) {
     ...data.modes.map((m) => modeCard(m, data.active, repaint)),
     data.orders ? readyCard(data.orders) : null,
     await noticesCard(data),
+    data.check ? rulesCard(data.check) : null,
     card({ icon: 'key', title: 'How the two are kept apart' },
       sub('Nothing made in test exists in live. Each mode has its own key, its own '
         + 'address for notices and its own signing secret, and a notice marked for one '

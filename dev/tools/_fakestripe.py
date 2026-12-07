@@ -914,6 +914,35 @@ class FakeStripe:
             return self._ok({k: v for k, v in found.items() if not k.startswith("_")}) \
                 if found else self._missing("dispute", parts[1])
 
+        if head in ("invoices", "charges") and len(parts) == 1 and method == "GET":
+            # https://docs.stripe.com/api/invoices/list and /api/charges/list:
+            # newest first, `created[gte|lte]`, `status` (invoices), paged
+            # with `starting_after`. A charge is an invoice's payment, or one
+            # taken by hand in the dashboard (`by_hand`).
+            if head == "invoices":
+                rows = list(world.of("invoices").values())
+                if asked.get("status"):
+                    rows = [i for i in rows if i["status"] == asked["status"]]
+            else:
+                rows = [self._charge_of(world, i) for i in world.of("invoices").values()
+                        if i["status"] == "paid" and i["amount_paid"]]
+                rows += list(world.of("charges").values())
+            since = asked.get("created") if isinstance(asked.get("created"), dict) else {}
+            if "gte" in since:
+                rows = [r for r in rows if r["created"] >= int(since["gte"])]
+            if "lte" in since:
+                rows = [r for r in rows if r["created"] <= int(since["lte"])]
+            rows.sort(key=lambda r: r["created"], reverse=True)
+            after = asked.get("starting_after")
+            if after:
+                at = next((i for i, r in enumerate(rows) if r["id"] == after), None)
+                if at is None:
+                    return self._missing(head[:-1], after, "starting_after")
+                rows = rows[at + 1:]
+            limit = max(1, min(int(asked.get("limit", 10)), 100))
+            return self._ok({"object": "list", "data": rows[:limit],
+                             "has_more": len(rows) > limit, "url": f"/v1/{head}"})
+
         if head == "charges" and len(parts) == 2 and method == "GET":
             invoice = next((i for i in world.of("invoices").values()
                             if "ch_" + i["id"][3:] == parts[1]), None)
@@ -1685,11 +1714,29 @@ class FakeStripe:
                        if r["payment_intent"] == self._pi(invoice)
                        and r["status"] not in ("failed", "canceled"))
         return {"id": "ch_" + invoice["id"][3:], "object": "charge",
+                "created": invoice["created"], "status": "succeeded", "paid": True,
                 "amount": invoice["amount_paid"], "amount_refunded": refunded,
                 "currency": invoice["currency"], "customer": invoice["customer"],
                 "payment_intent": self._pi(invoice),
                 "refunded": refunded >= invoice["amount_paid"] > 0,
                 "disputed": self._open_dispute(world, invoice["id"])}
+
+    def by_hand(self, mode: str, customer: str, amount: int, currency: str = "eur"
+                ) -> dict[str, Any]:
+        """A payment taken in Stripe's dashboard, outside any invoice: one
+        BlessForge did not ask for and cannot know of."""
+        world = self.worlds[mode]
+        return self._made(world, "charges", "ch_", {
+            "object": "charge", "amount": amount, "amount_refunded": 0,
+            "currency": currency, "customer": customer, "status": "succeeded",
+            "paid": True, "payment_intent": "pi_" + secrets.token_hex(12),
+            "refunded": False, "disputed": False})
+
+    def invoice_by_hand(self, mode: str, customer: str, amount: int,
+                        currency: str = "eur") -> dict[str, Any]:
+        """An invoice made and paid in Stripe's dashboard, of no subscription."""
+        return self._invoice(self.worlds[mode], customer=customer, currency=currency,
+                             total=amount, paid=True, reason="manual")
 
     def _refund(self, world: _World, invoice: dict[str, Any], amount: int, *,
                 status: str) -> dict[str, Any]:

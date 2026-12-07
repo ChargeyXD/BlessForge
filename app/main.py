@@ -27,6 +27,7 @@ from app import (
     auth,
     backups,
     billing,
+    billingcheck,
     cache,
     catalogue,
     clientscan,
@@ -6761,7 +6762,9 @@ async def config_payments(request: Request) -> dict:
     return {**await stripelink.state(), "active": await bizsettings.get("stripe.mode"),
             "notices": await paynotices.status(), "unlock": await _unlock_state(request),
             # What is still in the way of taking an order, in each mode.
-            "orders": await orders.readiness()}
+            "orders": await orders.readiness(),
+            # The last daily check of billing's five rules (app/billingcheck.py).
+            "check": await billingcheck.last()}
 
 
 @app.post("/api/config/payments/{mode}/check")
@@ -6860,6 +6863,20 @@ async def config_payments_missed(mode: str, request: Request) -> Response:
                             f"{got['new']} new of {got['seen']} read",
                      ip=_client_ip(request))
     return JSONResponse({"ok": True, **got, "status": await paynotices.status()})
+
+
+@app.post("/api/config/payments/rules")
+async def config_payments_rules(request: Request) -> Response:
+    """Check billing's five rules now, rather than at the day's check: after
+    putting right something it found. Reads Stripe; changes nothing."""
+    actor = await _owner_unlocked(request, "check the billing rules")
+    result = await billingcheck.run(force=True)
+    await auth.audit(actor=actor["username"], action="config.payments",
+                     detail="checked the billing rules: " + (
+                         "all five hold" if result and result["ok"] else
+                         f"{len((result or {}).get('findings') or [])} thing(s) do not add up"),
+                     ip=_client_ip(request))
+    return JSONResponse({"ok": True, "check": await billingcheck.last()})
 
 
 # --- what is for sale: plans, prices and coupons (the owner, at config) -------------

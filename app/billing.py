@@ -1216,10 +1216,11 @@ async def sweep(now: float | None = None) -> dict[str, int]:
                       type(e).__name__)
     out["running"] = await _enforce(stamp)
     await _stuck(stamp)
-    from app import planchange, refunds
+    from app import billingcheck, planchange, refunds
     await planchange.sweep(stamp)
     await refunds.sweep(stamp)
     await taxes.sweep(stamp)
+    await billingcheck.sweep(stamp)         # once a day, in one process
     return out
 
 

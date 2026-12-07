@@ -339,6 +339,7 @@ CONFIG = [pat(m, p) for m, p in (
     ("GET", "/api/config/payments"), ("POST", "/api/config/payments/{mode}/check"),
     ("POST", "/api/config/payments/{mode}/connect"),
     ("POST", "/api/config/payments/{mode}/missed"),
+    ("POST", "/api/config/payments/rules"),
     ("GET", "/api/config/payments/notices"),
     ("POST", "/api/config/payments/notices/{notice_id}/again"),
     ("GET", "/api/config/plans"), ("POST", "/api/config/plans"),
