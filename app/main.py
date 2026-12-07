@@ -183,7 +183,10 @@ async def _lifespan(_app: FastAPI):
 _API_DOCS = {} if not surfaces.split() else {
     "docs_url": None, "redoc_url": None, "openapi_url": None}
 app = FastAPI(title="BlessForge", version="2.2.0", lifespan=_lifespan, **_API_DOCS)
-app.include_router(agent_api.router)
+# The node's routes joined one by one, not as an included router: a newer
+# FastAPI keeps an included router as a single entry, which would hide its
+# routes from the pruning at the end of this file.
+app.router.routes.extend(agent_api.router.routes)
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -8218,7 +8221,12 @@ def _prune_routes() -> int:
         return 0
     kept, dropped = [], 0
     for route in app.router.routes:
-        path = getattr(route, "path", "")
+        path = getattr(route, "path", None)
+        if path is None:
+            # Something holding routes of its own (an included router): what
+            # it serves cannot be read here, so a split process drops it.
+            dropped += 1
+            continue
         if path.startswith("/api") and path != "/api/healthz":
             concrete = re.sub(r"\{[^}]*\}", "x", path)
             methods = (getattr(route, "methods", None) or {"GET"}) - {"HEAD", "OPTIONS"}

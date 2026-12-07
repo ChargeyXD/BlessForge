@@ -510,7 +510,8 @@ probe = r"""
 import json, sys
 from app.main import app, _PRUNED
 paths = sorted({getattr(r, "path", "") for r in app.router.routes})
-print(json.dumps({"pruned": _PRUNED, "paths": paths}))
+kinds = sorted({type(r).__name__ for r in app.router.routes})
+print(json.dumps({"pruned": _PRUNED, "paths": paths, "kinds": kinds}))
 """
 
 
@@ -555,6 +556,11 @@ check("what is left there is signing in, a customer's account and own things, th
           or p in OPENED + ["/api/hooks/stripe/{mode}", "/api/home", "/api/home/report"]
           for p in api(public)),
       ", ".join(api(public)))
+check("every route in each process is one the pruning can read: none is hidden inside "
+      "a router included whole",
+      all(set(v.get("kinds") or ["?"]) <= {"APIRoute", "APIWebSocketRoute", "Route", "Mount"}
+          for v in (public, private, whole)),
+      [v.get("kinds") for v in (public, private, whole)])
 check("the private process keeps the panel whole",
       "/api/admin/users" in api(private) and "/api/agent/servers" in api(private))
 

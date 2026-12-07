@@ -1,6 +1,7 @@
 # The node agent's own dependencies -- it is installed on nodes, apart from
 # the panel. Pinned to the versions the security suite ran against.
-fastapi==0.115.6
+fastapi==0.165.2
+starlette==1.10.0
 uvicorn[standard]==0.34.0
 httpx==0.28.1
 pyjwt==2.15.1

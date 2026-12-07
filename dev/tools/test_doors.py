@@ -31,6 +31,8 @@ os.environ["ENGINE"] = "mock"
 import _dbtest  # noqa: E402 -- a temp database; must come before `app`
 import httpx  # noqa: E402
 from starlette.applications import Starlette  # noqa: E402
+from starlette.middleware import Middleware  # noqa: E402
+from starlette.middleware.base import BaseHTTPMiddleware  # noqa: E402
 from starlette.responses import JSONResponse  # noqa: E402
 from sqlalchemy import select  # noqa: E402
 from starlette.routing import Route  # noqa: E402
@@ -52,8 +54,8 @@ async def _reached(request):
 
 
 METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"]
-probe = Starlette(routes=[Route("/{rest:path}", _reached, methods=METHODS)])
-probe.middleware("http")(main.guard)
+probe = Starlette(routes=[Route("/{rest:path}", _reached, methods=METHODS)],
+                  middleware=[Middleware(BaseHTTPMiddleware, dispatch=main.guard)])
 
 SERVER = "aaaa1111"
 

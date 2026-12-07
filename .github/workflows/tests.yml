@@ -504,3 +504,29 @@ jobs:
         run: |
           mount | grep bf-quota || true
           sudo dmesg | tail -40 || true
+
+  # Published advisories against the pinned Python dependencies of the panel
+  # and the node agent (pip-audit, over the OSV and PyPI databases). A new
+  # advisory fails this job alone: the fix is a version bump in the
+  # requirements file it names.
+  audit:
+    name: Known vulnerabilities (pip-audit)
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install pip-audit
+        run: pip install pip-audit
+      - name: The panel's dependencies
+        run: pip-audit --progress-spinner off -r requirements.txt
+      - name: The node agent's dependencies
+        if: success() || failure()
+        run: pip-audit --progress-spinner off -r agent/requirements.txt
