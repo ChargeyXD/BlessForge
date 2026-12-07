@@ -544,6 +544,11 @@ class Supervisor:
             srv.stopping = True
             await srv.running.kill()
         await self.runtime.remove(uuid)
+        if _sold(srv.spec) and hasattr(self.runtime, "drop_network"):
+            try:
+                await self.runtime.drop_network(uuid)
+            except Exception as e:      # noqa: BLE001 -- tidied at the next start
+                log.warning("server %s's network was not removed: %s", uuid, e)
         self.servers.pop(uuid, None)
         self.trims.forget(uuid)
         try:
@@ -887,7 +892,8 @@ class Supervisor:
         report["outside"] = sum(
             1 for s in self.servers.values()
             if s.running is not None and _sold(s.spec) and self.soldnet is not None
-            and getattr(s.running, "network", soldnet.NETWORK) != soldnet.NETWORK)
+            and getattr(s.running, "network", soldnet.server_network(s.uuid))
+            != soldnet.server_network(s.uuid))
         return report
 
     async def _network_check(self, srv: Server) -> None:

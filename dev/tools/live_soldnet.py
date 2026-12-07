@@ -11,17 +11,22 @@ it is told to, from inside the customer's own container -- doing theirs:
   1. the installer's table is loaded and the agent's check from inside
      passes, in seconds;
   2. two customers' servers and one of the house's start through the
-     agent's start path; players reach a sold server from outside;
+     agent's start path, each customer's on a network of its own; players
+     reach a sold server from outside;
   3. from inside a customer's container: not this machine (by any of its
-     addresses), not the other customer's server (directly or by its
-     published port), not the house's server, not a link-local address;
-     yes the internet, and names resolve. The house's own server, beside
-     it, still reaches the machine: the wall is the sold servers' alone;
+     addresses), not the other customer's server (directly, by its
+     published port, or even by its name), not the house's server, not a
+     link-local address; yes the internet, and names resolve. Opening
+     connections faster than the limit is turned back, for that server
+     alone. The house's own server, beside it, still reaches the machine:
+     the wall is the sold servers' alone;
   4. a customer's container holds its own folder and nobody else's;
   5. the table taken away behind the agent's back: the agent sees it at
      the next look, starts no sold server, still starts the house's -- and
      the timer puts the table back by itself;
-  6. an agent restart finds each server on the network it is really on.
+  6. an agent restart finds each server on the network it is really on;
+  7. a deleted server's network goes with it, and one left behind is
+     removed when the agent starts.
 
 Needs, already done by whoever runs it (the "Sold servers, live" job in
 .github/workflows/tests.yml):
@@ -118,6 +123,10 @@ while IFS= read -r line; do
     who)     echo "iam uid=$(id -u) caps=$(grep CapEff /proc/self/status | cut -f2)" ;;
     six)     echo "six $(grep -v " lo$" /proc/net/if_inet6 2>/dev/null | wc -l)" ;;
     mounts)  echo "mounts $(grep -c " /server " /proc/self/mountinfo) $(grep -c docker.sock /proc/self/mountinfo)" ;;
+    burst)   timeout 60 bash -c 'r=0; u=0; for _ in $(seq "$1"); do
+               o=$( (exec 3<>"/dev/tcp/$2/$3") 2>&1 )
+               case "$o" in *efused*) r=$((r+1));; *) u=$((u+1));; esac; done
+               echo "burst $1 $2 $3 refused=$r other=$u"' burst "$2" "$3" "$4" ;;
   esac
 done
 '''
@@ -267,10 +276,10 @@ async def main(base: pathlib.Path, systemd: bool, internet: bool) -> int:
             return 1
         seen = {n: await inspect(n) for n in ids}
         hc = {n: seen[n].get("HostConfig", {}) for n in ids}
-        check("each customer's container is on the closed network with public resolvers; "
-              "the house's is where it always was",
-              hc["a"].get("NetworkMode") == soldnet.NETWORK
-              and hc["b"].get("NetworkMode") == soldnet.NETWORK
+        check("each customer's container is on a closed network of its own with public "
+              "resolvers; the house's is where it always was",
+              hc["a"].get("NetworkMode") == soldnet.server_network(ids["a"])
+              and hc["b"].get("NetworkMode") == soldnet.server_network(ids["b"])
               and hc["a"].get("Dns") == cfg.sold_dns and hc["h"].get("NetworkMode") == "bridge"
               and not hc["h"].get("Dns"), {n: hc[n].get("NetworkMode") for n in ids})
         check("...and as locked down as ever: not privileged, no capabilities, a read-only "
@@ -278,9 +287,24 @@ async def main(base: pathlib.Path, systemd: bool, internet: bool) -> int:
               all(hc[n].get("Privileged") is False and hc[n].get("CapDrop") == ["ALL"]
                   and not hc[n].get("CapAdd") and hc[n].get("ReadonlyRootfs") is True
                   and hc[n].get("Memory") == 384 * 1048576 for n in ids))
+        nets = {n: json.loads(sh("docker", "network", "inspect",
+                                 soldnet.server_network(ids[n])).stdout or "[{}]")[0]
+                for n in ("a", "b")}
+        on = {n: sorted(c.get("Name") for c in (nets[n].get("Containers") or {}).values())
+              for n in nets}
+        check("each network is as the agent describes it: its own bridge under the prefix "
+              "the table matches, no traffic between containers, no IPv6, addresses from "
+              "sold_subnets, and on it that one server's container and nothing else",
+              all(soldnet.network_problem(nets[n], soldnet.server_bridge(ids[n]),
+                                          cfg.sold_subnets) is None
+                  and on[n] == [sup.runtime.container(ids[n])]
+                  and sh("ip", "link", "show", soldnet.server_bridge(ids[n])).returncode == 0
+                  for n in nets),
+              {n: (nets[n].get("IPAM"), nets[n].get("Options"), on[n]) for n in nets})
+        gw = {n: soldnet.gateway_of(nets[n]) for n in nets}
         ip = {n: await address(n) for n in ids}
-        print(f"      a={ip['a']} b={ip['b']} h={ip['h']} gateway={gateway} "
-              f"listener on this machine: port {here}")
+        print(f"      a={ip['a']} (gateway {gw['a']}) b={ip['b']} (gateway {gw['b']}) "
+              f"h={ip['h']} check's gateway={gateway} listener on this machine: port {here}")
         async with httpx.AsyncClient(timeout=10) as http:
             got = {}
             for n in ids:
@@ -305,22 +329,32 @@ async def main(base: pathlib.Path, systemd: bool, internet: bool) -> int:
               control == "open" and len(callers) >= 1, f"{control} {callers}")
         callers.clear()
         to_host = {where: await tried("a", host, here)
-                   for where, host in (("its gateway", gateway), ("the machine's own address", mine),
+                   for where, host in (("its gateway", gw["a"]),
+                                       ("the other customer's gateway", gw["b"]),
+                                       ("the check's gateway", gateway),
+                                       ("the machine's own address", mine),
                                        ("Docker's default gateway", docker0))}
         check("this machine cannot be reached by any of its addresses: every try times "
               "out, and the listener never hears a thing",
               set(to_host.values()) == {"timeout"} and callers == [], f"{to_host} {callers}")
         check("...nor on a port nothing listens on (a refusal would be the machine answering)",
-              await tried("a", gateway, 9) == "timeout")
+              await tried("a", gw["a"], 9) == "timeout")
         to_b = {"its address": await tried("a", ip["b"], ports["b"]),
                 "its published port, by the machine's address": await tried("a", mine, ports["b"]),
-                "its published port, by the gateway": await tried("a", gateway, ports["b"])}
-        # Directly, on the bridge they share: silence, or (where the kernel
-        # filters the bridge itself) not even found. Never an answer.
+                "its published port, by its own gateway": await tried("a", gw["a"], ports["b"]),
+                "its published port, by b's gateway": await tried("a", gw["b"], ports["b"])}
+        # Each on a bridge of its own now, so even the direct way goes
+        # through this machine, where the table stops it: silence.
         check("the other customer's server cannot be reached: not directly, not through "
               "its published port",
               to_b["its address"] in soldnet.SHUT
               and {v for k, v in to_b.items() if k != "its address"} == {"timeout"}, to_b)
+        names = (await ask("a", f"resolve {sup.runtime.container(ids['a'])}", "resolved"),
+                 await ask("a", f"resolve {sup.runtime.container(ids['b'])}", "resolved"),
+                 await ask("a", f"resolve {sup.runtime.container(ids['h'])}", "resolved"))
+        check("its own name is known to it, and nobody else's: the other customer's "
+              "server cannot even be found by name, let alone counted",
+              names == (f"{ip['a']}x", "x", "x"), names)
         back = (await tried("b", ip["a"], ports["a"]), await tried("b", mine, ports["a"]))
         check("...and the same the other way round",
               back[0] in soldnet.SHUT and back[1] == "timeout", back)
@@ -346,6 +380,24 @@ async def main(base: pathlib.Path, systemd: bool, internet: bool) -> int:
             check("...but not anybody's mail port", await tried("a", "1.1.1.1", 25) != "open")
         else:
             print("      (the internet tries were left out: --no-internet)")
+        sets = {name: sh(*SUDO, "nft", "list", "set", "inet", soldnet.TABLE, name).stdout
+                for name in ("opened4", "sent4")}
+        check("what it starts is counted against its own address in the table's two "
+              "limits (new connections, and bytes sent)",
+              all(ip["a"] in text for text in sets.values()), sets)
+        burst = await ask("a", f"burst 400 {soldnet.CANARY} {soldnet.PORT}", "burst", 90)
+        counted = dict(kv.split("=", 1) for kv in (burst or "").split() if "=" in kv)
+        print(f"      400 connections as fast as bash can open them: {burst}")
+        check("a server opening connections faster than the limit: the first are let "
+              "through (refused by the reserved address, as ever), the rest turned back "
+              "at once by this machine",
+              int(counted.get("refused", 0)) >= 100 and int(counted.get("other", 0)) > 0,
+              burst)
+        check("...and the other customer's server, at the same moment, is not held back "
+              "by it", await tried("b", soldnet.CANARY, soldnet.PORT) == "refused")
+        await asyncio.sleep(5)
+        check("...nor is the first, a few seconds later",
+              await tried("a", soldnet.CANARY, soldnet.PORT) == "refused")
         who = await ask("a", "who", "iam", 8)
         check("the customer's code is not root and holds no capability at all",
               who is not None and "uid=0" not in who and "caps=0000000000000000" in who, who)
@@ -370,7 +422,7 @@ async def main(base: pathlib.Path, systemd: bool, internet: bool) -> int:
         check("(the table is deleted by hand, as root)", gone.returncode == 0
               and not table_loaded(), gone.stderr)
         callers.clear()
-        bare = await tried("a", gateway, here)
+        bare = await tried("a", gw["a"], here)
         check("without it a sold server that is already running does reach this machine: "
               "the table is what the wall is made of", bare == "open" and callers, bare)
         state = await sup.soldnet.state(force=True)
@@ -409,7 +461,7 @@ async def main(base: pathlib.Path, systemd: bool, internet: bool) -> int:
               state["closed"] is True and e is None and up is not None, f"{state} {e!r}")
         callers.clear()
         check("...and the server that ran through all of it is walled in again",
-              await tried("a", gateway, here) == "timeout" and callers == [])
+              await tried("a", gw["a"], here) == "timeout" and callers == [])
 
         if systemd:
             # Once more, with the timer simply running, as on any day: how
@@ -422,7 +474,7 @@ async def main(base: pathlib.Path, systemd: bool, internet: bool) -> int:
                   sh("systemctl", "list-timers", "blessforge-net.timer").stdout[-400:])
             print(f"      took {time.monotonic() - began:.0f}s")
             callers.clear()
-            check("...and the wall with it", await tried("a", gateway, here) == "timeout"
+            check("...and the wall with it", await tried("a", gw["a"], here) == "timeout"
                   and callers == [])
 
         # ----------------------------------------------------------------------------------
@@ -434,7 +486,8 @@ async def main(base: pathlib.Path, systemd: bool, internet: bool) -> int:
         where = {n: getattr(again.servers[ids[n]].running, "network", None) for n in ids}
         check("a new agent takes back all three, each on the network it is really on",
               sorted(adopted) == sorted(ids.values())
-              and where == {"a": soldnet.NETWORK, "b": soldnet.NETWORK, "h": "bridge"},
+              and where == {"a": soldnet.server_network(ids["a"]),
+                            "b": soldnet.server_network(ids["b"]), "h": "bridge"},
               f"{adopted} {where}")
         check("...and reports nothing outside the wall", again.sold_network()["outside"] == 0)
         sup = again
@@ -445,11 +498,34 @@ async def main(base: pathlib.Path, systemd: bool, internet: bool) -> int:
         check("an agent that stops in the middle of a look leaves neither of its two "
               "containers behind",
               not [n for n in left if soldnet.PROBE_UUID in n or soldnet.PEER_UUID in n], left)
+
+        # ----------------------------------------------------------------------------------
+        section("7. a customer's server deleted, and a delete cut short")
+        sup = Supervisor(cfg, containers.DockerRuntime(cfg), Events())
+        sup.load()
+        await sup.adopt_running()
+        await sup.delete(ids["a"], True)
+        check("its container and its network are gone with it",
+              sh("docker", "network", "inspect", soldnet.server_network(ids["a"])).returncode
+              != 0 and sh("docker", "inspect", sup.runtime.container(ids["a"])).returncode != 0)
+        orphan = "33333333-0000-0000-0000-000000000001"
+        made = await sup.runtime.own_network(orphan)
+        tidied = await sup.runtime.tidy_networks(set(sup.servers))
+        check("a network left behind by a server this agent no longer has is removed when "
+              "the agent starts; the networks of servers it has, and the check's, stay",
+              tidied == [soldnet.server_network(orphan)] and made
+              and sh("docker", "network", "inspect", soldnet.server_network(orphan)).returncode
+              != 0
+              and sh("docker", "network", "inspect", soldnet.server_network(ids["b"])).returncode
+              == 0
+              and sh("docker", "network", "inspect", soldnet.NETWORK).returncode == 0, tidied)
+        await sup.shutdown()
     finally:
         listener.close()
         for sid in ids.values():
             try:
                 await sup.runtime.remove(sid)
+                await sup.runtime.drop_network(sid)
             except Exception:       # noqa: BLE001 -- clearing up
                 pass
         if not table_loaded():

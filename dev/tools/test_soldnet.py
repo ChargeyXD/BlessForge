@@ -31,6 +31,7 @@ out -- is the "Sold servers, live" job in .github/workflows/tests.yml
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
 import pathlib
 import re
@@ -122,6 +123,8 @@ class Engine:
         self.hang = False
         self.no_start = ""
         self.next_ip = 2
+        # Blocks taken by something `GET /networks` does not show (a route).
+        self.routes: list[str] = []
 
     def did(self, method: str, pattern: str) -> list[str]:
         return [p for m, p in self.calls if m == method and re.search(pattern, p)]
@@ -131,22 +134,46 @@ class Engine:
         self.calls.append((method, path))
         if path.startswith("/images/"):
             return httpx.Response(200, json={})
+        if path == "/networks" and method == "GET":
+            listed = list(self.networks.values())
+            wanted = json.loads(request.url.params.get("filters") or "{}").get("label") or []
+            for item in wanted:
+                key, _, value = item.partition("=")
+                listed = [n for n in listed if (n.get("Labels") or {}).get(key) == value]
+            return httpx.Response(200, json=listed)
         m = re.fullmatch(r"/networks/([^/]+)", path)
         if m and method == "GET":
             found = self.networks.get(m.group(1))
             return httpx.Response(200, json=found) if found else httpx.Response(
                 404, json={"message": "no such network"})
+        if m and method == "DELETE":
+            if self.networks.pop(m.group(1), None) is None:
+                return httpx.Response(404, json={"message": "no such network"})
+            return httpx.Response(204)
         if path == "/networks/create":
             if self.refuse_network:
                 return httpx.Response(500, json={"message": "bridge name is taken"})
             body = json.loads(request.content)
+            if body["Name"] in self.networks:
+                return httpx.Response(409, json={"message": "network already exists"})
+            ipam = body.get("IPAM") or {
+                "Config": [{"Subnet": "172.30.0.0/16", "Gateway": "172.30.0.1"}]}
+            asked = [ipaddress.ip_network(c["Subnet"]) for c in ipam["Config"]]
+            held = [ipaddress.ip_network(c["Subnet"]) for n in self.networks.values()
+                    for c in ((n.get("IPAM") or {}).get("Config") or []) if c.get("Subnet")]
+            held += [ipaddress.ip_network(r) for r in self.routes]
+            if any(a.overlaps(h) for a in asked for h in held):
+                return httpx.Response(403, json={
+                    "message": "Pool overlaps with other one on this address space"})
             self.networks[body["Name"]] = {
-                **body, "Id": "f" * 64, "Scope": "local",
-                "IPAM": {"Config": [{"Subnet": "172.30.0.0/16", "Gateway": "172.30.0.1"}]}}
+                **body, "Id": "f" * 64, "Scope": "local", "IPAM": ipam, "Containers": {}}
             return httpx.Response(201, json={"Id": "f" * 64})
         if path == "/containers/create":
             name = request.url.params["name"]
             spec = json.loads(request.content)
+            wanted = spec["HostConfig"].get("NetworkMode")
+            if wanted not in ("bridge", "default") and wanted not in self.networks:
+                return httpx.Response(404, json={"message": f"network {wanted} not found"})
             self.created.append((name, spec))
             self.boxes[name] = {"spec": spec, "running": False,
                                 "ip": f"172.30.0.{self.next_ip}"}
@@ -199,8 +226,12 @@ class Patched:
 
     def __enter__(self):
         self.real = containers._docker_client
+        async def answer(request):
+            # Each answer lets other tasks run first, as a real socket does.
+            await asyncio.sleep(0)
+            return self.engine(request)
         containers._docker_client = lambda cfg, timeout=60: httpx.AsyncClient(
-            transport=httpx.MockTransport(self.engine), base_url="http://docker")
+            transport=httpx.MockTransport(answer), base_url="http://docker")
         containers._images_ready.clear()
         return self.engine
 
@@ -239,6 +270,7 @@ class CannedRuntime:
         self.probes = 0
         self.started = []
         self.installed = []
+        self.dropped = []
         self.network = soldnet.network_body() | {
             "IPAM": {"Config": [{"Subnet": "172.30.0.0/16", "Gateway": "172.30.0.1"}]}}
         self.soldnet = soldnet.SoldNet(cfg, self)
@@ -261,10 +293,13 @@ class CannedRuntime:
         if pools.pool_of(server) == pools.COMMERCIAL:
             await self.soldnet.require()
         self.started.append(server["uuid"])
-        return FakeRunning(soldnet.NETWORK if pools.pool_of(server) == pools.COMMERCIAL
-                           else "bridge")
+        return FakeRunning(soldnet.server_network(server["uuid"])
+                           if pools.pool_of(server) == pools.COMMERCIAL else "bridge")
 
     async def remove(self, uuid): ...
+
+    async def drop_network(self, uuid):
+        self.dropped.append(uuid)
 
 
 # --- 1. the pieces ------------------------------------------------------------------------
@@ -276,7 +311,7 @@ def test_pieces():
     check("the network the agent makes: a bridge under a fixed interface name, traffic "
           "between its containers off, NAT on, no IPv6, not internal",
           body["Name"] == "blessforge-sold" and body["Driver"] == "bridge"
-          and body["Options"] == {"com.docker.network.bridge.name": "bf-sold0",
+          and body["Options"] == {"com.docker.network.bridge.name": "bfs-probe",
                                   "com.docker.network.bridge.enable_icc": "false",
                                   "com.docker.network.bridge.enable_ip_masquerade": "true"}
           and body["EnableIPv6"] is False and body["Internal"] is False, body)
@@ -300,6 +335,56 @@ def test_pieces():
                wrong(IPAM={"Config": [{"Gateway": "fd00::1"}]}),
                soldnet.network_problem(None), soldnet.network_problem([])]),
           [soldnet.network_problem(icc), soldnet.network_problem(named)])
+
+    # Each sold server's own network.
+    a, b = sold()["uuid"], "bbbbbbbb-0000-0000-0000-000000000002"
+    mine = soldnet.server_network_body(a, "10.213.0.8/29")
+    check("a sold server's own network: named for it, its own bridge under the shared "
+          "prefix (15 characters at most, the kernel's limit), traffic between its "
+          "containers off, NAT on, no IPv6, a /29 with its gateway, labelled with its id",
+          mine["Name"] == "blessforge-sold-" + a
+          and mine["Options"]["com.docker.network.bridge.name"] == soldnet.server_bridge(a)
+          and soldnet.server_bridge(a).startswith("bfs-")
+          and len(soldnet.server_bridge(a)) <= 15
+          and soldnet.server_bridge(a) != soldnet.server_bridge(b)
+          and soldnet.server_bridge(a) != soldnet.BRIDGE
+          and mine["Options"]["com.docker.network.bridge.enable_icc"] == "false"
+          and mine["Options"]["com.docker.network.bridge.enable_ip_masquerade"] == "true"
+          and mine["EnableIPv6"] is False and mine["Internal"] is False
+          and mine["IPAM"]["Config"] == [{"Subnet": "10.213.0.8/29", "Gateway": "10.213.0.9"}]
+          and mine["Labels"] == {"io.blessforge.network": "sold-server",
+                                 "io.blessforge.server": a}, mine)
+    bridge, within = soldnet.server_bridge(a), "10.213.0.0/16"
+    check("...accepted as made, checked against its own bridge name and the range",
+          soldnet.network_problem(mine, bridge, within) is None)
+    elsewhere = mine | {"IPAM": {"Config": [{"Subnet": "192.168.1.0/29",
+                                             "Gateway": "192.168.1.1"}]}}
+    check("...and refused as anyone else's bridge, the check's bridge name, addresses "
+          "from outside the range (a home network's, say) or none",
+          soldnet.network_problem(mine, soldnet.server_bridge(b), within)
+          and soldnet.network_problem(mine, soldnet.BRIDGE, within)
+          and "not from" in (soldnet.network_problem(elsewhere, bridge, within) or "")
+          and soldnet.network_problem(mine | {"IPAM": {"Config": [
+              {"Subnet": "fd00::/64", "Gateway": "fd00::1"}, {"Subnet": "10.213.0.8/29",
+                                                              "Gateway": "10.213.0.9"}]}},
+              bridge, within)
+          and soldnet.network_problem(mine | {"IPAM": {}}, bridge, within))
+    check("the range: a private IPv4 block of /24 or larger, nothing else",
+          soldnet.subnets_problem("10.213.0.0/16") is None
+          and soldnet.subnets_problem("172.31.0.0/24") is None
+          and all(soldnet.subnets_problem(v) for v in (
+              "10.213.0.0/25", "8.8.0.0/16", "10.213.0.1/16", "fd00::/48", "", None,
+              "ten", 5)))
+    check("a free block: the first /29 that no network or route there overlaps",
+          soldnet.free_subnet("10.213.0.0/16", []) == "10.213.0.0/29"
+          and soldnet.free_subnet("10.213.0.0/16", ["10.213.0.0/29", "10.213.0.8/29"])
+          == "10.213.0.16/29"
+          and soldnet.free_subnet("10.213.0.0/16", ["10.213.0.0/24"]) == "10.213.1.0/29"
+          and soldnet.free_subnet("10.213.0.0/16", ["10.0.0.0/8"]) is None
+          and soldnet.free_subnet("10.213.0.0/24", [f"10.213.0.{n * 8}/29"
+                                                    for n in range(32)]) is None
+          and soldnet.free_subnet("10.213.0.0/16", ["fd00::/64", "junk", None])
+          == "10.213.0.0/29")
 
     check("resolvers: one to three public IPv4 addresses",
           soldnet.dns_problem(["1.1.1.1"]) is None
@@ -387,8 +472,9 @@ def test_spec():
     folder = cfg.server_dir(sold()["uuid"])
     s = containers.container_spec(sold(), cfg, folder)
     h = containers.container_spec(house(), cfg, cfg.server_dir(house()["uuid"]))
-    check("a sold server: the closed network, public resolvers, marked as sold",
-          s["HostConfig"]["NetworkMode"] == "blessforge-sold"
+    own_net = soldnet.server_network(sold()["uuid"])
+    check("a sold server: a closed network of its own, public resolvers, marked as sold",
+          s["HostConfig"]["NetworkMode"] == own_net
           and s["HostConfig"]["Dns"] == ["1.1.1.1", "9.9.9.9"]
           and s["Labels"]["io.blessforge.pool"] == "commercial", s["HostConfig"])
     check("one of the house's: the node's game network as before, no resolvers of its own",
@@ -398,16 +484,16 @@ def test_spec():
           containers.container_spec(
               sold(network="host", NetworkMode="host", dns=["192.168.1.1"],
                    labels={"io.blessforge.pool": "house"}), cfg, folder)["HostConfig"]
-          ["NetworkMode"] == "blessforge-sold")
+          ["NetworkMode"] == own_net)
     inst = containers.installer_spec(sold(), cfg, folder, ["java", "-jar", "installer.jar"])
     check("its installer (code from the internet, run for a customer): the same network",
-          inst["HostConfig"]["NetworkMode"] == "blessforge-sold"
+          inst["HostConfig"]["NetworkMode"] == own_net
           and inst["HostConfig"]["Dns"] == ["1.1.1.1", "9.9.9.9"]
           and inst["HostConfig"]["PortBindings"] == {})
     probe_folder = cfg.servers_root / soldnet.PROBE_FOLDER
     p = containers.probe_spec(cfg, probe_folder, ["sleep", "60"], soldnet.PEER_UUID)
-    check("the check's own containers are on it exactly as a sold server is, locked down "
-          "the same, publish nothing, and are not mistaken for a server",
+    check("the check's own containers are on the check's network, locked down exactly "
+          "as a sold server is, publish nothing, and are not mistaken for a server",
           p["HostConfig"]["NetworkMode"] == "blessforge-sold"
           and p["HostConfig"]["PortBindings"] == {} and p["ExposedPorts"] == {}
           and p["Labels"]["io.blessforge.role"] == "probe"
@@ -432,11 +518,25 @@ def test_spec():
         return refused(spec, cfg, folder)
 
     hf = cfg.server_dir(house()["uuid"])
+    other = soldnet.server_network("bbbbbbbb-0000-0000-0000-000000000002")
     check("the safety check refuses a sold server on the default bridge, on a network "
-          "of another name, or with no network named",
+          "of another name, with no network named, on another sold server's network, on "
+          "the check's network, or labelled as another server",
           all([bent(s, {"NetworkMode": "bridge"}), bent(s, {"NetworkMode": "other"}),
                bent(s, {"NetworkMode": None}), bent(s, {"NetworkMode": ""}),
-               bent(s, {"NetworkMode": "none"})]))
+               bent(s, {"NetworkMode": "none"}), bent(s, {"NetworkMode": other}),
+               bent(s, {"NetworkMode": "blessforge-sold"}),
+               bent(s, labels={"io.blessforge.server": "bbbbbbbb-0000-0000-0000-000000000002"}),
+               bent(s, labels={"io.blessforge.server": None}),
+               bent(s, {"NetworkMode": "blessforge-sold-"},
+                    labels={"io.blessforge.server": None})]))
+    check("...and only the check's own containers, so marked, are let on the check's "
+          "network",
+          not bent(p, folder=probe_folder)
+          and bent(p, {"NetworkMode": own_net}, folder=probe_folder)
+          and bent(s, {"NetworkMode": "blessforge-sold"},
+                   labels={"io.blessforge.role": "probe"})
+          and bent(p, labels={"io.blessforge.server": sold()["uuid"]}, folder=probe_folder))
     check("...with a label left off, or one that is neither pool: not marked as the "
           "house's counts as sold",
           bent(h, labels={"io.blessforge.pool": None}, folder=hf)
@@ -454,6 +554,8 @@ def test_spec():
                bent(h, {"Links": ["bf-x:x"]}, folder=hf)]))
     check("one of the house's is not put on the sold network, and names no resolvers",
           bent(h, {"NetworkMode": "blessforge-sold", "Dns": ["1.1.1.1"]}, folder=hf)
+          and bent(h, {"NetworkMode": own_net}, folder=hf)
+          and "sold servers' network" in bent(h, {"NetworkMode": own_net}, folder=hf)
           and bent(h, {"Dns": ["1.1.1.1"]}, folder=hf)
           and bent(h, {"NetworkMode": "elsewhere"}, folder=hf))
     check("the host's network and another container's stay refused for both",
@@ -465,7 +567,7 @@ def test_spec():
           containers.container_spec(house(), own, own.server_dir(house()["uuid"]))
           ["HostConfig"]["NetworkMode"] == "games"
           and containers.container_spec(sold(), own, own.server_dir(sold()["uuid"]))
-          ["HostConfig"]["NetworkMode"] == "blessforge-sold")
+          ["HostConfig"]["NetworkMode"] == own_net)
 
 
 def test_config():
@@ -487,8 +589,16 @@ def test_config():
           all(isinstance(load(f"sold_dns = {v}\n"), str)
               for v in ('["192.168.1.1"]', '["127.0.0.53"]', '["dns.lan"]', "[]",
                         '"1.1.1.1"')))
-    check("the game network cannot be given the closed network's name",
-          "blessforge-sold" in load('game_network = "blessforge-sold"\n'))
+    check("the game network cannot be given the closed network's name, or a sold "
+          "server's",
+          "blessforge-sold" in load('game_network = "blessforge-sold"\n')
+          and "blessforge-sold" in load('game_network = "blessforge-sold-x"\n'))
+    check("sold_subnets defaults to a private /16, can be set to another, and not to a "
+          "public, small or IPv6 range",
+          load("").sold_subnets == "10.213.0.0/16"
+          and load('sold_subnets = "172.29.0.0/20"\n').sold_subnets == "172.29.0.0/20"
+          and all(isinstance(load(f'sold_subnets = "{v}"\n'), str)
+                  for v in ("1.2.0.0/16", "10.213.0.0/28", "fd00::/48", "x")))
 
 
 # --- 4. the check, remembered ---------------------------------------------------------------
@@ -729,12 +839,29 @@ async def test_runtime():
         eng.created.clear()
         run = await rt.start(sold(), folder, lambda line: None, no_exit)
         made = dict(eng.created)
-        check("with the wall proven, the sold server starts: on the closed network, with "
-              "public resolvers, after the check's own containers",
-              run.network == "blessforge-sold"
+        mine = eng.networks.get(soldnet.server_network(sold()["uuid"])) or {}
+        check("with the wall proven, the sold server starts: on a closed network made for "
+              "it, with public resolvers, after the check's own containers",
+              run.network == soldnet.server_network(sold()["uuid"])
               and list(made) == ["bf-net-peer", "bf-net-probe", "bf-" + sold()["uuid"]]
-              and made["bf-" + sold()["uuid"]]["HostConfig"]["Dns"] == ["1.1.1.1", "9.9.9.9"],
-              list(made))
+              and made["bf-" + sold()["uuid"]]["HostConfig"]["Dns"] == ["1.1.1.1", "9.9.9.9"]
+              and mine.get("Options", {}).get("com.docker.network.bridge.name")
+              == soldnet.server_bridge(sold()["uuid"])
+              and mine["IPAM"]["Config"][0]["Subnet"] == "10.213.0.0/29",
+              (list(made), mine))
+
+        other = sold(uuid="cccccccc-0000-0000-0000-000000000003", port=30103)
+        ofolder = cfg.server_dir(other["uuid"])
+        ofolder.mkdir(parents=True, exist_ok=True)
+        eng.created.clear()
+        code = await rt.run_installer(other, ofolder, ["java", "-jar", "i.jar"], 60,
+                                      lambda line: None)
+        made = dict(eng.created)
+        check("a new sold server's installer runs on that server's own network, made for "
+              "it first",
+              code == 0 and made["bf-" + other["uuid"] + "-install"]["HostConfig"]
+              ["NetworkMode"] == soldnet.server_network(other["uuid"])
+              and soldnet.server_network(other["uuid"]) in eng.networks, (code, list(made)))
 
         # An agent restart: where a server it finds running really is.
         eng.boxes["bf-" + sold()["uuid"]]["running"] = True
@@ -747,6 +874,8 @@ async def test_runtime():
         check("a sold server found running after an agent restart is known by the network "
               "it is really on, not the one it should be on", back.network == "bridge",
               back.network)
+
+    await own_networks()
 
     with Patched(Engine()) as eng:
         eng.refuse_network = True
@@ -766,6 +895,102 @@ async def test_runtime():
               got["closed"] is False and "not the one BlessForge makes" in got["why"]
               and not eng.created and not eng.did("POST", "/networks")
               and not eng.did("DELETE", "/networks"), got)
+
+
+async def own_networks():
+    """Each sold server's own network: made once, from the range, never two
+    on one block, a look-alike refused, removed with the server."""
+    ids = [f"{n:08x}-0000-0000-0000-00000000000{n}" for n in range(1, 6)]
+    with Patched(Engine()) as eng:
+        cfg = docker_cfg("own")
+        rt = containers.DockerRuntime(cfg)
+        eng.networks["games"] = {"Name": "games", "Driver": "bridge",
+                                 "IPAM": {"Config": [{"Subnet": "10.213.0.0/28"}]}}
+        first = await rt.own_network(ids[0])
+        check("a sold server's network: made from the range, past a network of the "
+              "machine's that overlaps its first blocks",
+              first["IPAM"]["Config"][0]["Subnet"] == "10.213.0.16/29"
+              and soldnet.network_problem(first, soldnet.server_bridge(ids[0]),
+                                          cfg.sold_subnets) is None, first.get("IPAM"))
+        eng.calls.clear()
+        again = await rt.own_network(ids[0])
+        check("...and at its next start looked at, never made again or changed",
+              again == first and not eng.did("POST", "/networks")
+              and not eng.did("DELETE", "/networks"), eng.calls)
+        eng.routes = ["10.213.0.24/29", "10.213.0.32/29"]
+        second = await rt.own_network(ids[1])
+        check("a second server's takes another block; where Docker says a block overlaps "
+              "something the list did not show, the next is tried",
+              second["IPAM"]["Config"][0]["Subnet"] == "10.213.0.40/29"
+              and len(eng.did("POST", "/networks/create")) == 3, second.get("IPAM"))
+
+        # Five at once: the lock keeps two from taking one block.
+        eng.routes = []
+        got = await asyncio.gather(*(rt.own_network(u) for u in ids[2:]))
+        blocks = [g["IPAM"]["Config"][0]["Subnet"] for g in [first, second, *got]]
+        check("...and servers started together never share one, nor race Docker for one",
+              len(set(blocks)) == 5 and len(eng.did("POST", "/networks/create")) == 6,
+              (blocks, eng.did("POST", "/networks/create")))
+
+        name = soldnet.server_network(ids[0])
+        eng.networks[name]["Options"] = dict(eng.networks[name]["Options"]) | {
+            "com.docker.network.bridge.enable_icc": "true"}
+        try:
+            await rt.own_network(ids[0])
+            err = None
+        except RuntimeError_ as e:
+            err = e
+        check("a network under a server's name that is not as made: the server is not "
+              "started, and the network is neither used nor removed",
+              err is not None and err.status == 409
+              and "not the one BlessForge makes" in err.extra["closed_network"]["why"]
+              and name in eng.networks, err and err.extra)
+        eng.networks[name]["IPAM"] = {"Config": [{"Subnet": "192.168.1.0/29",
+                                                  "Gateway": "192.168.1.1"}]}
+        eng.networks[name]["Options"]["com.docker.network.bridge.enable_icc"] = "false"
+        try:
+            await rt.own_network(ids[0])
+            err = None
+        except RuntimeError_ as e:
+            err = e
+        check("...nor one whose addresses are not from the range",
+              err is not None and "not from" in err.extra["closed_network"]["why"])
+
+        await rt.drop_network(ids[1])
+        check("a deleted server's network goes with it",
+              soldnet.server_network(ids[1]) not in eng.networks)
+        eng.networks[soldnet.server_network(ids[2])]["Containers"] = {"x": {}}
+        gone = await rt.tidy_networks({ids[4]})
+        check("at the agent's start: the networks of servers it no longer has are removed, "
+              "not one still in use, not a server's it has, not the check's or another",
+              sorted(gone) == sorted(soldnet.server_network(u) for u in (ids[0], ids[3]))
+              and soldnet.server_network(ids[2]) in eng.networks
+              and soldnet.server_network(ids[4]) in eng.networks
+              and "games" in eng.networks, gone)
+
+    with Patched(Engine()) as eng:
+        rt = containers.DockerRuntime(docker_cfg("own2", sold_subnets="10.213.0.0/24"))
+        eng.networks["full"] = {"Name": "full", "IPAM": {"Config": [
+            {"Subnet": "10.213.0.0/25"}, {"Subnet": "10.213.0.128/25"}]}}
+        try:
+            await rt.own_network(ids[0])
+            err = None
+        except RuntimeError_ as e:
+            err = e
+        check("a range with no room left: refused, saying so",
+              err is not None and err.status == 409
+              and "no room" in err.extra["closed_network"]["why"], err and err.extra)
+        eng.networks.clear()
+        eng.routes = [f"10.213.0.{n * 8}/29" for n in range(32)]
+        try:
+            await rt.own_network(ids[0])
+            err = None
+        except RuntimeError_ as e:
+            err = e
+        check("...and one where every block overlaps something of the machine's: refused "
+              "after a few, not tried for ever",
+              err is not None and "overlaps" in err.extra["closed_network"]["why"]
+              and len(eng.did("POST", "/networks/create")) == 8, err and err.extra)
 
 
 # --- 6. the supervisor ---------------------------------------------------------------------------
@@ -815,6 +1040,14 @@ async def test_supervisor():
     check("a sold server running anywhere but on the closed network is counted in the "
           "report, wall or no wall", sup.sold_network()["outside"] == 1)
     sup.servers[sid].running.network = soldnet.NETWORK
+    check("...the check's network included: each sold server belongs on its own",
+          sup.sold_network()["outside"] == 1)
+    sup.servers[sid].running.network = soldnet.server_network(sid)
+    check("...and on its own it is not counted", sup.sold_network()["outside"] == 0)
+    await sup.delete(hid, False)
+    await sup.delete(sid, False)
+    check("deleting a sold server removes its network; deleting one of the house's "
+          "touches none", rt.dropped == [sid], rt.dropped)
 
     split = Supervisor(docker_cfg("sup2"), CannedRuntime(docker_cfg("sup2")), FakeEvents())
     split.pools.set({"configured": True, "house_mb": 4096, "commercial_mb": 4096,

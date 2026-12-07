@@ -232,7 +232,9 @@ def container_spec(server: dict, cfg: AgentConfig, folder: Path) -> dict:
             "ReadonlyRootfs": True,
             "Tmpfs": {"/tmp": f"rw,noexec,nosuid,nodev,size={cfg.tmp_size_mb}m"},
             "PortBindings": bindings,
-            "NetworkMode": soldnet.NETWORK if sold else cfg.game_network,
+            # A sold server's network is its own (agent/soldnet.py).
+            "NetworkMode": soldnet.server_network(server["uuid"]) if sold
+            else cfg.game_network,
             # Public resolvers, not the machine's own: a home router is the
             # usual one, and a sold server cannot reach a home router.
             **({"Dns": list(cfg.sold_dns)} if sold else {}),
@@ -279,6 +281,7 @@ def probe_spec(cfg: AgentConfig, folder: Path, argv: list[str], uuid: str) -> di
     spec["OpenStdin"] = spec["AttachStdin"] = False
     spec["ExposedPorts"] = {}
     spec["HostConfig"]["PortBindings"] = {}
+    spec["HostConfig"]["NetworkMode"] = soldnet.NETWORK
     return spec
 
 
@@ -343,22 +346,31 @@ def assert_safe(spec: dict, cfg: AgentConfig, folder: Path) -> None:
             raise UnsafeSpec(f"the host's {label}")
         if isinstance(mode, str) and mode.startswith("container:"):
             raise UnsafeSpec(f"another container's {label}")
-    # One of two networks, by name. A sold server is on the closed one and
-    # looks names up through public resolvers; nothing else chooses its own.
+    # The network, by name. A sold server is on a closed network of its own
+    # (the check's two containers on theirs) and looks names up through
+    # public resolvers; nothing else chooses its own.
     network = hc.get("NetworkMode")
-    if network not in (cfg.game_network, soldnet.NETWORK):
-        raise UnsafeSpec(f"network {network!r}")
+    labels = spec.get("Labels") or {}
     # Anything not marked as the house's counts as sold: a label left off
     # must never be a way out of the closed network.
-    sold = (spec.get("Labels") or {}).get(POOL_LABEL) != pools.HOUSE
-    if sold and network != soldnet.NETWORK:
-        raise UnsafeSpec("a server that is not the house's, outside the closed network")
+    sold = labels.get(POOL_LABEL) != pools.HOUSE
     if sold:
+        server = str(labels.get("io.blessforge.server") or "")
+        # Only the check's two containers, by their fixed names, are on the
+        # check's network: a server marked as a probe is still a server.
+        probe = (labels.get("io.blessforge.role") == "probe"
+                 and server in (soldnet.PROBE_UUID, soldnet.PEER_UUID))
+        own = soldnet.NETWORK if probe else soldnet.server_network(server)
+        if not server or network != own:
+            raise UnsafeSpec("a server that is not the house's, outside its own closed "
+                             "network")
         problem = soldnet.dns_problem(hc.get("Dns"))
         if problem:
             raise UnsafeSpec(problem)
-    elif network == soldnet.NETWORK:
-        raise UnsafeSpec("one of the house's servers on the sold servers' network")
+    elif network != cfg.game_network:
+        raise UnsafeSpec("one of the house's servers on the sold servers' network"
+                         if str(network or "").startswith(soldnet.NETWORK)
+                         else f"network {network!r}")
     elif hc.get("Dns"):
         raise UnsafeSpec("resolvers of its own")
     if (spec.get("NetworkingConfig") or hc.get("Links") or hc.get("ExtraHosts")
@@ -685,6 +697,8 @@ class DockerRuntime:
         # The closed network sold servers run on. It is asked here, where
         # containers are made, so no path to a sold container goes round it.
         self.soldnet = soldnet.SoldNet(cfg, self)
+        # One sold network is made at a time, so two never take one block.
+        self._networks = asyncio.Lock()
 
     def container(self, uuid: str) -> str:
         return CONTAINER_PREFIX + uuid
@@ -797,6 +811,7 @@ class DockerRuntime:
                     on_exit: Exited) -> Running:
         if pools.pool_of(server) == pools.COMMERCIAL:
             await self.soldnet.require()
+            await self.own_network(server["uuid"])
         fresh_native_tmp(folder)
         name = self.container(server["uuid"])
         server = {**server, "addon_ports": list(server.get("addon_ports") or [])}
@@ -978,6 +993,7 @@ class DockerRuntime:
             # An installer is code from the internet running for a customer:
             # it gets the same network as the server it installs.
             await self.soldnet.require()
+            await self.own_network(server["uuid"])
         spec = installer_spec(server, self.cfg, folder, argv)
         fresh_native_tmp(folder)
         assert_safe(spec, self.cfg, folder)
@@ -1025,6 +1041,74 @@ class DockerRuntime:
                 raise RuntimeError_(
                     f"Docker would not describe the network: {r.text[:200]}", 502)
             return r.json() or {}
+
+    async def own_network(self, uuid: str) -> dict:
+        """A sold server's own network, made the first time: a /29 of
+        `sold_subnets` that no network on this machine overlaps. One that is
+        there is never changed; one that is not as made is refused, like the
+        check's network (agent/soldnet.py)."""
+        name = soldnet.server_network(uuid)
+        async with self._networks, _docker_client(self.cfg, 30) as c:
+            r = await c.get(f"/networks/{name}")
+            if r.status_code == 404:
+                listed = await c.get("/networks")
+                taken = [block.get("Subnet")
+                         for net in (listed.json() if listed.status_code == 200 else [])
+                         for block in ((net.get("IPAM") or {}).get("Config") or [])]
+                for _ in range(8):
+                    subnet = soldnet.free_subnet(self.cfg.sold_subnets, taken)
+                    if subnet is None:
+                        raise RuntimeError_(soldnet.NOT_READY, 409, closed_network={
+                            "closed": False, "why": "sold_subnets has no room left for "
+                            "another sold server's network: give it a larger range"})
+                    made = await c.post("/networks/create",
+                                        json=soldnet.server_network_body(uuid, subnet))
+                    if made.status_code < 400 or made.status_code == 409:
+                        break
+                    # A route or a network this machine has that the list did
+                    # not show: that block is taken, the next one is tried.
+                    if "overlap" not in made.text.lower():
+                        raise RuntimeError_(
+                            f"Docker refused the server's network: {made.text[:300]}", 502)
+                    taken.append(subnet)
+                else:
+                    raise RuntimeError_(soldnet.NOT_READY, 409, closed_network={
+                        "closed": False, "why": "every free block of sold_subnets Docker "
+                        "was offered overlaps a network or route of this machine: give "
+                        "sold_subnets a range nothing else here uses"})
+                r = await c.get(f"/networks/{name}")
+            if r.status_code >= 400:
+                raise RuntimeError_(
+                    f"Docker would not describe the server's network: {r.text[:200]}", 502)
+            found = r.json() or {}
+        problem = soldnet.network_problem(found, soldnet.server_bridge(uuid),
+                                          within=self.cfg.sold_subnets)
+        if problem:
+            raise RuntimeError_(soldnet.NOT_READY, 409, closed_network={
+                "closed": False, "why": f"a Docker network named {name} exists but is not "
+                f"the one BlessForge makes: {problem}. Remove it (docker network rm {name}) "
+                "and it is made again"})
+        return found
+
+    async def drop_network(self, uuid: str) -> None:
+        """A deleted server's network goes with it."""
+        async with _docker_client(self.cfg, 30) as c:
+            await c.delete(f"/networks/{soldnet.server_network(uuid)}")
+
+    async def tidy_networks(self, known: set[str]) -> list[str]:
+        """Sold servers' networks this agent has no server for (a delete cut
+        short): removed. Their names."""
+        gone = []
+        async with _docker_client(self.cfg, 30) as c:
+            r = await c.get("/networks", params={"filters": json.dumps(
+                {"label": [f"{soldnet.LABEL}={soldnet.SERVER_LABEL}"]})})
+            for net in (r.json() if r.status_code == 200 else []):
+                uuid = (net.get("Labels") or {}).get("io.blessforge.server") or ""
+                if uuid and uuid not in known and not net.get("Containers"):
+                    d = await c.delete(f"/networks/{net.get('Name')}")
+                    if d.status_code < 400:
+                        gone.append(net.get("Name"))
+        return gone
 
     async def _sold_address(self, c, name: str) -> str:
         """A running container's address on the sold servers' network."""

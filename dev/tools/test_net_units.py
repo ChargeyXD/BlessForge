@@ -6,9 +6,9 @@ script it reads nothing: no file, no argument beyond one of three words, and
 nothing from the agent. So what is tried here is that it stays that way, and
 that the table it loads is the one the agent's check from inside expects:
 
-  * the rules are a fixed text: about one interface (the bridge the agent
-    names), with the two reserved addresses the check tries, and every
-    private range shut;
+  * the rules are a fixed text: about the sold networks' bridges only (the
+    prefix the agent names), with the two reserved addresses the check
+    tries, every private range shut, and the limits on what a server sends;
   * with a stand-in for `nft` that only writes down what it was fed: one
     load of the main table, replaced whole; a kernel without bridge
     filtering is not a failure; a failed load is, loudly;
@@ -119,11 +119,15 @@ inet = rules.split("table bridge blessforge_sold\n")[0]
 bridge = rules[len(inet):]
 check("`rules` prints the text and loads nothing", r.returncode == 0 and not calls
       and "table inet blessforge_sold {" in inet and "table bridge blessforge_sold {" in bridge)
-check("the table, the bridge and the two reserved addresses are the agent's own",
-      N.TABLE == "blessforge_sold" and f"table inet {N.TABLE} {{" in inet
-      and f'iifname != "{N.BRIDGE}" return' in inet
+ANY = N.PREFIX + "*"
+check("the table, the bridges and the two reserved addresses are the agent's own: every "
+      "sold network's bridge, the check's included, is named with the prefix the table "
+      "matches", N.TABLE == "blessforge_sold" and f"table inet {N.TABLE} {{" in inet
+      and f'iifname != "{ANY}" return' in inet
       and f"ip daddr {N.CANARY} tcp dport {N.PORT} reject with tcp reset" in inet
-      and f'ibrname "{N.BRIDGE}" drop' in bridge)
+      and f'ibrname "{ANY}" drop' in bridge and N.BRIDGE.startswith(N.PREFIX)
+      and N.server_bridge("22222222-0000-0000-0000-00000000000a").startswith(N.PREFIX)
+      and len(N.server_bridge("22222222-0000-0000-0000-00000000000a")) <= 15)
 chains = dict(re.findall(r"chain (\w+) \{\n(.*?)\n    \}", inet, re.S))
 check("two chains, forward and input, and nothing is ever said about traffic going out "
       "of the machine itself", set(chains) == {"forward", "input"}
@@ -138,15 +142,27 @@ def body(name):
 fwd, inp = body("forward"), body("input")
 check("each chain lets everything through that did not come from the sold servers' "
       "bridge, as its first rule: nothing else on the machine is touched",
-      fwd[1] == f'iifname != "{N.BRIDGE}" return' and inp[1] == f'iifname != "{N.BRIDGE}" return'
+      fwd[1] == f'iifname != "{ANY}" return' and inp[1] == f'iifname != "{ANY}" return'
       and "policy accept" in fwd[0] and "policy accept" in inp[0]
-      and all(N.BRIDGE in ln or "iifname" not in ln for ln in fwd + inp), (fwd[:2], inp[:2]))
+      and all(ANY in ln or "iifname" not in ln for ln in fwd + inp), (fwd[:2], inp[:2]))
 check("no rule accepts anything but answers to connections that came in from outside: "
       "the rest only drop, or refuse the one reserved address",
       [ln for ln in fwd[2:] + inp[2:] if "accept" in ln]
       == ["ct state established,related accept"] * 2
-      and all(ln.endswith(("drop", "accept", "reject with tcp reset")) for ln in fwd[2:] + inp[2:]),
+      and all(ln.endswith(("drop", "accept", "reject with tcp reset",
+                           "reject with icmpx type admin-prohibited"))
+              for ln in fwd[2:] + inp[2:]),
       fwd[2:] + inp[2:])
+NEW = ("ct direction original ct state new update @opened4 { ip saddr limit rate over "
+       "25/second burst 100 packets } reject with icmpx type admin-prohibited")
+SENT = ("ct direction original update @sent4 { ip saddr limit rate over 5 mbytes/second "
+        "burst 25 mbytes } drop")
+check("what a sold server starts itself is limited, per server: new connections (refused "
+      "at once past it) and what it sends on them; answers to its players are not counted, "
+      "and the limit comes before anything is let through",
+      fwd[2:4] == [NEW, SENT] and fwd[4] == "ct state established,related accept"
+      and re.search(r"set opened4 \{[^}]*flags dynamic,timeout", inet)
+      and re.search(r"set sent4 \{[^}]*flags dynamic,timeout", inet), fwd[2:5])
 check("towards the machine itself, on any of its addresses: nothing new at all",
       inp[2:] == ["ct state established,related accept", "drop"], inp)
 order = {ln: i for i, ln in enumerate(fwd)}
@@ -156,7 +172,7 @@ check("the reserved address is refused before the rule that would otherwise drop
       < order["ip daddr @closed4 drop"])
 check("never another container: not on its own bridge, not on Docker's default, not on "
       "a network somebody made",
-      all(ln in order for ln in (f'oifname "{N.BRIDGE}" drop', 'oifname "docker0" drop',
+      all(ln in order for ln in (f'oifname "{ANY}" drop', 'oifname "docker0" drop',
                                  'oifname "br-*" drop')))
 check("no IPv6, and no port 25 anywhere",
       "meta nfproto ipv6 drop" in order and "tcp dport 25 drop" in order)

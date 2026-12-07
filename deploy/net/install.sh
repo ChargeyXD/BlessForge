@@ -19,8 +19,9 @@
 #       blessforge-net.timer                  ...at boot, and again every minute
 #
 # The table is nftables' `inet blessforge_sold` (and `bridge blessforge_sold`
-# where the kernel can). It is about one interface only: bf-sold0, the bridge
-# of the Docker network the agent makes for sold servers. Your own servers,
+# where the kernel can). It is about the interfaces named bfs-* only: the
+# bridges of the Docker networks the agent makes, one for each sold server
+# and one for its check. Your own servers,
 # other containers and any firewall you already run are not touched; nothing
 # here opens a port, adds a user or changes Docker's configuration.
 #

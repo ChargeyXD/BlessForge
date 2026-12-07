@@ -89,6 +89,9 @@ class AgentConfig:
     # Public addresses only: a sold server cannot reach this machine's own
     # resolver or a router on its network, by design.
     sold_dns: list[str] = field(default_factory=lambda: ["1.1.1.1", "9.9.9.9"])
+    # Where each sold server's own network takes its addresses: a /29 each.
+    # A private range nothing else on this machine or its network uses.
+    sold_subnets: str = "10.213.0.0/16"
     tmp_size_mb: int = 256
     stop_timeout: int = 60               # seconds between "stop" and a kill
     # How each server's disk limit is kept (agent/quotas.py): "auto" -- by
@@ -236,12 +239,13 @@ def load(path: Path | str | None = None) -> AgentConfig:
         if not isinstance(hosts, list) or not all(isinstance(h, str) and h for h in hosts):
             raise ValueError(f"{name} must be a list of host names")
     from agent import soldnet
-    problem = soldnet.dns_problem(cfg.sold_dns)
+    problem = soldnet.dns_problem(cfg.sold_dns) or soldnet.subnets_problem(cfg.sold_subnets)
     if problem:
         raise ValueError(problem)
-    if cfg.game_network == soldnet.NETWORK:
-        raise ValueError(f"game_network cannot be {soldnet.NETWORK}: that network is "
-                         "the agent's own, for sold servers")
+    if cfg.game_network == soldnet.NETWORK or cfg.game_network.startswith(
+            soldnet.NETWORK + "-"):
+        raise ValueError(f"game_network cannot be {soldnet.NETWORK} or a name that starts "
+                         "with it: those networks are the agent's own, for sold servers")
     if bool(cfg.tls_cert_pem) != bool(cfg.tls_key_pem):
         raise ValueError("tls_cert_pem and tls_key_pem go together")
     if cfg.tls_client_ca_pem and not (cfg.tls_cert_pem or cfg.tls_cert):

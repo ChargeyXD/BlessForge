@@ -108,6 +108,14 @@ def create_app(cfg: AgentConfig | None = None) -> FastAPI:
             log.warning("re-attaching running servers took over 60 s; continuing")
         if adopted:
             log.info("re-attached %d running server(s)", len(adopted))
+        # Sold servers' networks left by a delete that was cut short.
+        if hasattr(sup.runtime, "tidy_networks"):
+            try:
+                gone = await asyncio.wait_for(sup.runtime.tidy_networks(set(sup.servers)), 30)
+                if gone:
+                    log.info("removed %d network(s) of servers no longer here", len(gone))
+            except Exception as e:      # noqa: BLE001 -- tried again at the next start
+                log.warning("could not tidy the sold servers' networks: %s", e)
         lag = LoopLag()
         state["lag"] = lag
         tasks = [asyncio.create_task(lag.run()),

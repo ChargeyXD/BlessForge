@@ -439,9 +439,9 @@ async def main(base: pathlib.Path, minecraft: str) -> int:
             return 1
         spec = json.loads(sh("docker", "inspect", container).stdout or "[{}]")[0]
         host = spec.get("HostConfig") or {}
-        check("the container it runs in: the sold servers' network, public resolvers, 2 GB "
-              "and not a byte more, no privileges, no capabilities",
-              host.get("NetworkMode") == soldnet.NETWORK and host.get("Dns")
+        check("the container it runs in: a closed network of its own, public resolvers, "
+              "2 GB and not a byte more, no privileges, no capabilities",
+              host.get("NetworkMode") == soldnet.server_network(sid) and host.get("Dns")
               and host.get("Memory") == 2 * GB * 1024 * 1024 and host.get("Privileged") is False
               and host.get("CapDrop") == ["ALL"] and not host.get("CapAdd"),
               {k: host.get(k) for k in ("NetworkMode", "Dns", "Memory", "CapDrop")})
@@ -476,8 +476,8 @@ async def main(base: pathlib.Path, minecraft: str) -> int:
 
         # ----------------------------------------------------------------------------------
         section("6. from inside that container: the machine is not there")
-        net_json = json.loads(sh("docker", "network", "inspect", soldnet.NETWORK).stdout
-                              or "[{}]")[0]
+        net_json = json.loads(sh("docker", "network", "inspect",
+                                 soldnet.server_network(sid)).stdout or "[{}]")[0]
         gateway = soldnet.gateway_of(net_json) or ""
         bridge = json.loads(sh("docker", "network", "inspect", "bridge").stdout or "[{}]")[0]
         docker0 = soldnet.gateway_of(bridge) or "172.17.0.1"

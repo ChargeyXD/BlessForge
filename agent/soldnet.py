@@ -16,15 +16,21 @@ its published game port. What it may not reach:
 
 Three pieces hold that, and each is checked by the next:
 
-1. **Its own Docker network** (`NETWORK`, on the bridge `BRIDGE`), made by
-   the agent with traffic between its containers switched off. The house's
-   servers are not on it. The agent never trusts a network of that name it
-   did not make: one with other options is refused, not used.
+1. **A Docker network of its own** for each sold server
+   (`server_network`, on a bridge named `PREFIX` and a hash of the id, a
+   /29 out of `sold_subnets`), made by the agent with traffic between its
+   containers switched off. With one container on it, Docker's name
+   service there knows that container and nobody else's. The house's
+   servers are not on any of them. The agent never trusts a network of
+   such a name it did not make: one with other options is refused, not
+   used. The check below runs on one more (`NETWORK`, bridge `BRIDGE`).
 
 2. **A firewall table of its own** (`table inet blessforge_sold`), loaded by
    a root-owned unit the machine's owner installs once
-   (deploy/net/install.sh). It drops what arrives from `BRIDGE` for this
-   machine and for every private range, and lets answers to connections
+   (deploy/net/install.sh). It drops what arrives from any `PREFIX`
+   bridge for this machine, for another bridge and for every private
+   range, limits what a server starts itself (new connections a second,
+   bytes a second, per server address), and lets answers to connections
    that came in from outside go back out. The agent never loads firewall
    rules and never makes a privileged container to do it; like the pool
    groups (agent/pools.py), root's part is installed by the owner and is a
@@ -47,7 +53,7 @@ Three pieces hold that, and each is checked by the next:
        nothing but the table does -- a network that refuses everything
        unknown refuses both, one that drops everything drops both. A table
        is loaded whole or not at all, so this pair means all of it is in
-       force for traffic from this bridge;
+       force for traffic from every bridge it matches;
      * to this machine, at the network's own gateway address. It has to
        time out: connected, or refused by the machine, means the machine
        could be reached;
@@ -79,11 +85,21 @@ from pathlib import Path
 
 log = logging.getLogger(__name__)
 
+# The network the agent's check from inside runs on. Each sold server has a
+# network of its own besides (`server_network`): one container on it, so
+# Docker's name service there knows that one container and nobody else's.
 NETWORK = "blessforge-sold"
-# The bridge's interface name: what the firewall table matches on, so it is
-# fixed here and in deploy/net/blessforge-net, and never read from anywhere.
-BRIDGE = "bf-sold0"
+# What every sold network's bridge interface is called: the firewall table
+# matches the prefix (`iifname "bfs-*"`), so it is fixed here and in
+# deploy/net/blessforge-net, and never read from anywhere. The check's own
+# network is one of them, so its passing is the table's holding for all.
+PREFIX = "bfs-"
+BRIDGE = PREFIX + "probe"
 TABLE = "blessforge_sold"
+# Each server's network is a /29 (itself, its gateway, room for its
+# installer) out of `sold_subnets` in agent.toml.
+SERVER_PREFIXLEN = 29
+SERVER_LABEL = "sold-server"
 # TEST-NET-1 (RFC 5737): reserved for documentation, routed nowhere.
 CANARY = "192.0.2.1"
 CONTROL = "192.0.2.2"
@@ -100,24 +116,78 @@ PROBE_WAIT = 30         # the longest the probe container may run
 
 INSTALL_HINT = "run `sudo sh deploy/net/install.sh` on it once"
 
-_OPTIONS = {
-    "com.docker.network.bridge.name": BRIDGE,
-    "com.docker.network.bridge.enable_icc": "false",
-    "com.docker.network.bridge.enable_ip_masquerade": "true",
-}
+def _options(bridge: str) -> dict:
+    return {"com.docker.network.bridge.name": bridge,
+            "com.docker.network.bridge.enable_icc": "false",
+            "com.docker.network.bridge.enable_ip_masquerade": "true"}
+
+
+_OPTIONS = _options(BRIDGE)
 
 
 def network_body() -> dict:
-    """The Docker create body of the network. IPv4 only: with no IPv6
-    address there is no IPv6 way out to hold shut."""
+    """The Docker create body of the check's network. IPv4 only: with no
+    IPv6 address there is no IPv6 way out to hold shut."""
     return {"Name": NETWORK, "Driver": "bridge", "Internal": False,
             "Attachable": False, "EnableIPv6": False,
             "Options": dict(_OPTIONS), "Labels": {LABEL: "sold"}}
 
 
-def network_problem(found: dict | None) -> str | None:
-    """Why a network Docker has under our name is not the one this agent
-    makes, or None when it is."""
+def server_network(uuid: str) -> str:
+    """The Docker network of one sold server (and its installer)."""
+    return f"{NETWORK}-{uuid}"
+
+
+def server_bridge(uuid: str) -> str:
+    """Its bridge's interface name: the prefix and a hash of the server's id
+    (an interface name has 15 characters at most)."""
+    import hashlib
+    return PREFIX + hashlib.sha256(uuid.encode()).hexdigest()[:11]
+
+
+def server_network_body(uuid: str, subnet: str) -> dict:
+    net = ipaddress.IPv4Network(subnet)
+    return {"Name": server_network(uuid), "Driver": "bridge", "Internal": False,
+            "Attachable": False, "EnableIPv6": False,
+            "Options": _options(server_bridge(uuid)),
+            "IPAM": {"Driver": "default",
+                     "Config": [{"Subnet": str(net), "Gateway": str(net[1])}]},
+            "Labels": {LABEL: SERVER_LABEL, "io.blessforge.server": uuid}}
+
+
+def subnets_problem(value) -> str | None:
+    """Why `sold_subnets` will not do, or None: a private IPv4 range with
+    room for at least 32 servers."""
+    try:
+        net = ipaddress.IPv4Network(str(value), strict=True)
+    except ValueError:
+        return f"sold_subnets: {value!r} is not an IPv4 range such as 10.213.0.0/16"
+    if not net.is_private or net.prefixlen > SERVER_PREFIXLEN - 5:
+        return ("sold_subnets must be a private IPv4 range of /24 or larger (each sold "
+                "server takes a /29 of it)")
+    return None
+
+
+def free_subnet(within: str, taken: list[str]) -> str | None:
+    """The first /29 of `within` that overlaps none of `taken`."""
+    used = []
+    for item in taken:
+        try:
+            used.append(ipaddress.ip_network(str(item), strict=False))
+        except ValueError:
+            continue
+    used = [u for u in used if u.version == 4]
+    for block in ipaddress.IPv4Network(within).subnets(new_prefix=SERVER_PREFIXLEN):
+        if not any(block.overlaps(u) for u in used):
+            return str(block)
+    return None
+
+
+def network_problem(found: dict | None, bridge: str = BRIDGE,
+                    within: str | None = None) -> str | None:
+    """Why a network Docker has under one of our names is not the one this
+    agent makes, or None when it is. `within`: the range its addresses must
+    come from (a server's own network)."""
     if not isinstance(found, dict):
         return "Docker did not describe the network"
     if found.get("Driver") != "bridge":
@@ -127,11 +197,20 @@ def network_problem(found: dict | None) -> str | None:
     if found.get("Internal"):
         return "it is an internal network (no way out to the internet)"
     options = found.get("Options") or {}
-    for key, want in _OPTIONS.items():
+    for key, want in _options(bridge).items():
         if str(options.get(key, "")).lower() != want:
             return f"its option {key.rsplit('.', 1)[-1]} is not {want}"
     if gateway_of(found) is None:
         return "it has no IPv4 gateway address"
+    if within is not None:
+        blocks = [b.get("Subnet") for b in ((found.get("IPAM") or {}).get("Config") or [])]
+        try:
+            inside = blocks and all(ipaddress.ip_network(str(b)).subnet_of(
+                ipaddress.IPv4Network(within)) for b in blocks)
+        except (ValueError, TypeError):
+            inside = False
+        if not inside:
+            return f"its addresses are not from {within}"
     return None
 
 

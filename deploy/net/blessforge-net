@@ -13,14 +13,20 @@
 # rules below are the whole of what is ever loaded. They are in a table of
 # their own (`inet blessforge_sold`) and touch nothing else on the machine --
 # not Docker's rules, not a firewall you already run. Every rule is about
-# one interface, bf-sold0: the bridge of the Docker network the agent puts
-# sold servers on (agent/soldnet.py). A machine with no such network is not
-# affected at all.
+# the interfaces whose names start with bfs-: the bridges of the Docker
+# networks the agent puts sold servers on, one network for each server
+# (agent/soldnet.py). A machine with no such network is not affected at all.
 #
 # What traffic FROM a sold server's container may do:
 #
-#   * answer a connection that came in from outside (its players);
-#   * reach the internet;
+#   * answer a connection that came in from outside (its players), as
+#     much and as fast as it likes;
+#   * reach the internet, within a limit on what it starts itself: 25 new
+#     connections a second (100 at once), and 5 MB a second sent on the
+#     connections it opened (25 MB at once). Past the first, a new
+#     connection is refused at once (so a plugin's retry is quick to see
+#     it); past the second, packets are dropped. A server doing its job
+#     comes nowhere near either; one used to flood somebody does;
 #   * nothing else: not this machine on any of its addresses, not another
 #     container, not a private, link-local or reserved address (a home
 #     network, a VPN, a cloud provider's metadata service), not IPv6, and
@@ -56,6 +62,20 @@ table inet blessforge_sold
 delete table inet blessforge_sold
 
 table inet blessforge_sold {
+    set opened4 {
+        type ipv4_addr
+        size 65535
+        flags dynamic,timeout
+        timeout 2m
+    }
+
+    set sent4 {
+        type ipv4_addr
+        size 65535
+        flags dynamic,timeout
+        timeout 2m
+    }
+
     set closed4 {
         type ipv4_addr
         flags interval
@@ -67,11 +87,13 @@ table inet blessforge_sold {
 
     chain forward {
         type filter hook forward priority -10; policy accept;
-        iifname != "bf-sold0" return
+        iifname != "bfs-*" return
+        ct direction original ct state new update @opened4 { ip saddr limit rate over 25/second burst 100 packets } reject with icmpx type admin-prohibited
+        ct direction original update @sent4 { ip saddr limit rate over 5 mbytes/second burst 25 mbytes } drop
         ct state established,related accept
         ip daddr 192.0.2.1 tcp dport 9 reject with tcp reset
         meta nfproto ipv6 drop
-        oifname "bf-sold0" drop
+        oifname "bfs-*" drop
         oifname "docker0" drop
         oifname "br-*" drop
         ip daddr @closed4 drop
@@ -80,7 +102,7 @@ table inet blessforge_sold {
 
     chain input {
         type filter hook input priority -10; policy accept;
-        iifname != "bf-sold0" return
+        iifname != "bfs-*" return
         ct state established,related accept
         drop
     }
@@ -101,7 +123,7 @@ delete table bridge blessforge_sold
 table bridge blessforge_sold {
     chain forward {
         type filter hook forward priority -10; policy accept;
-        ibrname "bf-sold0" drop
+        ibrname "bfs-*" drop
     }
 }
 EOF
