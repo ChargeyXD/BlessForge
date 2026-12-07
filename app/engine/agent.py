@@ -177,6 +177,18 @@ class AgentEngine:
     async def _push(self, row: Server) -> None:
         await self._call("PUT", f"/v1/servers/{row.uuid}", json=spec_of(row))
 
+    # --- backups kept off the machine (app/offsite.py, agent/offsite.py) -----------
+
+    async def offsite_start(self, kind: str, body: dict) -> dict:
+        """Start a night or a drill on this machine. The body holds the
+        storage's keys: it goes to the agent and nowhere else."""
+        if kind not in ("night", "drill"):
+            raise EngineError("no such backup run", 400)
+        return await self._call("POST", f"/v1/offsite/{kind}", json=body, timeout=60)
+
+    async def offsite_job(self, job_id: str) -> dict:
+        return await self._call("GET", f"/v1/offsite/jobs/{job_id}", timeout=30)
+
     # --- servers ------------------------------------------------------------------
 
     async def list_servers(self) -> list[dict]:

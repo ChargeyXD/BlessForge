@@ -1,4 +1,4 @@
-FROM python:3.12-slim
+FROM python:3.12-slim-trixie
 
 LABEL org.opencontainers.image.title="BlessForge" \
       org.opencontainers.image.description="A Minecraft server panel: install CurseForge modpacks or your own exports, then manage mods, configs, performance and startup problems." \
@@ -25,9 +25,14 @@ ENV PYTHONUNBUFFERED=1 \
 
 WORKDIR /app
 
-# curl for healthcheck + ca-certificates for secure outbound API calls (CurseForge/Modrinth/nodes)
+# curl for healthcheck + ca-certificates for secure outbound API calls (CurseForge/Modrinth/nodes).
+# restic and the Postgres client for the backups kept off the machine
+# (app/offsite.py): pg_dump copies the database, pg_restore puts a copy back
+# in the monthly drill. The image pins Debian 13 (trixie), whose client is
+# 17: a pg_dump older than the database cannot copy it, and the bundled one
+# is 16. restic also backs up the bundled agent's servers from here.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends curl ca-certificates \
+ && apt-get install -y --no-install-recommends curl ca-certificates restic postgresql-client \
  && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt .

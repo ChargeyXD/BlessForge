@@ -79,6 +79,10 @@ jobs:
           pip install -r requirements.txt -r agent/requirements.txt
           -r dev/requirements-test.txt
 
+      # restic for the backups kept off the machine (dev/tools/test_offsite.py).
+      - name: Install restic
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends restic
+
       - name: Run every suite
         run: python dev/tools/run_all_tests.py
 
@@ -128,6 +132,13 @@ jobs:
         run: >-
           pip install -r requirements.txt -r agent/requirements.txt
           -r dev/requirements-test.txt
+
+      # restic, and pg_dump and pg_restore of the database's own version, for
+      # the backups kept off the machine and their drill (test_offsite.py).
+      - name: Install restic and the Postgres client
+        run: >-
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends
+          restic postgresql-client
 
       - name: Run the database suites
         run: python dev/tools/run_all_tests.py --database

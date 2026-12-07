@@ -11,14 +11,14 @@
 # The dependencies, installed into a venv that is copied across whole: no
 # pip of its own (the base image's installs into it), and nothing pip
 # downloaded or cached leaves this stage.
-FROM python:3.12-slim AS deps
+FROM python:3.12-slim-trixie AS deps
 ENV PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1
 COPY requirements.txt /tmp/requirements.txt
 RUN python -m venv --without-pip /venv \
  && pip --python /venv/bin/python install -r /tmp/requirements.txt
 
-FROM python:3.12-slim
+FROM python:3.12-slim-trixie
 
 LABEL org.opencontainers.image.title="blessforge-agent" \
       org.opencontainers.image.description="The BlessForge node agent: runs each game server in its own locked-down container." \
@@ -32,9 +32,10 @@ ENV PATH=/venv/bin:$PATH \
     PYTHONDONTWRITEBYTECODE=1 \
     MALLOC_ARENA_MAX=2
 
-# curl for the healthcheck.
+# curl for the healthcheck; restic for the backups kept off the machine
+# (agent/offsite.py).
 RUN apt-get update \
- && apt-get install -y --no-install-recommends curl ca-certificates \
+ && apt-get install -y --no-install-recommends curl ca-certificates restic \
  && rm -rf /var/lib/apt/lists/*
 
 COPY --from=deps /venv /venv

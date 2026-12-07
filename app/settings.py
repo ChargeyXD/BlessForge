@@ -204,6 +204,32 @@ _SPECS = (
     Spec("alerts.quiet", "int", 10, "alerts", "Minutes between two alert messages",
          "What happens in between waits and goes in the next one, so a bad hour is a "
          "few messages and not a hundred.", lo=1, hi=240),
+    # --- backups kept off the machine (app/offsite.py) ------------------------
+    Spec("backup.repository", "text", "", "backups", "Where backups are kept",
+         "The storage's address: s3:https://<endpoint>/<bucket>, such as "
+         "s3:https://fsn1.your-objectstorage.com/fox-backups. The panel and each "
+         "machine get a folder of their own in it. A folder's full path works for "
+         "storage mounted at the same place on every machine.",
+         max_len=400, pattern=r"(s3:(https://[A-Za-z0-9.\-]{1,253}|http://(127\.0\.0\.1|"
+         r"localhost))(:\d{1,5})?/[A-Za-z0-9._\-]{3,63}(/[A-Za-z0-9_\-][A-Za-z0-9._\-]{0,99}){0,8}"
+         r"|(/[A-Za-z0-9_\-][A-Za-z0-9._\-]{0,99}){1,16})",
+         shape="that is s3:https://<endpoint>/<bucket>, or a folder's full path."),
+    Spec("backup.region", "text", "", "backups", "The storage's region",
+         "Only if the storage company names one for S3, such as fsn1 or eu-central-003. "
+         "Empty: found by itself.", max_len=40, pattern=r"[A-Za-z0-9\-]{1,40}",
+         shape="that is a region's name, such as fsn1."),
+    Spec("backup.hour", "int", 2, "backups", "Hour of the nightly run (UTC)",
+         "Servers save everything and pause writing their world while theirs is taken, "
+         "so a quiet hour is best.", lo=0, hi=23),
+    Spec("backup.on", "bool", True, "backups", "Back up every night",
+         "Off: nothing runs by itself. Backing up now and the drill still work."),
+    Spec("backup.keep_daily", "int", 7, "backups", "Days kept",
+         "The newest backup of each of the last this many days.", lo=1, hi=90),
+    Spec("backup.keep_weekly", "int", 4, "backups", "Weeks kept",
+         "Then the newest of each of this many weeks.", lo=0, hi=52),
+    Spec("backup.keep_monthly", "int", 6, "backups", "Months kept",
+         "Then the newest of each of this many months. A deleted server's backups go "
+         "30 days after its last.", lo=0, hi=36),
     # --- mail -------------------------------------------------------------
     # Set a server here and ALL of these apply, with the password under
     # Keys; leave the server empty and mail is as the environment says.
@@ -231,7 +257,7 @@ _SPECS = (
 )
 SPECS: dict[str, Spec] = {spec.key: spec for spec in _SPECS}
 GROUPS = ("business", "shop", "payments", "tax", "timings", "refunds", "maintenance", "accounts",
-          "alerts", "mail", "mail texts")
+          "alerts", "backups", "mail", "mail texts")
 
 # How stale `peek` may be. The owner's change is in the database at once;
 # the other process (the storefront and the console run apart from config)

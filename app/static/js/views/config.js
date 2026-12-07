@@ -615,6 +615,7 @@ const SECTIONS = [
   ['Hosting', [
     ['memory', 'Memory', memoryTab],
     ['customers', 'Customers', customersTab],
+    ['backups', 'Backups', lazy('backups', 'backupsTab')],
   ]],
   ['Selling', [
     ['plans', 'Plans and prices', lazy('catalogue', 'plansTab')],

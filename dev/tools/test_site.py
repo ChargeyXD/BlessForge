@@ -315,7 +315,9 @@ async def main_():
           and read == {"smtp.password", "turnstile.secret", "curseforge.key",
                        "stripe.secret.test", "stripe.secret.live",
                        "stripe.webhook.test", "stripe.webhook.live",
-                       "alerts.discord"}, (read, says))
+                       "alerts.discord", "backup.access_key", "backup.secret_key",
+                       "backup.node_access_key", "backup.node_secret_key",
+                       "backup.password"}, (read, says))
 
     # --- 4. the words of the mails --------------------------------------------------------
     stored = {n: await st.get(f"mail.text.{n}") for n in mailtext.BUILTIN}

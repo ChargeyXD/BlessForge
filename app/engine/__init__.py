@@ -543,7 +543,17 @@ async def node_live(node_id: str, timeout: float = 5) -> dict | None:
             "disk_limits": _disk_limits(sysinfo.get("disk_limits")),
             # When the agent's TLS certificate ends (epoch), if it has one.
             "tls_not_after": _epoch((sysinfo.get("tls") or {}).get("not_after")
-                                    if isinstance(sysinfo.get("tls"), dict) else None)}
+                                    if isinstance(sysinfo.get("tls"), dict) else None),
+            # Backups kept off the machine: whether restic is there, and which.
+            "offsite": _offsite(sysinfo.get("offsite"))}
+
+
+def _offsite(value) -> dict | None:
+    if not isinstance(value, dict):
+        return None
+    found = value.get("restic")
+    return {"restic": found[:20] if isinstance(found, str) else None,
+            "busy": bool(value.get("busy"))}
 
 
 def _disk_limits(value) -> dict | None:

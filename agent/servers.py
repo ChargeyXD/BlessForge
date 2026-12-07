@@ -360,6 +360,9 @@ class Supervisor:
         self.installs: dict[str, dict] = {}
         self.backup_jobs: dict[str, dict] = {}
         self.backup_locks: dict[str, asyncio.Lock] = {}
+        # Backups kept off the machine (agent/offsite.py), started by the panel.
+        from agent.offsite import Offsite
+        self.offsite = Offsite(self)
         self.specs_dir = cfg.state_dir / "servers"
         # The sampler's latest CPU and memory reading per running server.
         self.samples: dict[str, dict] = {}

@@ -320,6 +320,10 @@ RULES: list[Rule] = [
     _r("POST", "/api/config/payments/rules", ADMIN, doors=CONFIG_ONLY),
     _r("GET", "/api/config/alerts", ADMIN, doors=CONFIG_ONLY),
     _r("POST", "/api/config/alerts/test", ADMIN, doors=CONFIG_ONLY),
+    _r("GET", "/api/config/backups", ADMIN, doors=CONFIG_ONLY),
+    _r("POST", "/api/config/backups/start", ADMIN, doors=CONFIG_ONLY),
+    _r("POST", "/api/config/backups/run", ADMIN, doors=CONFIG_ONLY),
+    _r("POST", "/api/config/backups/drill", ADMIN, doors=CONFIG_ONLY),
     _r("GET", "/api/config/payments/notices", ADMIN, doors=CONFIG_ONLY),
     _r("POST", "/api/config/payments/notices/{notice_id}/again", ADMIN, doors=CONFIG_ONLY),
     # What is for sale (app/catalogue.py): plans, their prices, coupons.

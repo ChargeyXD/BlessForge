@@ -589,6 +589,9 @@ it, because losing it means registering every node again.
    `agent/images/build.sh` builds all four for a registry of your own.
 3. `systemctl enable --now blessforge-agent`. The node reports in and shows
    as online; servers can now be created on it.
+4. `apt install restic` (0.14 or newer: Debian 12 and Ubuntu 24.04 have it),
+   for the backups kept off the machine. config's Backups tab says which
+   machines have it.
 
 A node registered over `https` (the default) is reached with **mutual TLS**
 (`app/nodetls.py`). The panel keeps a small certificate authority of its own,
@@ -1496,6 +1499,75 @@ customer to open a ticket (a legal order, an attack in progress): full
 control of one server for an hour, after a fresh two-factor code and a written
 reason that the customer is mailed at once. Everything done under it is in the
 customer's log, like any other access.
+
+### Backups kept off the machine
+
+Every night, at an hour the owner picks at config (**Hosting → Backups**),
+everything the business runs on is copied to storage somewhere else
+(`app/offsite.py`, `agent/offsite.py`), with [restic](https://restic.net):
+
+- the panel copies its **database** (`pg_dump`, or SQLite's own copy), its
+  **own folder** (`DATA_DIR`, less the download cache) and its **secret**;
+- each machine's agent copies **every server folder** on it, less its logs and
+  caches. A running server saves everything first and pauses writing its world
+  until its copy is done, as for a backup kept on the machine.
+
+Each of them has its own place in the storage (`<storage>/panel`,
+`<storage>/node-<id>`), and everything is encrypted before it leaves: the
+storage company holds only noise. Each night costs only what changed. Old
+copies are let go by the owner's rule (by default the newest of each of the
+last 7 days, 4 weeks and 6 months); a deleted server's go 30 days after its
+last; on Sundays what was let go leaves the storage.
+
+**The recovery key.** Starting backups (it takes a fresh two-factor code)
+makes the recovery key and shows it **once**. It opens the panel's copies, and
+each machine's copies open with a key made from it for that machine alone, so
+a machine that is broken into cannot read the panel's copies or another
+machine's. Keep it somewhere other than these machines, such as a password
+manager. With it and the storage, everything comes back; without it, nothing
+does. Any S3-compatible storage works (`s3:https://<endpoint>/<bucket>`; the
+access and secret keys go under **Keys**), as does a folder mounted at the
+same path on every machine. Where the storage can keep a key to one folder,
+the machines can be given one of their own (also under Keys). Turning on the
+bucket's object lock or versioning, where the storage offers it, keeps the
+copies even from someone who has the keys.
+
+**The drill.** Once a month, after a good night (or from the Backups tab at
+any time), the newest copy of the database is put back into a scratch
+database (on SQLite, checked), the secret is read back and compared with the
+one in use, the panel's settings come back, each machine brings one server
+back whole and checks it byte by byte, and a different twelfth of every
+store is read back and checked. A failed night, a failed drill, a machine
+without restic and 36 hours with nothing backed up are staff alerts.
+
+#### When a machine is lost
+
+Nothing of BlessForge has to run to get the copies back, only restic, the
+storage's keys and the recovery key:
+
+```sh
+export AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=...
+export RESTIC_REPOSITORY=s3:https://<endpoint>/<bucket>/panel
+export RESTIC_PASSWORD='<the recovery key>'
+restic snapshots                                    # what is kept
+restic restore latest --tag db    --target /restore # blessforge.pgdump (or .sqlite3)
+restic restore latest --tag keys  --target /restore # blessforge-secret
+restic restore latest --tag files --target /restore # the panel's folder
+```
+
+1. A new panel machine: install as in Setup, with `BLESSFORGE_SECRET` set to
+   the contents of `blessforge-secret` (the keys sealed in the database open
+   with it), and the panel's folder put back as its `DATA_DIR`.
+2. Put the database back before the panel's first start:
+   `pg_restore --no-owner -d blessforge /restore/blessforge.pgdump` (or copy
+   `blessforge.sqlite3` to `STATE_DIR/blessforge.db`).
+3. A machine's servers: its key is
+   `printf 'blessforge node <id>' | openssl dgst -sha256 -hmac '<the recovery key>'`
+   (the hex at the end), with `RESTIC_REPOSITORY=.../node-<id>`, and
+   `restic restore latest --tag server:<uuid> --target /` puts a server's
+   folder back where it was.
+4. Once the panel runs, Backups shows the storage as it was; nightly copies
+   carry on into the same places.
 
 ### Updating from 2.1 (Crafty)
 

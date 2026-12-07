@@ -69,7 +69,7 @@ function saveSettings(changes, specs, repaint, words) {
 
 /* `presets` offers a ready-made value for a setting: {key: [label, value]}.
    Pressing one fills the field; nothing is saved until Save. */
-function settingsCard(data, group, { icon, title, lead, only, extra, presets } = {}) {
+export function settingsCard(data, group, { icon, title, lead, only, extra, presets } = {}) {
   const specs = Object.fromEntries(data.settings.map((s) => [s.key, s]));
   const mine = data.settings.filter((s) => s.group === group && s.kind !== 'template'
     && (!only || only.includes(s.key)));
@@ -111,7 +111,7 @@ function settingsCard(data, group, { icon, title, lead, only, extra, presets } =
           + `${last.by ? ` by ${last.by}` : ''}`) : null)));
 }
 
-async function settings(repaint) {
+export async function settings(repaint) {
   const data = await api.get('/api/config/settings');
   noteUnlock(data.unlock);
   data.repaint = repaint;

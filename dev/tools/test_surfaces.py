@@ -376,6 +376,8 @@ CONFIG = [pat(m, p) for m, p in (
     ("POST", "/api/config/payments/rules"),
     # ...and where the staff alerts go, with a test (app/staffalerts.py).
     ("GET", "/api/config/alerts"), ("POST", "/api/config/alerts/test"),
+    ("GET", "/api/config/backups"), ("POST", "/api/config/backups/start"),
+    ("POST", "/api/config/backups/run"), ("POST", "/api/config/backups/drill"),
     ("GET", "/api/config/payments/notices"),
     ("POST", "/api/config/payments/notices/{notice_id}/again"),
     ("GET", "/api/config/plans"), ("POST", "/api/config/plans"),

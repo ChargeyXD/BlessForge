@@ -215,6 +215,8 @@ def create_app(cfg: AgentConfig | None = None) -> FastAPI:
                 "disk_limits": sup().disk_report(),
                 # When this agent's certificate ends: the panel warns ahead.
                 "tls": {"mutual": bool(c.tls_client_ca_pem), "not_after": c.tls_not_after()},
+                # Backups kept off the machine: whether restic is here, and which.
+                "offsite": sup().offsite.report(),
                 "servers": len(sup().servers),
                 "running": sum(1 for s in sup().servers.values() if s.running),
                 # What the running (and queued) servers' memory limits add
@@ -448,6 +450,33 @@ def create_app(cfg: AgentConfig | None = None) -> FastAPI:
         if isinstance(e, BackupError):
             raise RuntimeError_(str(e), e.status)
         raise e
+
+    # Backups kept off the machine (agent/offsite.py): the panel starts a
+    # night or a drill with the storage's address and keys in the body, and
+    # reads the job until it is done. Nothing of the keys is kept here.
+
+    def _offsite(kind: str, body: dict) -> dict:
+        from agent.offsite import OffsiteError
+        from agent.restic import ResticError
+        try:
+            return {"job_id": sup().offsite.start(kind, body)}
+        except (OffsiteError, ResticError) as e:
+            raise RuntimeError_(str(e), e.status)
+
+    @app.post("/v1/offsite/night")
+    async def offsite_night(body: dict = Body(default={})):
+        return _offsite("night", body)
+
+    @app.post("/v1/offsite/drill")
+    async def offsite_drill(body: dict = Body(default={})):
+        return _offsite("drill", body)
+
+    @app.get("/v1/offsite/jobs/{job_id}")
+    async def offsite_job(job_id: str):
+        job = sup().offsite.job(job_id)
+        if job is None:
+            raise RuntimeError_("no such backup run here: the agent may have restarted", 404)
+        return job
 
     @app.get("/v1/servers/{uuid}/backups")
     async def list_backups(uuid: str):

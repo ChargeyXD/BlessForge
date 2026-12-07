@@ -89,8 +89,21 @@ _SLOTS = (
                r"[A-Za-z0-9_\-]{20,200}"),
     Slot("dns.token", "network", "DNS service API token",
          "For giving servers a name of their own.", used=False),
-    Slot("backup.access_key", "backups", "Backup storage access key", used=False),
-    Slot("backup.secret_key", "backups", "Backup storage secret key", used=False),
+    # Backups kept off the machine (app/offsite.py).
+    Slot("backup.access_key", "backups", "Backup storage access key",
+         "From the storage company: an S3 access key for the bucket the backups go to."),
+    Slot("backup.secret_key", "backups", "Backup storage secret key",
+         "The secret that goes with the access key above."),
+    Slot("backup.node_access_key", "backups", "Backup storage access key for the machines",
+         "Optional. Where the storage lets a key be kept to one folder, a key for the "
+         "machines alone, so a machine broken into cannot reach the panel's backups. "
+         "Empty: the machines use the key above."),
+    Slot("backup.node_secret_key", "backups", "Backup storage secret key for the machines",
+         "The secret that goes with the machines' access key."),
+    Slot("backup.password", "backups", "Backup recovery key",
+         "Made when backups are started and shown that once. Type one here only to "
+         "carry on with backups an earlier install made, such as after a disaster.",
+         token=False, shape=r"[a-z2-7]{4}(-[a-z2-7]{4}){7}"),
 )
 SLOTS: dict[str, Slot] = {slot.name: slot for slot in _SLOTS}
 

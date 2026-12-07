@@ -150,6 +150,10 @@ async def _lifespan(_app: FastAPI):
         # Support grants whose time is up are said to have ended, in the
         # customer's log (app/support.py). They opened nothing past it anyway.
         background.append(asyncio.create_task(support.run_forever()))
+        # Backups kept off the machine, nightly, and the monthly restore drill
+        # (app/offsite.py): the process that can reach the agents.
+        from app import offsite
+        background.append(asyncio.create_task(offsite.run_forever()))
     if not config.REDIS_URL and house:
         background.append(asyncio.create_task(watcher.run_forever()))
         from app import history, schedules
@@ -7038,6 +7042,76 @@ async def config_alerts_test(request: Request) -> Response:
                                                 "Discord" if sent["discord"] else "") if w),
                      ip=_client_ip(request))
     return JSONResponse({"ok": True, **sent})
+
+
+# --- backups kept off the machine (app/offsite.py) ---------------------------------
+# Reading needs the owner. Starting them makes and shows the recovery key, so
+# it takes a fresh code of its own; running a night or a drill now needs the
+# session unlocked. The storage's keys are set under Keys, like any other.
+
+_offsite_tasks: set[asyncio.Task] = set()
+
+
+def _offsite_refusal(e: Exception) -> JSONResponse:
+    return JSONResponse({"detail": str(e)}, status_code=getattr(e, "status", 400))
+
+
+@app.get("/api/config/backups")
+async def config_backups(request: Request) -> dict:
+    from app import offsite
+    _owner_only(request)
+    live = {}
+    for nid in engine.drivers():
+        try:
+            live[nid] = await engine.node_live(nid)
+        except Exception:               # noqa: BLE001 -- shown as not answering
+            pass
+    return {"backups": await offsite.view(live), "unlock": await _unlock_state(request)}
+
+
+@app.post("/api/config/backups/start")
+async def config_backups_start(request: Request, body: dict = Body(...)) -> Response:
+    from app import offsite
+    actor = await _owner_with_code(request, body, "start backups kept off the machine",
+                                   action="config.backups")
+    try:
+        got = await offsite.start(by=actor.get("id"), username=actor["username"])
+    except offsite.OffsiteError as e:
+        await auth.audit(actor=actor["username"], action="config.backups", ok=False,
+                         detail=f"could not start backups: {e}", ip=_client_ip(request))
+        return _offsite_refusal(e)
+    return JSONResponse({"ok": True, **got, "backups": await offsite.view()})
+
+
+async def _offsite_now(request: Request, what: str, work) -> Response:
+    from app import offsite
+    actor = await _owner_unlocked(request, what)
+    view = await offsite.view()
+    if view["missing"]:
+        return JSONResponse({"detail": "Backups are not set up yet. Missing: "
+                             + "; ".join(view["missing"]) + "."}, status_code=409)
+    if view["running"]:
+        return JSONResponse({"detail": "A backup run or a drill is going already."},
+                            status_code=409)
+    task = asyncio.create_task(work())
+    _offsite_tasks.add(task)
+    task.add_done_callback(_offsite_tasks.discard)
+    await auth.audit(actor=actor["username"], action="config.backups", detail=what,
+                     ip=_client_ip(request))
+    return JSONResponse({"ok": True, "started": True}, status_code=202)
+
+
+@app.post("/api/config/backups/run")
+async def config_backups_run(request: Request) -> Response:
+    from app import offsite
+    return await _offsite_now(request, "ran the backups now",
+                              lambda: offsite.night(force=True))
+
+
+@app.post("/api/config/backups/drill")
+async def config_backups_drill(request: Request) -> Response:
+    from app import offsite
+    return await _offsite_now(request, "ran the restore drill now", offsite.drill)
 
 
 # --- what is for sale: plans, prices and coupons (the owner, at config) -------------
