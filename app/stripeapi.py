@@ -346,7 +346,10 @@ def verify(payload: bytes, header: Any, secret: str, *, now: float | None = None
     for part in header.split(","):
         name, _, value = part.strip().partition("=")
         if name == "t":
-            if stamp is not None or not value.isdigit() or len(value) > 12:
+            # Plain digits only: "²" and "٣" are digits to isdigit(), and the
+            # first is not a number to int().
+            if stamp is not None or not (value.isascii() and value.isdigit()) \
+                    or len(value) > 12:
                 raise BadSignature("malformed")
             stamp = int(value)
         elif name == "v1":

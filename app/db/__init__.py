@@ -24,6 +24,7 @@ from contextlib import asynccontextmanager
 from typing import AsyncIterator
 
 from sqlalchemy import event, text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import (AsyncEngine, AsyncSession,
                                     async_sessionmaker, create_async_engine)
 
@@ -38,6 +39,45 @@ _maker: async_sessionmaker[AsyncSession] | None = None
 _url: str | None = None
 _ready = False
 _init_lock = asyncio.Lock()
+
+
+# The largest id a row can have (Postgres INTEGER). A larger number names no
+# row; where one is read from a request it is refused before a query sees it.
+ID_MAX = 2 ** 31 - 1
+
+# What Postgres says when it refuses a value for what it is (SQLSTATE class
+# 22, "data exception"): 22000 is also what the driver says before sending a
+# number that does not fit its column or text that is not Unicode.
+_VALUE_STATES = frozenset({
+    "22000",        # the driver: a number out of its column's range, half a character
+    "22001",        # text longer than its column
+    "22003",        # a number out of range
+    "22007", "22008",   # not a date, a date out of range
+    "22021",        # a character the encoding has no place for (a NUL byte)
+    "22P02",        # text that is not the type asked for
+    "22P05",        # a character that cannot be stored
+})
+
+
+def refused_value(exc: BaseException) -> bool:
+    """Whether `exc` is the database, or its driver, refusing a VALUE for
+    what it is: a number too large for its column, text with a NUL byte or
+    half a character in it. No query of ours makes such a value, so it came
+    in with a request, and that request is answered 400 rather than 500
+    (app/main.py). Anything else the database says -- a constraint, a broken
+    query, a lost connection -- is not this, and stays an error.
+
+    SQLite refuses fewer things than Postgres and says so differently: its
+    driver raises OverflowError and UnicodeEncodeError themselves.
+    """
+    if isinstance(exc, (OverflowError, UnicodeEncodeError)):
+        return True
+    if isinstance(exc, DBAPIError):
+        orig = exc.orig
+        state = getattr(orig, "sqlstate", None) or getattr(orig, "pgcode", None)
+        return str(state or "") in _VALUE_STATES \
+            or isinstance(orig, (OverflowError, UnicodeEncodeError))
+    return False
 
 
 def default_url() -> str:

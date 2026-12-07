@@ -72,7 +72,7 @@ def _field(text: str, index: int) -> tuple[set[int], bool]:
         step = 1
         if "/" in part:
             part, step_s = part.split("/", 1)
-            if not step_s.isdigit() or int(step_s) < 1:
+            if not (step_s.isascii() and step_s.isdigit()) or int(step_s) < 1:
                 raise ScheduleError(f"bad step in '{text}'")
             step = int(step_s)
         if part in ("*", ""):

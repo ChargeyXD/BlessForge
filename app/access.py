@@ -49,6 +49,7 @@ import re
 import secrets
 import struct
 import time
+import unicodedata
 from typing import Any, Callable
 from urllib.parse import quote
 
@@ -164,7 +165,9 @@ def csrf_token(session_token: str | None) -> str:
 
 def csrf_ok(session_token: str | None, sent: str | None) -> bool:
     want = csrf_token(session_token)
-    return bool(want) and hmac.compare_digest(want, str(sent or ""))
+    # As bytes: comparing text that is not plain ASCII is an error, not a "no".
+    return bool(want) and hmac.compare_digest(want.encode(),
+                                              str(sent or "").encode("utf-8", "replace"))
 
 
 # --- TOTP ------------------------------------------------------------------------------
@@ -197,6 +200,10 @@ def match_code(secret: str, code: str, now: float,
     code = re.sub(r"\s", "", str(code or ""))
     if not re.fullmatch(rf"\d{{{TOTP_DIGITS}}}", code):
         return None
+    # A phone keyboard set to another script types the same six digits as
+    # other characters (Arabic-Indic, Devanagari, full-width): the code is
+    # the number they stand for.
+    code = "".join(str(unicodedata.decimal(c)) for c in code)
     key = _secret_bytes(secret)
     step = int(now // TOTP_STEP)
     found = None
@@ -431,17 +438,21 @@ async def finish_login(challenge: str, code: str,
     now = time.time() if now is None else now
     bad = AuthError("That sign-in has expired or is not valid. Start again.", 401)
     parts = str(challenge or "").split(".")
-    if len(parts) != 4 or not parts[0].isdigit() or not parts[1].isdigit():
+    # Plain digits of a sane length: this is typed by nobody, and whatever
+    # arrives instead is refused here rather than by int() or the database.
+    if len(parts) != 4 or not parts[3].isascii() \
+            or not all(p.isascii() and p.isdigit() and len(p) <= 12 for p in parts[:2]):
         raise bad
     body, mac = ".".join(parts[:3]), parts[3]
-    if int(parts[1]) < now:
+    if int(parts[1]) < now or int(parts[0]) > db.ID_MAX:
         raise bad
     failure: AuthError | None = None
     async with db.session() as s:
         row = await _locked_user(s, user_id=int(parts[0]))
         if not row or row.disabled or not _enabled(row):
             raise bad
-        if not hmac.compare_digest(_challenge_mac(body, auth._as_dict(row)), mac):
+        if not hmac.compare_digest(_challenge_mac(body, auth._as_dict(row)).encode(),
+                                   mac.encode()):
             raise bad
         if (db.epoch(row.locked_until) or 0) > now:
             wait = int((db.epoch(row.locked_until) - now) / 60) + 1

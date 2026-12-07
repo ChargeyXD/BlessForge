@@ -16,6 +16,7 @@ from fastapi import (Body, FastAPI, File, HTTPException, Query, Request,
 from fastapi.responses import (FileResponse, JSONResponse, RedirectResponse,
                                Response, StreamingResponse)
 from fastapi.staticfiles import StaticFiles
+from sqlalchemy.exc import DBAPIError
 
 from app import (
     access,
@@ -209,6 +210,27 @@ def _err(e: Exception) -> HTTPException:
     if isinstance(e, (ValueError, KeyError)):
         return HTTPException(status_code=400, detail=str(e))
     return HTTPException(status_code=500, detail=str(e))
+
+
+_LIST_MOST = 5000       # entries in one list of a request
+
+
+def _text_fields(body: dict, *names: str, lists: tuple[str, ...] = ()) -> None:
+    """These fields of a request are text when they are there (`lists`: a
+    list of text). Anything else -- a number where a path goes, a list where
+    a name goes -- is the request's mistake, and is refused here (400) before
+    a route calls a string's method on it and answers 500."""
+    for name in names:
+        value = body.get(name)
+        if value is not None and not isinstance(value, str):
+            raise HTTPException(status_code=400, detail=f"{name} has to be text.")
+    for name in lists:
+        value = body.get(name)
+        # A list, and not a long text read letter by letter as one: each
+        # entry is a file or a name that is worked on, and said back.
+        if value is not None and not (isinstance(value, list) and len(value) <= _LIST_MOST
+                                      and all(isinstance(x, str) for x in value)):
+            raise HTTPException(status_code=400, detail=f"{name} has to be a list of text.")
 
 
 # Activity lists every job the browser has seen, and "Dependency scan for
@@ -1156,6 +1178,7 @@ async def toggle_mod(server_id: str, body: dict = Body(...)) -> dict:
 
 @app.post("/api/instances/{server_id}/mods/bulk-toggle")
 async def bulk_toggle(server_id: str, body: dict = Body(...)) -> dict:
+    _text_fields(body, "directory", lists=("files",))
     files = body.get("files") or []
     enabled = bool(body.get("enabled", False))
     # Disabling a dozen jars at once is the change people most want back, and
@@ -1179,6 +1202,7 @@ async def bulk_toggle(server_id: str, body: dict = Body(...)) -> dict:
 
 @app.post("/api/instances/{server_id}/mods/delete")
 async def delete_mods(server_id: str, body: dict = Body(...)) -> dict:
+    _text_fields(body, "directory", lists=("files",))
     try:
         return await modmgr.delete_mods(
             server_id, body.get("files") or [], body.get("directory", "mods")
@@ -1314,6 +1338,9 @@ async def read_config(server_id: str, path: str = Query(...)) -> dict:
 
 @app.post("/api/instances/{server_id}/configs/write")
 async def write_config(server_id: str, body: dict = Body(...)) -> dict:
+    _text_fields(body, "path", "content")
+    if body.get("path") is None or body.get("content") is None:
+        raise HTTPException(status_code=400, detail="A path and its content are needed.")
     try:
         path = body["path"]
         # An edited config is the one thing here that exists nowhere else --
@@ -2154,8 +2181,11 @@ async def console_stream(server_id: str, request: Request,
 @app.post("/api/instances/{server_id}/command")
 async def send_command(server_id: str, body: dict = Body(...)) -> dict:
     """Send one line to the server console."""
+    command = body.get("command", "")
+    if not isinstance(command, str):
+        raise HTTPException(status_code=400, detail="A command is one line of text.")
     try:
-        return await engine.send_command(server_id, body.get("command", ""))
+        return await engine.send_command(server_id, command)
     except Exception as e:
         raise _err(e)
 
@@ -3708,6 +3738,7 @@ async def mod_dependencies(server_id: str) -> dict:
 @app.post("/api/instances/{server_id}/fix/versions")
 async def fix_versions(server_id: str, body: dict = Body(...)) -> dict:
     """Find compatible replacements for mods on the wrong game version."""
+    _text_fields(body, lists=("files",))
     try:
         return await diagnostics.suggest_compatible_versions(
             server_id, body.get("files") or []
@@ -3931,6 +3962,7 @@ async def files_read(server_id: str, path: str = Query(...)) -> dict:
 
 @app.post("/api/instances/{server_id}/files/write")
 async def files_write(server_id: str, body: dict = Body(...)) -> dict:
+    _text_fields(body, "path", "content")
     path = body.get("path") or ""
     try:
         # The bytes that were there are the one thing no catalogue can hand
@@ -3955,6 +3987,7 @@ async def files_write(server_id: str, body: dict = Body(...)) -> dict:
 
 @app.post("/api/instances/{server_id}/files/create")
 async def files_create(server_id: str, body: dict = Body(...)) -> dict:
+    _text_fields(body, "parent", "name")
     try:
         return await files.create(server_id, body.get("parent") or ".",
                                   body.get("name") or "",
@@ -3967,6 +4000,7 @@ async def files_create(server_id: str, body: dict = Body(...)) -> dict:
 
 @app.post("/api/instances/{server_id}/files/rename")
 async def files_rename(server_id: str, body: dict = Body(...)) -> dict:
+    _text_fields(body, "path", "new_name")
     try:
         return await files.rename(server_id, body.get("path") or "",
                                   body.get("new_name") or "")
@@ -3978,6 +4012,7 @@ async def files_rename(server_id: str, body: dict = Body(...)) -> dict:
 
 @app.post("/api/instances/{server_id}/files/delete")
 async def files_delete(server_id: str, body: dict = Body(...)) -> dict:
+    _text_fields(body, "path", lists=("paths",))
     paths = body.get("paths") or ([body["path"]] if body.get("path") else [])
     try:
         # A delete is the one file operation with no undo, so the server's
@@ -4042,6 +4077,7 @@ async def files_download(server_id: str, path: str = Query(...)):
 
 @app.post("/api/instances/{server_id}/files/extract")
 async def files_extract(server_id: str, body: dict = Body(...)) -> dict:
+    _text_fields(body, "path")
     try:
         return await files.extract(server_id, body.get("path") or "")
     except files.FileError as e:
@@ -4085,13 +4121,19 @@ async def players_list(server_id: str) -> dict:
 @app.post("/api/instances/{server_id}/players/action")
 async def players_action(server_id: str, body: dict = Body(...)) -> dict:
     """One action on one player, routed by whether the server is running."""
+    _text_fields(body, "action", "name", "reason", "ip")
+    level = body.get("level", 4)
+    if isinstance(level, str) and level.isascii() and level.isdigit() and len(level) < 4:
+        level = int(level)
+    if isinstance(level, bool) or not isinstance(level, int):
+        raise HTTPException(status_code=400, detail="level has to be a number.")
     action = (body.get("action") or "").strip()
     name = body.get("name") or ""
     reason = body.get("reason") or ""
     try:
         if action == "op":
             return await players.set_op(server_id, name, True,
-                                        level=int(body.get("level", 4)))
+                                        level=level)
         if action == "deop":
             return await players.set_op(server_id, name, False)
         if action == "whitelist":
@@ -4121,6 +4163,7 @@ async def players_action(server_id: str, body: dict = Body(...)) -> dict:
 
 @app.post("/api/instances/{server_id}/players/bulk")
 async def players_bulk(server_id: str, body: dict = Body(...)) -> dict:
+    _text_fields(body, "action", "reason", lists=("names",))
     try:
         return await players.bulk(server_id, body.get("action") or "",
                                   body.get("names") or [],
@@ -4146,6 +4189,7 @@ async def players_whitelist_mode(server_id: str, body: dict = Body(...)) -> dict
 
 @app.post("/api/instances/{server_id}/players/note")
 async def players_note(server_id: str, body: dict = Body(...)) -> dict:
+    _text_fields(body, "name", "note")
     try:
         return await players.set_note(server_id, body.get("name") or "",
                                       body.get("note") or "")
@@ -4283,6 +4327,7 @@ async def client_scan(server_id: str, directory: str = "mods") -> dict:
 
 @app.post("/api/instances/{server_id}/client-scan/apply")
 async def client_scan_apply(server_id: str, body: dict = Body(...)) -> dict:
+    _text_fields(body, "directory", lists=("files",))
     try:
         return await clientscan.apply_scan(
             server_id, body.get("files") or [],
@@ -4609,8 +4654,43 @@ async def guard(request: Request, call_next):
     if method == "OPTIONS":
         return _with_headers(request, await call_next(request), door)
 
-    response = await _guarded(request, call_next, door, method, path)
+    try:
+        response = await _guarded(request, call_next, door, method, path)
+    except _VALUE_ERRORS as exc:
+        # What the guard itself reads and writes down (whose session, the
+        # entry for a refusal, with the path in it) is outside the handlers
+        # the routes have: a value the database refuses is answered the same.
+        if not db.refused_value(exc):
+            raise
+        response = _bad_value(request, exc)
     return _with_headers(request, response, door)
+
+
+# A value the database will not take: a number too large for any row's id,
+# text with a NUL byte or half a character in it (app/db `refused_value`).
+# Nothing of ours makes one, so it came with the request, and the request is
+# refused as any other that makes no sense: 400, not "the server failed".
+_VALUE_ERRORS = (OverflowError, UnicodeEncodeError, DBAPIError)
+
+
+def _bad_value(request: Request, exc: BaseException) -> JSONResponse:
+    # One line, without the value (it is whatever somebody sent), and the
+    # path with nothing in it that could start a line of its own in the log.
+    logging.getLogger("blessforge.guard").warning(
+        "%s %s: refused a value the database cannot hold (%s)", request.method,
+        re.sub(r"[^\x21-\x7e]", "?", request.url.path[:200]),
+        getattr(getattr(exc, "orig", None), "sqlstate", None) or type(exc).__name__)
+    return JSONResponse({"detail": "That request holds a value that cannot be used.",
+                         "error": "bad_value"}, status_code=400)
+
+
+@app.exception_handler(OverflowError)
+@app.exception_handler(UnicodeEncodeError)
+@app.exception_handler(DBAPIError)
+async def _refused_value(request: Request, exc: Exception) -> JSONResponse:
+    if request.scope.get("type") != "http" or not db.refused_value(exc):
+        raise exc
+    return _bad_value(request, exc)
 
 
 async def _guarded(request: Request, call_next, door: str, method: str,
@@ -5233,7 +5313,7 @@ async def stripe_notice(mode: str, request: Request) -> Response:
     # The size is held to before anything is checked, and while reading: a
     # length the caller declares is only what the caller says.
     declared = request.headers.get("content-length", "")
-    if declared.isdigit() and int(declared) > paynotices.MAX_BYTES:
+    if declared.isascii() and declared.isdigit() and int(declared) > paynotices.MAX_BYTES:
         return JSONResponse({"detail": _NOT_TAKEN}, status_code=413, headers=quiet)
     body = bytearray()
     async for chunk in request.stream():
