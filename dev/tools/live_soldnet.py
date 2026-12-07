@@ -123,10 +123,14 @@ while IFS= read -r line; do
     who)     echo "iam uid=$(id -u) caps=$(grep CapEff /proc/self/status | cut -f2)" ;;
     six)     echo "six $(grep -v " lo$" /proc/net/if_inet6 2>/dev/null | wc -l)" ;;
     mounts)  echo "mounts $(grep -c " /server " /proc/self/mountinfo) $(grep -c docker.sock /proc/self/mountinfo)" ;;
-    burst)   timeout 60 bash -c 'r=0; u=0; for _ in $(seq "$1"); do
-               o=$( (exec 3<>"/dev/tcp/$2/$3") 2>&1 )
-               case "$o" in *efused*) r=$((r+1));; *) u=$((u+1));; esac; done
-               echo "burst $1 $2 $3 refused=$r other=$u"' burst "$2" "$3" "$4" ;;
+    burst)   timeout 60 bash -c '
+               one() { r=0; u=0; for _ in $(seq "$1"); do
+                         o=$( (exec 3<>"/dev/tcp/$2/$3") 2>&1 )
+                         case "$o" in *efused*) r=$((r+1));; *) u=$((u+1));; esac; done
+                       echo "$r $u"; }
+               for _ in 1 2 3 4 5 6 7 8; do one "$1" "$2" "$3" & done | {
+                 r=0; u=0; while read -r a b; do r=$((r+a)); u=$((u+b)); done
+                 echo "burst $1 $2 $3 refused=$r other=$u"; }' burst "$2" "$3" "$4" ;;
   esac
 done
 '''
@@ -385,9 +389,11 @@ async def main(base: pathlib.Path, systemd: bool, internet: bool) -> int:
         check("what it starts is counted against its own address in the table's two "
               "limits (new connections, and bytes sent)",
               all(ip["a"] in text for text in sets.values()), sets)
-        burst = await ask("a", f"burst 400 {soldnet.CANARY} {soldnet.PORT}", "burst", 90)
+        began = time.monotonic()
+        burst = await ask("a", f"burst 100 {soldnet.CANARY} {soldnet.PORT}", "burst", 90)
         counted = dict(kv.split("=", 1) for kv in (burst or "").split() if "=" in kv)
-        print(f"      400 connections as fast as bash can open them: {burst}")
+        print(f"      800 connections, eight at a time, in "
+              f"{time.monotonic() - began:.1f}s: {burst}")
         check("a server opening connections faster than the limit: the first are let "
               "through (refused by the reserved address, as ever), the rest turned back "
               "at once by this machine",
