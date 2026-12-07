@@ -356,6 +356,92 @@ async def main_():
     check("full control: power and players too",
           set((await support.acting_for(sue, sa))["perms"]) == support.LEVELS["full"])
 
+    cat = await customer("cat@example.org")
+    was_new = support.NEW_TICKETS
+    support.NEW_TICKETS = support.throttle.Limit("tickets.account.test", free=50, window=3600)
+    try:
+        extra = [await support.open_ticket(cat, category="other", subject=f"Question {i}",
+                                           body="Hello?") for i in range(support.MAX_OPEN)]
+        full = await refused(support.open_ticket(cat, category="other", subject="One more",
+                                                 body="Hello?"), 409)
+        await support.customer_close(cat, extra[0]["number"])
+        room = (await support.open_ticket(cat, category="other", subject="One more",
+                                          body="Hello?"))["status"] == "open"
+    finally:
+        support.NEW_TICKETS = was_new
+    check("a customer has at most a few tickets open at once; closing one makes room",
+          full and room)
+    one_hour = [await refused(support.open_ticket(cat, category="other", subject=f"Q{i}",
+                                                  body="Hello?"), 429) for i in range(6)]
+    check("and opens only a few in an hour", one_hour[-1] and not one_hour[0], one_hour)
+    was = support.MESSAGES
+    support.MESSAGES = support.throttle.Limit("tickets.messages.test", free=2, window=600)
+    try:
+        for _ in range(2):
+            await support.customer_reply(cat, extra[1]["number"], "Any news?")
+        check("and writes only so many messages in a few minutes",
+              await refused(support.customer_reply(cat, extra[1]["number"], "Any news?"), 429))
+    finally:
+        support.MESSAGES = was
+    # Grants the code never makes, made by hand: whatever is in the table, a grant opens
+    # a server only through an open ticket of that server's own customer, about it.
+    stamp = time.time()
+
+    async def by_hand(ticket_no, server_id, emergency=False):
+        async with db.session() as s:
+            tid = (await s.execute(select(Ticket.id).where(Ticket.number == ticket_no))
+                   ).scalar_one() if ticket_no else None
+            s.add(AccessGrant(ticket_id=tid, server_id=server_id, level="full",
+                              granted_by=ann["id"], emergency=emergency,
+                              reason="by hand" if emergency else "",
+                              created_at=db.from_epoch(stamp),
+                              expires_at=db.from_epoch(stamp + 3600)))
+
+    async def clear():
+        async with db.session() as s:
+            for g in (await s.execute(select(AccessGrant).where(
+                    AccessGrant.ended_at.is_(None)))).scalars().all():
+                g.ended_at, g.ended_why = db.from_epoch(stamp), "test"
+
+    await clear()
+    t_ben = await support.open_ticket(ben, category="server", subject="Mine", body="Help",
+                                      server_id=sb)
+    t_closed = (await support.open_ticket(ben, category="other", subject="Done",
+                                          body="Thanks"))["number"]
+    await support.customer_close(ben, t_closed)
+    async with db.session() as s:
+        (await s.execute(select(Ticket).where(Ticket.number == t_closed))).scalar_one() \
+            .server_id = sb
+    await by_hand(t_ben["number"], sa)          # Ben's ticket, Ann's server
+    other = await support.acting_for(sue, sa)
+    await clear()
+    await by_hand(t_ben["number"], sb)          # ...about Ben's server: the one real case
+    real = await support.acting_for(sue, sb)
+    await clear()
+    await by_hand(t2["number"], sa)             # Ann's ticket that is about no server
+    no_server = await support.acting_for(sue, sa)
+    await clear()
+    await by_hand(t_closed, sb)                 # Ben's closed ticket
+    closed_ = await support.acting_for(sue, sb)
+    await clear()
+    t_odd = (await support.open_ticket(ben, category="server", subject="Odd", body="Hm",
+                                       server_id=sb))["number"]
+    async with db.session() as s:
+        (await s.execute(select(Ticket).where(Ticket.number == t_odd))).scalar_one() \
+            .server_id = sa                     # Ben's ticket, said to be about Ann's server
+    await by_hand(t_odd, sa)
+    not_hers = await support.acting_for(sue, sa)
+    await clear()
+    await by_hand(None, sa, emergency=True)     # an emergency grant: the owner's alone
+    emergency_ = [await support.acting_for(u, sa) is not None for u in (chief, adam, sue)]
+    await clear()
+    check("a grant made by hand opens nothing unless it is through an open ticket of that "
+          "server's customer about that server; an emergency one, for the owner only",
+          other is None and real is not None and no_server is None and closed_ is None
+          and not_hers is None and emergency_ == [True, False, False],
+          (other, real is not None, no_server, closed_, not_hers, emergency_))
+    await support.switch(ann, t1["number"], "full")
+
     # --- 5. over HTTP ---------------------------------------------------------------------------
     transport = httpx.ASGITransport(app=main.app, raise_app_exceptions=False)
     async with httpx.AsyncClient(transport=transport, base_url="http://app") as http:

@@ -23,6 +23,7 @@ import sys
 import time
 
 import test_support as ts  # noqa: E402 -- sets the environment and a temp database
+import _dbtest  # noqa: E402,F401 -- the same temp database; marks a database suite
 
 import httpx  # noqa: E402
 from sqlalchemy import select  # noqa: E402
@@ -321,6 +322,9 @@ async def main_():
                              "code": await new_code("chief")})
         check("emergency access is the owner's, with a right code, a reason, and a sold server",
               e1 == 403 and e2 == 403 and e3 == 400 and e4 == 404, (e1, e2, e3, e4))
+        check("...and abuse.py says so itself, whatever called it",
+              await refused(abuse.emergency(adam, sa, reason), 403)
+              and await refused(abuse.end_emergency(adam, sa), 403))
         e5, opened = await call("POST", "/api/support/emergency", "support", c["chief"],
                                 {"server_id": sa, "reason": reason,
                                  "code": await new_code("chief")})

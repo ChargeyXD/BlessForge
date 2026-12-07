@@ -1415,6 +1415,60 @@ others read. What leaves has no customer's email address in it and pings
 nobody, and only Discord's own webhook addresses are accepted. A message
 Discord refuses is tried again, and given up on in the log.
 
+### Support, and the support address
+
+A customer asks for help from **Support** in their console: a ticket about one
+of their servers, their billing, their account or anything else, and the
+conversation in it. Staff answer at `support.`, which, like config and the
+dashboard, opens only with two-factor sign-in on. Who does what there:
+
+| Account | Tickets | Let into a customer's server | Abuse reports | Emergency access |
+| --- | --- | --- | --- | --- |
+| Owner | yes | when the customer allows it | yes | yes |
+| Admin | yes | when the customer allows it | yes | no |
+| Support | yes | when the customer allows it | no | no |
+| Billing | yes | never | no | no |
+
+- **Tickets**: a queue of what waits on staff (the most urgent first, then
+  whoever has waited longest), internal notes the customer never sees, a
+  priority, who has it, and the customer's plans and whether each is paid
+  (never what it costs, and never their email address). The customer is
+  mailed that there is an answer, not the answer itself. A customer has a few
+  tickets open at most, and opens and writes only so many in an hour.
+- **Access to a server is the customer's to give.** Staff ask in the ticket;
+  the customer switches access on, at one of three levels (its console; its
+  console and files; full control, with power and players), for 72 hours at
+  most, and can switch it off at any time; closing the ticket ends it too.
+  While it is on, staff work in that one server from the support address, and
+  every role (an admin's included) holds only what the level holds there.
+  Nothing else of the customer's, and none of the house's servers, is there
+  at all. The console's live view checks the access again every 15 seconds and
+  closes when it ends.
+- **What support did** is written for the customer in words ("Sent the
+  command: save-all.", "Changed the file plugins/x.yml.") and shown in their
+  console, per ticket and for all their servers. Looking at a page that
+  refreshes is written once, not once a refresh.
+
+**Abuse reports.** Anybody can report a server from the home page ("Report
+abuse" at the foot): what kind of problem, where, what is wrong, a name and an
+address (not needed for child sexual abuse material), and a statement that it
+is made in good faith. The "are you a person" check applies when it is set
+up, and one network sends only a few an hour. Whoever reports gets a receipt
+with nothing they typed in it. The owner and admins read reports at the
+support address, find the server by its port or name, and decide: nothing to
+do, a warning, or stopping the server. A stopped server cannot be started or
+started over until the stop is lifted; the customer is mailed the reasons and
+the ground (the law, or the acceptable use policy) and how to disagree, and
+whoever reported it is told the outcome only. The dashboard also marks a
+server that has been busy near its CPU limit for half an hour with no players
+on, which is what mining looks like.
+
+**Emergency access** is the owner's alone, for what cannot wait for a
+customer to open a ticket (a legal order, an attack in progress): full
+control of one server for an hour, after a fresh two-factor code and a written
+reason that the customer is mailed at once. Everything done under it is in the
+customer's log, like any other access.
+
 ### Updating from 2.1 (Crafty)
 
 2.2 no longer drives Crafty: it runs servers through its own node agent. An
@@ -1877,8 +1931,14 @@ by itself). `test_dashboard.py` is the dashboard and the staff alerts: each role
 over HTTP against each section, nothing changed by looking, revenue for a month
 against Stripe's lists (and the differences it must find), crash loops, full
 disks and silent machines, and alerts said once, quietly, without addresses or
-pings, to Discord and nowhere else. The guards of these suites were removed once, one at a time, to see
-the suite notice. CI also runs the pools on a real kernel (`dev/tools/live_pools.py`:
+pings, to Discord and nowhere else. `test_support.py` is support: tickets
+between two customers and four kinds of staff, the access switch at each
+level against every route that names a server, grants made by hand that the
+code never makes (none of them opens anything), the console's socket under a
+grant, and the customer's log in words; `test_abuse.py` is reports from the
+home page, decisions, a stopped server that stays stopped, and the owner's
+emergency access. The guards of these suites were removed once, one at a time,
+to see the suite notice. CI also runs the pools on a real kernel (`dev/tools/live_pools.py`:
 the installer as root, the agent's own code, containers that really take
 memory, and Linux made to choose who gives way). And it runs two customers
 side by side for real (`dev/tools/live_soldnet.py`: the firewall installer as
