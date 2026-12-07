@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import logging
+import os
 import pathlib
 from contextlib import asynccontextmanager
 from typing import AsyncIterator
@@ -136,14 +137,39 @@ def _upgrade(connection) -> None:
 MIGRATE_LOCK = 0x426C657373467267     # "BlessFrg"
 
 
+@asynccontextmanager
+async def _sqlite_turn() -> AsyncIterator[None]:
+    """SQLite has no advisory lock, and its DDL runs outside a transaction,
+    so two processes migrating one new file both create the first table and
+    one dies ("table ... already exists"). A lock file beside the database
+    makes them take turns, as the advisory lock does on Postgres. Both
+    processes are on one machine (a SQLite file has to be)."""
+    u = url()
+    path = u.split("///", 1)[1].split("?", 1)[0] if "///" in u else ""
+    try:
+        import fcntl
+    except ImportError:                       # pragma: no cover - not POSIX
+        fcntl = None
+    if dialect() != "sqlite" or not path or path.startswith(":memory:") or fcntl is None:
+        yield
+        return
+    fd = os.open(path + ".migrate.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        await asyncio.to_thread(fcntl.flock, fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)                          # closing lets the lock go
+
+
 async def migrate() -> None:
-    """Run every migration up to head, on this app's own connection. On
-    Postgres, one process at a time: the second finds nothing left to do."""
-    async with engine().begin() as conn:
-        if dialect() == "postgresql":
-            await conn.execute(text("SELECT pg_advisory_xact_lock(:key)"),
-                               {"key": MIGRATE_LOCK})
-        await conn.run_sync(_upgrade)
+    """Run every migration up to head, on this app's own connection. One
+    process at a time: the second finds nothing left to do."""
+    async with _sqlite_turn():
+        async with engine().begin() as conn:
+            if dialect() == "postgresql":
+                await conn.execute(text("SELECT pg_advisory_xact_lock(:key)"),
+                                   {"key": MIGRATE_LOCK})
+            await conn.run_sync(_upgrade)
 
 
 async def init(database_url: str | None = None) -> None:
