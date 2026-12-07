@@ -3511,9 +3511,13 @@ html.js-motion .jb-log .ln{animation:jb-lineIn .2s var(--ease-out) both}
    here: a login screen nobody can see is an app nobody can
    enter.
    ============================================================ */
+/* The card sits in the middle by its own auto margins, not by centring the
+   grid: a card taller than the window (the code to scan, on a laptop) then
+   starts at the top and scrolls, where a centred one would run off the top
+   edge with no way to reach it. */
 #gate{
   position:fixed;inset:0;z-index:calc(var(--z-modal) + 10);
-  display:grid;place-items:center;padding:24px;
+  display:grid;place-items:start center;padding:40px 24px;
   background:var(--paper);overflow:auto;
 }
 /* The ground: the same wash and scene the app uses, so the login is
@@ -3535,7 +3539,7 @@ html.js-motion .jb-log .ln{animation:jb-lineIn .2s var(--ease-out) both}
 }
 
 #gate .gate-card{
-  position:relative;width:min(380px,100%);
+  position:relative;width:min(380px,100%);margin-block:auto;
   padding:74px 26px 26px;
   background-color:var(--card);background-image:var(--washi);
   border:var(--edge) solid var(--slab-bg);

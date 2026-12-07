@@ -852,8 +852,89 @@ html.js-motion .rl-item{animation:inkIn .3s var(--ease-out) both}
    THE PUBLIC STATUS PAGE (/status)
    ============================================================ */
 body.statuspage{min-height:100dvh}
-body.statuspage #status{position:relative;z-index:2}
+body.statuspage #status,body.statuspage #door{position:relative;z-index:2}
+/* the config address's screens (views/config.js) */
+.cfg-head{display:flex;gap:14px 24px;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;margin-bottom:18px}
+.cfg-head h2{margin:0}
+.cfg-head p{margin:4px 0 0;max-width:62ch}
+.cfg-list{display:grid;gap:16px}
+.cfg-note{font-size:12.5px;color:var(--faint);margin:8px 0 0}
+.cfg-sum{font-weight:700;margin:4px 0 12px}
+.cfg-sum.over{color:var(--danger)}
+.cfg-refusal{margin-top:10px;font-size:13px;color:var(--danger);font-weight:700}
+.cfg-refusal ul{margin:6px 0 0 18px;font-weight:400}
+.cfg-wall{margin-top:12px;padding-top:10px;border-top:2px solid var(--rule-2)}
+.cfg-wall .cfg-note{margin-top:0}
+.cfg-wall .cfg-note + .cfg-note{margin-top:6px}
+.cfg-wall .cfg-note svg{vertical-align:-2px}
+.cfg-wall .btn{margin-top:8px}
 .sp-wrap{max-width:1100px;margin:0 auto;padding:36px 20px 60px}
+.cfg-tabs{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 22px;border-bottom:var(--edge) solid var(--rule)}
+.cfg-tab{padding:9px 14px;font-weight:700;color:var(--mid);text-decoration:none;border:0;background:none;
+  cursor:pointer;border-bottom:3px solid transparent;margin-bottom:calc(var(--edge) * -1);font:inherit;font-weight:700}
+.cfg-tab:hover{color:var(--text);text-decoration:none}
+.cfg-tab[aria-current="page"]{color:var(--rose);border-bottom-color:var(--rose)}
+.cfg-table{width:100%;border-collapse:collapse;font-size:13.5px}
+.cfg-table th{text-align:left;font-family:var(--mono);font-size:10px;letter-spacing:.12em;text-transform:uppercase;
+  color:var(--faint);padding:6px 10px 8px 0;border-bottom:var(--edge) solid var(--rule);white-space:nowrap}
+.cfg-table td{padding:10px 10px 10px 0;border-bottom:1.5px solid var(--rule-2);vertical-align:middle}
+.cfg-table tr:last-child td{border-bottom:0}
+.cfg-table td.act{text-align:right;white-space:nowrap;padding-right:0}
+.cfg-table td.act .btn + .btn{margin-left:8px}
+.cfg-scroll{overflow-x:auto}
+.cfg-invite{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.cfg-invite .inp{flex:1;min-width:220px;max-width:380px}
+/* a customer's own address (views/console.js) */
+.con-top{display:flex;align-items:center;gap:14px 22px;flex-wrap:wrap;margin-bottom:26px;padding-bottom:14px;
+  border-bottom:var(--edge) solid var(--rule)}
+.con-brand{display:flex;align-items:center;gap:10px;color:var(--text);text-decoration:none}
+.con-brand:hover{text-decoration:none}
+.con-brand b{font-family:var(--brush);font-size:24px;font-weight:400;line-height:1}
+.con-nav{display:flex;gap:4px;flex:1}
+.con-tab{padding:8px 12px;font-weight:700;color:var(--mid);text-decoration:none;border-bottom:3px solid transparent}
+.con-tab:hover{color:var(--text);text-decoration:none}
+.con-tab[aria-current="page"]{color:var(--rose);border-bottom-color:var(--rose)}
+.con-who{display:flex;align-items:center;gap:12px;min-width:0}
+.con-who .muted{font-size:13px;max-width:26ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.con-grid{display:grid;gap:16px;grid-template-columns:repeat(auto-fill,minmax(300px,1fr))}
+.con-grid > .empty{grid-column:1 / -1}
+.con-line{margin:0 0 6px;font-size:14px;min-height:1.4em;overflow-wrap:anywhere}
+.con-server .btnrow,.con-room .btnrow{margin-top:12px;gap:10px}
+.con-room{border-style:dashed}
+.con-addr{display:inline-flex;align-items:center;gap:7px;border:0;background:none;padding:2px 0;color:var(--rose);
+  cursor:pointer;font:inherit;max-width:100%}
+.con-addr:hover .mono{text-decoration:underline}
+.con-addr .mono{font-family:var(--mono);font-size:13px;overflow-wrap:anywhere;text-align:left}
+.con-jobs{display:grid;gap:10px;margin-bottom:16px}
+.con-jobs:empty{display:none}
+.con-job{display:flex;align-items:center;gap:14px;padding:12px 14px;border:var(--edge) solid var(--rule);background:var(--card)}
+.con-job-words{display:flex;flex-direction:column;gap:4px;flex:1;min-width:0}
+.con-job-words .muted{font-size:12.5px}
+.con-back{display:inline-flex;align-items:center;gap:6px;margin-bottom:14px;font-weight:700;font-size:13px;text-decoration:none}
+.con-head{display:flex;gap:14px 24px;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;margin-bottom:16px}
+.con-head h2{margin:0 0 6px;display:flex;align-items:center;gap:12px;flex-wrap:wrap;overflow-wrap:anywhere}
+.con-head .btnrow{gap:10px}
+.con > .con-body > .kpis{margin-bottom:16px}
+/* What memory last did to the server, when it did something. Empty
+   most of the time, and then it takes no room. */
+.con-news{margin-bottom:16px}
+.con-news:empty{display:none}
+.con > .con-body > .panel{margin-bottom:16px}
+.con-form{max-width:420px}
+.con-devices{list-style:none;margin:10px 0 0;padding:0}
+.con-devices li{display:flex;align-items:center;gap:12px;padding:10px 0;border-bottom:1.5px solid var(--rule-2)}
+.con-devices li:last-child{border-bottom:0}
+.con-devices li > div{flex:1;min-width:0}
+.con-devices li b{margin-right:8px}
+.con-devices .muted{font-size:12.5px;overflow-wrap:anywhere}
+.person-check{min-height:65px;font-size:12.5px;color:var(--faint)}
+@media (max-width:640px){
+  /* Five sections side by side on a phone: closer together, and onto a
+     second line rather than past the edge of the screen. */
+  .con-nav{order:3;flex-basis:100%;flex-wrap:wrap}
+  .con-tab{padding:8px}
+  .con-who{margin-left:auto}
+}
 .stp-head{display:flex;align-items:flex-end;gap:20px;margin-bottom:26px}
 .stp-head > div{flex:1;min-width:0}
 .sp-title{font-size:clamp(36px,6vw,64px);margin:4px 0 8px;text-shadow:4px 4px 0 var(--sakura-soft)}
@@ -1207,3 +1288,236 @@ html .sec-head h2,html .adm-title{font-family:var(--brush);text-transform:none;l
   .ga-words h1{font-size:30px}
   .ga-words .lede{font-size:13px}
 }
+
+/* ============================================================
+   THE BUSINESS SCREENS  (config; later the dashboard and support)
+   ------------------------------------------------------------
+   Everything the owner's address draws that the panel does not
+   already have. The screens (app/static/js/views/config*.js)
+   only name what a thing is -- a page, a card, a row of facts,
+   a lock -- and never set a colour, a size or a margin
+   themselves; they are built from views/config/kit.js. So this
+   block, with the tokens in theme.css, is the whole look of
+   those screens: restyling them is a change here and nowhere in
+   the logic.
+
+   Rules: tokens only (no literal colours, type sizes from the
+   --fs-* scale, gaps from the --sp-* scale), and class names
+   that say what the thing is, not how it looks.
+   ============================================================ */
+
+/* The frame: a title bar, the sections down the side, the open one. */
+.cf-shell{display:grid;grid-template-columns:minmax(170px,210px) minmax(0,1fr);
+  gap:var(--sp-5) var(--sp-6);align-items:start}
+.cf-top{grid-column:1 / -1;display:flex;flex-wrap:wrap;gap:var(--sp-3) var(--sp-5);
+  align-items:center;justify-content:space-between;
+  padding-bottom:var(--sp-4);border-bottom:var(--edge) solid var(--rule)}
+.cf-title{font-family:var(--brush);font-size:var(--fs-title);margin:0;color:var(--text)}
+.cf-top-side{display:flex;flex-wrap:wrap;gap:var(--sp-3) var(--sp-4);align-items:center}
+.cf-who{font-size:var(--fs-small);color:var(--faint)}
+.cf-nav{display:grid;gap:var(--sp-4);position:sticky;top:var(--sp-4)}
+.cf-nav-group{display:grid;gap:2px}
+.cf-nav-title{font-family:var(--mono);font-size:var(--fs-label);letter-spacing:.13em;
+  text-transform:uppercase;color:var(--faint);padding:0 var(--sp-3) var(--sp-1)}
+.cf-nav .cfg-tab{margin:0;padding:var(--sp-2) var(--sp-3);border-bottom:0;
+  border-left:var(--edge) solid transparent}
+.cf-nav .cfg-tab[aria-current="page"]{border-left-color:var(--rose);background:var(--rose-soft)}
+.cf-main{min-width:0}
+@media (max-width:820px){
+  .cf-shell{grid-template-columns:minmax(0,1fr)}
+  .cf-nav{position:static;grid-template-columns:repeat(auto-fit,minmax(150px,1fr))}
+}
+
+/* The lock: whether changes can be made right now. */
+.cf-lock{display:inline-flex;align-items:center;gap:var(--sp-2);
+  font-family:var(--mono);font-size:var(--fs-fine);color:var(--mid);
+  padding:var(--sp-1) var(--sp-2) var(--sp-1) var(--sp-3);
+  border:var(--edge) solid var(--rule);background:var(--card)}
+.cf-lock .btn{margin-left:var(--sp-1)}
+
+/* A page, and what is stacked on it. */
+.cf-page-head{margin-bottom:var(--sp-5)}
+.cf-page-head h2{margin:0}
+.cf-lead{margin:var(--sp-1) 0 0;max-width:var(--measure);color:var(--faint)}
+/* One column that never grows past the page: a wide table inside a card
+   scrolls in its own box instead of widening every card with it. */
+.cf-stack{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--sp-4)}
+.cf-stack > .btnrow{justify-content:flex-start}
+.cf-card > header{flex-wrap:wrap;row-gap:var(--sp-2)}
+.cf-card > header .sp{margin-left:0}
+.cf-card-actions{margin-left:auto;display:flex;flex-wrap:wrap;gap:var(--sp-2);
+  align-items:center;position:relative;z-index:1}
+/* A card's header is a dark band in both themes, so a quiet button in it
+   takes the band's colours and not the page's (as in the rail, app.css):
+   with the page's it is dark ink on a dark band. */
+.cf-card > header .btn.ghost{color:var(--band-fg)}
+.cf-card > header .btn.ghost::after{background:transparent;border-color:var(--band-rule)}
+.cf-card > header .btn.ghost:hover::after{background:var(--band-card);
+  border-color:var(--shrine)}
+.cf-card .pad > * + *{margin-top:var(--sp-3)}
+
+/* Words of different weights. */
+.cf-sub{font-size:var(--fs-small);color:var(--faint);margin:0 0 var(--sp-3);
+  max-width:var(--measure);line-height:1.5}
+.cf-nothing{margin:0;color:var(--faint);font-size:var(--fs-text)}
+/* A few short lines in one cell (what went wrong with a server lately). */
+.cf-list{margin:0;padding-left:var(--sp-4);font-size:var(--fs-note)}
+.cf-two{display:grid;gap:2px;min-width:0}
+.cf-under{display:block;font-size:var(--fs-note);color:var(--faint);font-weight:400;
+  overflow-wrap:anywhere}
+.cf-states{display:inline-flex;flex-wrap:wrap;gap:var(--sp-2);align-items:center;
+  max-width:100%}
+/* A long value in the row (an address, an id) breaks inside its own chip
+   instead of pushing the row past the card's edge. */
+.cf-states > *{min-width:0}
+.cf-hint,.cf-mono{font-family:var(--mono)}
+.cf-hint{font-size:var(--fs-fine);color:var(--mid);overflow-wrap:break-word}
+
+/* Name and value, side by side. */
+.cf-facts{display:grid;grid-template-columns:minmax(120px,max-content) minmax(0,1fr);
+  gap:var(--sp-2) var(--sp-5);margin:0;font-size:var(--fs-text)}
+.cf-facts dt{font-family:var(--mono);font-size:var(--fs-label);letter-spacing:.12em;
+  text-transform:uppercase;color:var(--faint);align-self:center}
+.cf-facts dd{margin:0;overflow-wrap:anywhere}
+@media (max-width:560px){
+  .cf-facts{grid-template-columns:minmax(0,1fr)}
+  .cf-facts dd{margin-bottom:var(--sp-2)}
+}
+
+/* Figures line up on the right. */
+.cfg-table th.cf-num,.cfg-table td.cf-num{text-align:right;white-space:nowrap}
+/* A long word breaks rather than push the table wide, but a short one
+   (a name, a kind of entry) is never split to make a column narrower. */
+.cfg-table td{overflow-wrap:break-word}
+.cf-when{white-space:nowrap}
+.cf-more > summary{cursor:pointer;font-size:var(--fs-note);color:var(--mid);
+  font-family:var(--mono)}
+.cf-more[open] > summary{margin-bottom:var(--sp-2)}
+
+/* Forms: fields in a row where there is room, the buttons underneath. */
+.cf-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));
+  gap:0 var(--sp-4)}
+.cf-form{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--sp-1)}
+.cf-form > .switch{margin-bottom:var(--sp-3)}
+.cf-form-foot{display:flex;flex-wrap:wrap;gap:var(--sp-3) var(--sp-4);align-items:center;
+  margin-top:var(--sp-2)}
+.cf-figure{font-variant-numeric:tabular-nums}
+.cf-code{font-family:var(--mono);letter-spacing:.2em;max-width:16ch}
+.cf-area{width:100%;resize:vertical;line-height:1.5}
+.cf-filters{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));
+  gap:0 var(--sp-4)}
+.cf-hidden-submit{position:absolute;width:1px;height:1px;padding:0;border:0;
+  overflow:hidden;clip-path:inset(50%)}
+.cf-wrap{flex-wrap:wrap;row-gap:var(--sp-2)}
+
+/* Something shown once: a made-up password, a new code. */
+.cf-once{display:block;font-family:var(--mono);font-size:var(--fs-title);
+  letter-spacing:.06em;padding:var(--sp-4);margin:var(--sp-3) 0;text-align:center;
+  background:var(--paper-2);border:var(--edge) solid var(--rule);
+  overflow-wrap:anywhere;user-select:all}
+
+/* A document, and a record, as they were written. */
+.cf-document,.cf-json{font-family:var(--mono);font-size:var(--fs-note);line-height:1.55;
+  white-space:pre-wrap;overflow-wrap:anywhere;margin:var(--sp-3) 0 0;
+  padding:var(--sp-4);background:var(--paper-2);border:var(--edge) solid var(--rule);
+  max-height:min(60vh,640px);overflow:auto}
+.cf-json{max-height:260px;padding:var(--sp-3)}
+
+/* What a customer's page will show, shown the same way here. */
+.cf-preview h4{font-family:var(--mono);font-size:var(--fs-label);letter-spacing:.12em;
+  text-transform:uppercase;color:var(--faint);margin:0 0 var(--sp-2)}
+
+/* Spacing and placement that a screen asks for by name. */
+/* A box to tick with a sentence beside it, and a choice among a few
+   things each shown with what it is (the order page; later the storefront). */
+.cf-tick{display:flex;gap:var(--sp-3);align-items:flex-start;font-size:var(--fs-text);
+  cursor:pointer;max-width:var(--measure)}
+.cf-tick input,.cf-choice input{flex:none;margin:var(--sp-1) 0 0;accent-color:var(--rose)}
+.cf-choices{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));
+  gap:var(--sp-3)}
+.cf-choice{display:flex;gap:var(--sp-3);align-items:flex-start;cursor:pointer;
+  padding:var(--sp-3) var(--sp-4);border:var(--edge) solid var(--rule);background:var(--card)}
+.cf-choice:has(input:checked){border-color:var(--rose);background:var(--rose-soft)}
+.cf-choice:has(input:focus-visible){outline:var(--edge) solid var(--rose);
+  outline-offset:var(--sp-1)}
+.cf-choice.off{cursor:not-allowed;color:var(--faint);border-style:dashed}
+.cf-choice-body{display:grid;gap:2px;flex:1;min-width:0}
+.cf-choice-side{font-family:var(--num);font-weight:800;white-space:nowrap}
+.cf-sum{font-family:var(--num);font-weight:800;font-size:var(--fs-title)}
+.cf-clock{font-family:var(--mono);font-variant-numeric:tabular-nums}
+.cf-gap{margin-top:var(--sp-4)}
+.cf-below{margin-bottom:var(--sp-4)}
+/* The button under what a note says (a missed payment's "Pay now"). */
+.cf-note-act{margin-top:var(--sp-3);justify-content:flex-start}
+.cf-centre{justify-content:center}
+/* A conversation (a ticket): each message in its own box, what was typed
+   kept as typed. Staff's words are marked on the left; what the system
+   wrote down is quieter; an internal note, which only staff see, is
+   dashed. */
+.cf-talk{list-style:none;margin:0;padding:0;display:grid;gap:var(--sp-3)}
+.cf-say{padding:var(--sp-3) var(--sp-4);border:var(--edge) solid var(--rule);
+  background:var(--card);max-width:var(--measure)}
+.cf-say.staff{border-left-color:var(--rose)}
+.cf-say.system{background:transparent;border-style:dashed;color:var(--mid)}
+.cf-say.inside{background:var(--rose-soft);border-style:dashed}
+.cf-say-head{display:flex;flex-wrap:wrap;gap:var(--sp-1) var(--sp-3);align-items:baseline;
+  font-size:var(--fs-note);color:var(--faint);margin-bottom:var(--sp-1)}
+.cf-say-head b{color:var(--text)}
+.cf-say-body{white-space:pre-wrap;overflow-wrap:anywhere}
+
+/* What customers are told at the top of the page (the console and the
+   storefront): maintenance, and announcements. Text, never markup. */
+.notice-bar{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--sp-2);
+  margin:0 0 var(--sp-4)}
+.notice-line{margin:0;padding:var(--sp-3) var(--sp-4);font-size:var(--fs-text);
+  border-left:var(--edge) solid var(--info);background:var(--info-soft);color:var(--info);
+  overflow-wrap:anywhere}
+.notice-line.warning{border-left-color:var(--amber-ink);background:var(--amber-soft);
+  color:var(--amber-ink)}
+
+/* Setting up two-factor: the code to scan, the key to type, the codes to keep. */
+/* The same banner on a sign-in card: the whole width, and no room kept for
+   it when there is nothing to say. */
+.gate-said{width:100%;margin-top:var(--sp-3);text-align:left}
+.gate-said:empty{display:none}
+.gate-said .notice-bar{margin:0}
+
+.tf-steps{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--sp-4);text-align:left}
+.tf-qr{display:block;width:min(220px,70vw);height:auto;margin:0 auto;
+  background:var(--card);padding:var(--sp-2);border:var(--edge) solid var(--rule)}
+.tf-key{display:block;font-family:var(--mono);font-size:var(--fs-text);letter-spacing:.08em;
+  text-align:center;overflow-wrap:anywhere;user-select:all;padding:var(--sp-2);
+  background:var(--paper-2);border:var(--edge) solid var(--rule)}
+.tf-codes{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));
+  gap:var(--sp-2);margin:0;padding:var(--sp-3);list-style:none;
+  font-family:var(--mono);font-size:var(--fs-text);
+  background:var(--paper-2);border:var(--edge) solid var(--rule)}
+.tf-codes li{user-select:all;text-align:center}
+
+/* The home address (home.js): the storefront. Its own look is being
+   designed apart and will replace these rules; until then it is the kit's
+   parts, laid out here from the tokens. */
+body.sitepage{min-height:100dvh}
+body.sitepage #home{position:relative;z-index:2}
+.site-noscript{max-width:var(--measure);margin:var(--sp-6) auto;padding:0 var(--sp-4)}
+.site-top{display:flex;align-items:center;gap:var(--sp-3) var(--sp-5);flex-wrap:wrap;
+  margin-bottom:var(--sp-5);padding-bottom:var(--sp-3);border-bottom:var(--edge) solid var(--rule)}
+.site-brand{color:var(--text);text-decoration:none}
+.site-brand:hover{text-decoration:none}
+.site-brand b{font-family:var(--brush);font-size:var(--fs-title);font-weight:400;line-height:1}
+.site-nav{display:flex;gap:var(--sp-1);flex:1;flex-wrap:wrap}
+.site-pick{max-width:220px}
+.site-plans{display:grid;gap:var(--sp-4);grid-template-columns:repeat(auto-fill,minmax(260px,1fr))}
+.site-plan > .cf-card{height:100%}
+.site-plan .pad{display:grid;gap:var(--sp-3);align-content:start}
+.site-plan .cf-sub{margin:0}
+.site-sizes{margin:0;font-size:var(--fs-note);color:var(--faint)}
+.site-prices{display:grid;gap:var(--sp-1);margin:0;padding:0;list-style:none;font-size:var(--fs-text)}
+.site-prices li{display:flex;justify-content:space-between;gap:var(--sp-3)}
+.site-price{font-family:var(--num);font-weight:800;white-space:nowrap}
+.site-where{display:grid;gap:var(--sp-1)}
+.site-where .cf-sub{margin:0}
+.site-foot{display:grid;gap:var(--sp-2);margin-top:var(--sp-6);padding-top:var(--sp-4);
+  border-top:var(--edge) solid var(--rule);font-size:var(--fs-note);color:var(--faint)}
+.site-foot p{margin:0}
+.site-links{display:flex;flex-wrap:wrap;gap:var(--sp-2) var(--sp-4)}

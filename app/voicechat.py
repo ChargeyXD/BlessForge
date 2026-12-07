@@ -35,7 +35,7 @@ from typing import Any
 
 from sqlalchemy import select
 
-from app import db, engine
+from app import db, engine, wall
 from app.db.models import Server
 
 VOICE_FIRST = 24454
@@ -234,13 +234,18 @@ async def taken_ports(server_id: str) -> dict[int, str]:
         q = select(Server)
         if node is not None:
             q = q.where(Server.node_id == node)
+        mine = row.kind if row else None
         for other in (await s.execute(q)).scalars().all():
+            # Named between two of the house's servers only (app/wall.py).
+            unnamed = other.uuid != server_id and wall.label(
+                other.name, other.kind, mine) == wall.SOMEBODY
             if other.port:
-                out.setdefault(int(other.port), f"{other.name}'s game port")
+                out.setdefault(int(other.port), wall.SOMEBODY if unnamed
+                               else f"{other.name}'s game port")
             if other.uuid != server_id:
                 vp = stored_port(other)
                 if vp:
-                    out[vp] = f"{other.name}'s voice chat"
+                    out[vp] = wall.SOMEBODY if unnamed else f"{other.name}'s voice chat"
     try:
         for held in await engine.host_ports(server_id):
             port = int(held.get("port") or 0)
@@ -356,6 +361,11 @@ async def ensure(server_id: str, job: Any = None) -> dict[str, Any] | None:
     config. Called after every install and before every start. None when it
     is not installed. Never raises -- a voice config must not stop a server."""
     try:
+        if await wall.is_sold(server_id):
+            # A sold server opens the one port it was given (agent/servers.py),
+            # so there is no second port to find for its voice chat, and none
+            # is set aside in its name.
+            return None
         found = await detect(server_id)
         if not found["present"]:
             row = await _row(server_id)

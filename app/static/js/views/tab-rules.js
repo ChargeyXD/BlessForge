@@ -5,7 +5,8 @@
    Four ofuda, each one decision written down:
      * How it stops: the stop command, how long it gets to save
        before it is stopped for it, which exit codes are a clean
-       stop rather than a crash, and whether a crash restarts it.
+       stop rather than a crash, whether a crash restarts it, and
+       what is done when it is almost out of memory.
      * Starting with the machine (auto-start).
      * The server jar: Paper, Purpur and Folia follow new builds
        of the same Minecraft version, backed up first.
@@ -49,6 +50,7 @@ export async function render(ctx) {
     const codes = h('input.inp.mono', { value: (v.ignored_exits || []).join(', '),
       placeholder: '0' });
     let restart = v.crash_restart_follows_autostart ? 'follow' : v.crash_restart ? 'yes' : 'no';
+    let guard = v.memory_guard || 'warn';
     let auto = !!ctx.server.auto_start;
     const save = h('button.btn.sm.primary', { disabled: !canTune }, hl(), icon('save', 13),
       h('span', 'Save'));
@@ -60,6 +62,7 @@ export async function render(ctx) {
           stop_timeout: Number(grace.value),
           ignored_exits: codes.value.split(/[ ,]+/).filter(Boolean).map(Number),
           crash_restart: restart === 'follow' ? null : restart === 'yes',
+          memory_guard: guard === v.memory_guard_default ? null : guard,
         });
         if (auto !== !!ctx.server.auto_start) {
           await api.post(`/api/instances/${ctx.id}/autostart`, { enabled: auto });
@@ -87,6 +90,16 @@ export async function render(ctx) {
             { value: 'yes', label: 'Always restart' },
             { value: 'no', label: 'Leave it stopped' },
           ], restart, (x) => { restart = x; }, 'When it crashes')),
+        h('div.field', h('label', 'When it is almost out of memory'),
+          segmented([
+            { value: 'warn', label: 'Say so in the console' },
+            { value: 'restart', label: 'Save and restart it' },
+            { value: 'off', label: 'Do nothing' },
+          ], guard, (x) => { guard = x; }, 'When it is almost out of memory'),
+          h('div.help', 'With a few percent of its memory limit left the console says so. '
+            + 'A restart happens when almost none is left: the players are told and the '
+            + 'world is saved first. Without one, the system stops the server the moment '
+            + 'it asks for more.')),
         toggle('Start with the machine', auto, (x) => { auto = x; },
           { help: 'When the node starts (after a reboot), this server starts too.' }),
         h('div.btnrow', { style: { marginTop: '12px' } }, save))));

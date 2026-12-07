@@ -246,6 +246,9 @@ async def _load_plan(
     prefer_server_pack: bool = True,
 ) -> tuple[PackPlan, zipfile.ZipFile, dict]:
     """Get the pack archive and work out what is in it, from either source."""
+    # A process that only runs jobs learns here whether the owner has set a
+    # CurseForge key at the config address since it started.
+    await curseforge._fresh_key()
     if upload_id:
         return _load_upload_plan(job, upload_id)
     if not (mod_id and file_id):
@@ -354,13 +357,14 @@ def _load_upload_plan(job: Job, upload_id: str
             f"{len(plan.overlay_members)} override files, "
             f"loader={plan.loader or '?'} {plan.loader_version}"
         )
-        if plan.manifest_files and not config.CURSEFORGE_API_KEY:
+        if plan.manifest_files and not curseforge.api_key():
             # Nothing later in the flow can recover from this: the export
             # names its mods by CurseForge id and nothing else.
             raise RuntimeError(
                 "This export lists its mods as CurseForge project ids, so a "
-                "CurseForge API key is required to fetch them. Set "
-                "CURSEFORGE_API_KEY_B64 and restart BlessForge."
+                "CurseForge API key is required to fetch them. Set one at the "
+                "config address (Keys), or CURSEFORGE_API_KEY_B64 and restart "
+                "BlessForge."
             )
     else:
         job.log_line(

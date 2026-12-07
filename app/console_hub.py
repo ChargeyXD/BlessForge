@@ -183,8 +183,9 @@ async def _agent_socket(server_id: str):
         user={"id": "panel"}, server_uuid=server_id, node_id=drv.node_id,
         perms=["console.read"], seconds=600)
     url = drv.socket_url(server_id, token, drv.url) + "&backlog=2000"
+    extra = {"ssl": drv.tls} if drv.tls is not None and url.startswith("wss:") else {}
     return connect(url, open_timeout=10, ping_interval=20, ping_timeout=20,
-                   max_size=16 * 1024 * 1024)
+                   max_size=16 * 1024 * 1024, **extra)
 
 
 hub = Hub(_agent_socket)

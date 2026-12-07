@@ -22,7 +22,7 @@ from typing import Any, AsyncIterator
 import httpx
 from sqlalchemy import select
 
-from app import db
+from app import db, pools
 from app.db.models import Node, Server
 from app.engine.base import EngineError, power_action, required_java_major
 
@@ -35,14 +35,42 @@ _FIELD_COLUMNS = {"server_name": "name", "server_port": "port",
 def spec_of(row: Server) -> dict:
     """The desired state the agent builds a container from."""
     limits = dict(row.limits or {})
+    # A sold plan's disk is in GB (app/catalogue.py); the agent's disk
+    # watchdog reads MB (agent/containers.py limits_of). Without this a
+    # plan's disk was never held to on its machine.
+    disk_gb = limits.get("disk_gb")
+    if isinstance(disk_gb, int) and not isinstance(disk_gb, bool) and disk_gb > 0:
+        limits["disk_mb"] = disk_gb * 1024
     from app import config
     return {"uuid": row.uuid, "name": row.name, "port": row.port,
             "java_major": row.java_major, "execution_command": row.execution_command,
-            "memory_mb": int(limits.get("memory_mb") or 2048), "limits": limits,
+            # The same sum the pools count it at (pools.size_of).
+            "memory_mb": pools.size_of(limits), "limits": limits,
+            # Whose memory it draws from (app/pools.py): decided by what the
+            # server is, here, and by nothing a request or a limit can say.
+            "pool": pools.pool_of(row.kind),
             "auto_start": bool(row.auto_start),
+            # Not being paid for (app/billing.py): the machine starts it for
+            # nobody, itself included (after a crash, at boot).
+            # Held for abuse (app/abuse.py) is the same to the machine.
+            "suspended": row.suspended_at is not None or row.held_at is not None,
             # Port: automatic -- the node picks a free one at each start.
             "port_auto": bool(limits.get("port_auto")),
             "port_range": list(config.GAME_PORT_RANGE)}
+
+
+_SET_ASIDE = ("Port {port} is set aside for another server on this machine. Pick "
+              "another one, or use Port: automatic.")
+
+
+async def _set_aside(s, node_id: str, port: int) -> bool:
+    """Whether a sold server on this machine is set to this port. Such a
+    port is that server's alone, running or not: two servers on one port is
+    how the house switches between its own, and across the wall it would be
+    how one server keeps another from starting."""
+    return (await s.execute(select(Server.uuid).where(
+        Server.node_id == node_id, Server.port == int(port),
+        Server.kind == "customer").limit(1))).first() is not None
 
 
 def record_of(row: Server) -> dict:
@@ -68,17 +96,20 @@ def record_of(row: Server) -> dict:
 # second per console viewer, and building one blocks the loop for 60-100 ms.
 # Keyed by URL and token rather than kept on the AgentEngine, because
 # load_nodes() rebuilds the drivers whenever a node is registered.
-_clients: dict[tuple[str, str], tuple[asyncio.AbstractEventLoop, httpx.AsyncClient]] = {}
+_clients: dict[tuple, tuple[asyncio.AbstractEventLoop, httpx.AsyncClient]] = {}
 
 
-def _shared(url: str, header: str) -> httpx.AsyncClient:
+def _shared(url: str, header: str, tls=None) -> httpx.AsyncClient:
+    """`tls`: the panel's mutual-TLS context (app/nodetls.py) for a node
+    reached that way; None for the default checks (or plain HTTP)."""
     loop = asyncio.get_running_loop()
-    held = _clients.get((url, header))
+    key = (url, header, id(tls) if tls is not None else None)
+    held = _clients.get(key)
     if held and held[0] is loop and not held[1].is_closed:
         return held[1]
-    made = httpx.AsyncClient(base_url=url, timeout=60,
+    made = httpx.AsyncClient(base_url=url, timeout=60, verify=tls if tls is not None else True,
                              headers={"Authorization": header})
-    _clients[(url, header)] = (loop, made)
+    _clients[key] = (loop, made)
     return made
 
 
@@ -104,16 +135,19 @@ _stats: dict[str, dict] = {}
 class AgentEngine:
     name = "agent"
 
-    def __init__(self, node: Node, url: str, header: str):
+    def __init__(self, node: Node, url: str, header: str, tls=None):
         self.node_id = node.id
         self.url = url.rstrip("/")
         self.header = header
+        # The panel's mutual-TLS context when this node was given a
+        # certificate by the panel's authority (app/nodetls.py).
+        self.tls = tls
 
     # --- plumbing --------------------------------------------------------------
 
     def _client(self) -> httpx.AsyncClient:
         """This node's one long-lived client (see _shared)."""
-        return _shared(self.url, self.header)
+        return _shared(self.url, self.header, self.tls)
 
     async def _call(self, method: str, path: str, *, timeout: float = 60, **kw) -> Any:
         try:
@@ -142,6 +176,18 @@ class AgentEngine:
 
     async def _push(self, row: Server) -> None:
         await self._call("PUT", f"/v1/servers/{row.uuid}", json=spec_of(row))
+
+    # --- backups kept off the machine (app/offsite.py, agent/offsite.py) -----------
+
+    async def offsite_start(self, kind: str, body: dict) -> dict:
+        """Start a night or a drill on this machine. The body holds the
+        storage's keys: it goes to the agent and nowhere else."""
+        if kind not in ("night", "drill"):
+            raise EngineError("no such backup run", 400)
+        return await self._call("POST", f"/v1/offsite/{kind}", json=body, timeout=60)
+
+    async def offsite_job(self, job_id: str) -> dict:
+        return await self._call("GET", f"/v1/offsite/jobs/{job_id}", timeout=30)
 
     # --- servers ------------------------------------------------------------------
 
@@ -204,26 +250,71 @@ class AgentEngine:
                             mc_version: str = "", loader: str = "",
                             java_major: int | None = None,
                             server_id: str | None = None,
-                            limits: dict | None = None) -> str:
+                            limits: dict | None = None,
+                            kind: str = "personal",
+                            allowance: dict | None = None) -> str:
+        """`allowance` ({"id", "user_id"}): the customer's allowance this
+        server is made in (app/allowances.py). It is spent in the same
+        transaction that writes the server, the server is that customer's
+        from the first instant, and its port is one nobody else holds."""
+        from app import allowances
         sid = server_id or str(uuidlib.uuid4())
-        async with db.session() as s:
-            # Servers may share a port (one runs at a time; the node checks
-            # at start), so a port in use is not refused here.
-            row = Server(uuid=sid, kind="personal", node_id=self.node_id,
-                         name=name[:120], port=int(port), template=loader or "",
-                         mc_version=mc_version or "",
-                         java_major=java_major or (required_java_major(mc_version)
-                                                   if mc_version else None),
-                         limits={"memory_mb": int(memory_mb), **(limits or {})},
-                         status="installing")
-            s.add(row)
-            await s.flush()
-            spec = spec_of(row)
+        held = {"memory_mb": int(memory_mb), **(limits or {})}
+        in_use: set[int] = set()
+        if allowance is not None:
+            # What the machine says is in use right now (other apps too), so
+            # the port chosen below is not one of those. Asked before the
+            # transaction: a node that is slow to answer holds no lock.
+            try:
+                in_use = {int(p["port"]) for p in await self.host_ports("")
+                          if p.get("port")}
+            except Exception:       # noqa: BLE001 -- the start itself is the last word
+                in_use = set()
+        try:
+            async with db.session() as s:
+                # Its pool must have the room, checked with the node's row
+                # locked so two creations cannot share the last of it.
+                await pools.admit(s, node_id=self.node_id, kind=kind,
+                                  new_mb=pools.size_of(held),
+                                  allowance_id=(allowance or {}).get("id"))
+                room = None
+                if allowance is not None:
+                    room = await allowances.take(
+                        s, allowance_id=allowance["id"], user_id=allowance["user_id"],
+                        node_id=self.node_id, memory_mb=pools.size_of(held))
+                    # Room given by a plan carries the plan's other limits
+                    # (CPU, disk, backups). They are the room's, read from
+                    # its row, and win over anything that was passed in.
+                    held.update(allowances.server_limits(room))
+                    port = await allowances.free_port(s, self.node_id, in_use)
+                elif await _set_aside(s, self.node_id, int(port)):
+                    raise EngineError(_SET_ASIDE.format(port=int(port)), 409)
+                # The house's servers may share a port among themselves (one
+                # runs at a time; the node checks at start), so a port in use
+                # is not refused here. A sold server's port is never shared.
+                row = Server(uuid=sid, kind=kind, node_id=self.node_id,
+                             name=name[:120], port=int(port), template=loader or "",
+                             mc_version=mc_version or "",
+                             java_major=java_major or (required_java_major(mc_version)
+                                                       if mc_version else None),
+                             limits=held, status="installing")
+                s.add(row)
+                await s.flush()
+                if room is not None:
+                    allowances.bind(s, room, row)
+                    await s.flush()
+                spec = spec_of(row)
+        except pools.PoolError as e:
+            raise EngineError(str(e), e.status, dict(e.body)) from None
+        except allowances.AllowanceError as e:
+            raise EngineError(str(e), e.status, dict(e.body)) from None
         try:
             await self._call("PUT", f"/v1/servers/{sid}", json=spec)
         except EngineError:
-            # Nothing exists on the node, so nothing is left in the panel either.
+            # Nothing exists on the node, so nothing is left in the panel either
+            # (and an allowance it was made in is free again).
             async with db.session() as s:
+                await allowances.unbind(s, sid)
                 row = await s.get(Server, sid)
                 if row is not None:
                     await s.delete(row)
@@ -231,6 +322,7 @@ class AgentEngine:
         return sid
 
     async def delete_server(self, server_id: str, delete_files: bool = True) -> None:
+        from app import allowances
         async with db.session() as s:
             await self._row(s, server_id)
         try:
@@ -241,14 +333,34 @@ class AgentEngine:
             if e.status != 404:
                 raise
         async with db.session() as s:
+            await allowances.unbind(s, server_id)
             row = await s.get(Server, server_id)
             if row is not None:
                 await s.delete(row)
 
     async def update_server(self, server_id: str, fields: dict) -> None:
+        try:
+            spec = await self._write(server_id, fields)
+        except pools.PoolError as e:
+            raise EngineError(str(e), e.status, dict(e.body)) from None
+        await self._call("PUT", f"/v1/servers/{server_id}", json=spec)
+
+    async def _write(self, server_id: str, fields: dict) -> dict:
+        """Record the change; returns the spec to push. Nothing is written
+        if the server's pool has no room for a larger container."""
         async with db.session() as s:
             row = await self._row(s, server_id)
+            was = pools.size_of(row.limits)
             port = int(fields.get("server_port") or row.port)
+            if port != row.port:
+                # A sold server keeps the port it was made with, and nobody
+                # else's server moves onto one (app/wall.py): sharing a port
+                # is how one server stops another.
+                if row.kind == "customer":
+                    raise EngineError("This server's port is the one it was given, "
+                                      "and cannot be changed.", 409)
+                if await _set_aside(s, self.node_id, port):
+                    raise EngineError(_SET_ASIDE.format(port=port), 409)
             if fields.get("auto_start") or (row.auto_start and "server_port" in fields):
                 other = (await s.execute(select(Server).where(
                     Server.node_id == self.node_id, Server.port == port,
@@ -272,13 +384,36 @@ class AgentEngine:
                     raise EngineError(f"cannot change {key}", 400)
             if fields.get("execution_command"):
                 row.status = "ready"
+            # However the size was changed (memory_mb, or inside limits), the
+            # pool is asked about what the row now says.
+            await pools.admit(s, node_id=row.node_id or self.node_id, kind=row.kind,
+                              new_mb=pools.size_of(row.limits), server_uuid=row.uuid,
+                              old_mb=was)
             await s.flush()
-            spec = spec_of(row)
-        await self._call("PUT", f"/v1/servers/{server_id}", json=spec)
+            return spec_of(row)
 
-    async def power(self, server_id: str, action: str) -> None:
-        await self._call("POST", f"/v1/servers/{server_id}/power",
-                         json={"action": power_action(action)}, timeout=180)
+    async def power(self, server_id: str, action: str, confirm: bool = False) -> None:
+        """`confirm`: a person has been told this start takes the house pool
+        past its size and chose to start anyway. The node decides whether
+        that is allowed there (agent/pools.py)."""
+        asked = {"action": power_action(action), **({"confirm": True} if confirm else {})}
+        try:
+            await self._call("POST", f"/v1/servers/{server_id}/power", json=asked,
+                             timeout=180)
+        except EngineError as e:
+            if not (isinstance(e.body, dict) and e.body.get("suspended")):
+                raise
+            # The machine holds it suspended. Whether it is, is the record's
+            # to say (app/billing.py): if the record says it is not, the
+            # machine missed being told when the payment came. It is told
+            # now, and asked once more.
+            async with db.session() as s:
+                row = await self._row(s, server_id)
+                if row.suspended_at is not None or row.held_at is not None:
+                    raise
+                await self._push(row)
+            await self._call("POST", f"/v1/servers/{server_id}/power", json=asked,
+                             timeout=180)
         # Whatever the node said a moment ago is about to be wrong.
         held = _stats.get(self.node_id)
         if held is not None:

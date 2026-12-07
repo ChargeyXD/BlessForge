@@ -294,6 +294,7 @@ const PATHS = {
   hash: 'M5 9h14M5 15h14M10 4L8 20M16 4l-2 16',
   undo: 'M9 14L4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3',
   send: 'M21 3L10 14M21 3l-7 18-4-7-7-4z',
+  chat: 'M21 15a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2zM8 9h8M8 13h5',
   swap: 'M7 4L3 8l4 4M3 8h14M17 20l4-4-4-4M21 16H7',
   ping: 'M5 12a7 7 0 0 1 14 0M8.5 12a3.5 3.5 0 0 1 7 0M12 12h.01',
   calendar: 'M4 5h16v16H4zM4 10h16M8 3v4M16 3v4M8 14h.01M12 14h.01M16 14h.01M8 17.5h.01M12 17.5h.01',
@@ -391,13 +392,43 @@ export class ApiError extends Error {
   }
 }
 
-async function request(method, path, { body, form, signal, raw } = {}) {
+/* The request token.
+
+   The session cookie goes along with any request to this address, whoever
+   started it -- including a page on a sibling address of the same site,
+   which SameSite does not stop. So every request that changes something
+   also carries a token only a script on THIS address can read: it comes
+   back from /api/auth/session and from signing in, and the server refuses
+   a change without it (`error: "csrf"`). Kept in memory, never in storage:
+   it is worth nothing without the cookie, and it should not outlive the tab. */
+let csrf = null;
+let csrfAsked = null;
+const CHANGES = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+
+async function csrfToken() {
+  if (csrf) return csrf;
+  // One question however many requests are waiting on the answer.
+  csrfAsked ||= fetch('/api/auth/session')
+    .then((r) => r.json()).then((d) => { csrf = d?.csrf || null; })
+    .catch(() => {})
+    .finally(() => { csrfAsked = null; });
+  await csrfAsked;
+  return csrf;
+}
+
+async function request(method, path, { body, form, signal, raw } = {}, again = false) {
   const opts = { method, signal, headers: {} };
   if (form) {
     opts.body = form;
   } else if (body !== undefined) {
     opts.headers['Content-Type'] = 'application/json';
     opts.body = JSON.stringify(body);
+  }
+  // Signing in has no session to prove yet; everything else that changes
+  // something does.
+  if (CHANGES.has(method) && !path.startsWith('/api/auth/login')) {
+    const token = await csrfToken();
+    if (token) opts.headers['X-BF-CSRF'] = token;
   }
   let res;
   try {
@@ -416,7 +447,19 @@ async function request(method, path, { body, form, signal, raw } = {}) {
   if (text) {
     try { data = JSON.parse(text); } catch { data = { detail: text }; }
   }
+  if (path.startsWith('/api/auth/')) {
+    // Signing in, asking who is signed in and changing the password all
+    // answer with the token for the session as it now stands.
+    if (path === '/api/auth/logout') csrf = null;
+    else if (res.ok && data && typeof data === 'object' && 'csrf' in data) csrf = data.csrf || null;
+  }
   if (!res.ok) {
+    if (res.status === 403 && data?.error === 'csrf' && !again) {
+      // The session changed under this tab (signed in again in another
+      // one). Ask for the token that goes with it and send the request once more.
+      csrf = null;
+      return request(method, path, { body, form, signal, raw }, true);
+    }
     const detail = data && (data.detail || data.error || data.message);
     throw new ApiError(
       typeof detail === 'string' ? detail : `${res.status} ${res.statusText}`,
@@ -1056,9 +1099,21 @@ export function bar(percent, kind = '') {
   }, h('i', { style: { width: `${pct}%` } }));
 }
 
+/* A labelled control. The label is tied to the control it names, so a
+   click on the words puts the caret in the box and a screen reader says
+   what the box is for. */
+let fieldIds = 0;
+
 export function field(label, control, help, error) {
+  const name = h('label', label);
+  const CONTROLS = 'input,select,textarea';
+  const target = control?.matches?.(CONTROLS) ? control : control?.querySelector?.(CONTROLS);
+  if (target) {
+    if (!target.id) target.id = `field-${++fieldIds}`;
+    name.htmlFor = target.id;
+  }
   return h(`div.field${error ? '.bad' : ''}`,
-    h('label', label), control,
+    name, control,
     help && h('div.help', help),
     error && h('div.err', { role: 'alert' }, error));
 }

@@ -32,6 +32,7 @@ fleet-state.json
 *.db
 *.db-wal
 *.db-shm
+*.db.migrate.lock
 *.imported
 deploy/control-plane/.env
 deploy/control-plane/data/

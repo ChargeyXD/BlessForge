@@ -1,4 +1,4 @@
-FROM python:3.12-slim
+FROM python:3.12-slim-trixie
 
 LABEL org.opencontainers.image.title="BlessForge" \
       org.opencontainers.image.description="A Minecraft server panel: install CurseForge modpacks or your own exports, then manage mods, configs, performance and startup problems." \
@@ -25,9 +25,14 @@ ENV PYTHONUNBUFFERED=1 \
 
 WORKDIR /app
 
-# curl for healthcheck + ca-certificates for secure outbound API calls (CurseForge/Modrinth/nodes)
+# curl for healthcheck + ca-certificates for secure outbound API calls (CurseForge/Modrinth/nodes).
+# restic and the Postgres client for the backups kept off the machine
+# (app/offsite.py): pg_dump copies the database, pg_restore puts a copy back
+# in the monthly drill. The image pins Debian 13 (trixie), whose client is
+# 17: a pg_dump older than the database cannot copy it, and the bundled one
+# is 16. restic also backs up the bundled agent's servers from here.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends curl ca-certificates \
+ && apt-get install -y --no-install-recommends curl ca-certificates restic postgresql-client \
  && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt .
@@ -73,4 +78,9 @@ HEALTHCHECK --interval=20s --timeout=4s --start-period=10s --retries=3 \
   CMD curl -fsS "http://127.0.0.1:${PORT:-8710}/api/healthz" > /dev/null || exit 1
 
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
-CMD ["sh", "-c", "exec uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8710} --proxy-headers --forwarded-allow-ips='*'"]
+# --no-proxy-headers on purpose. X-Forwarded-For, -Proto and -Host are
+# things anybody can send; which of them to believe is decided in one place,
+# app/surfaces.py, from TRUSTED_PROXIES. Letting uvicorn rewrite the peer
+# address first (it did, for every sender) would hand the app a "client" the
+# sender chose, and with it the audit log and the right to name the address.
+CMD ["sh", "-c", "exec uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8710} --no-proxy-headers"]

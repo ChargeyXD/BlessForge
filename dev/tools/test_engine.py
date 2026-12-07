@@ -82,6 +82,18 @@ async def main():
         raise RuntimeError("offline test")
     loaders._json = offline
 
+    # A start asks whether the server is being paid for (app/billing.py), and
+    # only a server on a real machine has a record that could say no. The
+    # mock engine writes none and this suite has no database: a start here
+    # that looked one up would fail wherever the default path is not writable.
+    from app import allowances
+    asked_paid: list = []
+
+    async def never_asked(server_id):
+        asked_paid.append(server_id)
+        return False
+    allowances.suspended = never_asked
+
     # --- the router ---------------------------------------------------------
     a, b = MockEngine(seed=False, node="a"), MockEngine(seed=False, node="b")
     check("the mock implements the whole ServerEngine protocol",
@@ -395,6 +407,10 @@ async def main():
               and "heap = ram_max" in source)
     finally:
         os.environ.pop("HOST_RAM_GB", None)
+
+    check("no start on the mock engine asked the database whether the server is paid "
+          "for: only a server on a real machine can be suspended", not asked_paid,
+          len(asked_paid))
 
     passed = sum(results)
     print(f"\n{passed}/{len(results)} checks passed")

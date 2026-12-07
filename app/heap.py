@@ -42,6 +42,12 @@ Under a cap nothing grows the container on its own. An OOM kill there means
 the JVM needs more room around its heap than it was left, so repair lowers
 the heap a step (`shrink_for_oom`) -- the heap is BlessForge's number in
 that mode, and the cap is the person's.
+
+A sold server is always under a cap: its total is what was bought, to the
+megabyte, and nothing adds to it. What is written here for one is only the
+first answer. Its node sets the heap again at every start -- for the mods
+in its folder then, and for what its kills have taught -- and restarts it
+before the kernel has to (agent/memory.py).
 """
 from __future__ import annotations
 
@@ -125,9 +131,17 @@ def plan(heap_mb: int, mods: int, host: dict) -> dict:
             "warnings": warnings(memory, host)}
 
 
+def sold(server: dict) -> bool:
+    """A customer's server. Its total is what was bought: it comes out of the
+    commercial pool (app/pools.py), and nothing but a change to what was
+    bought moves it -- not a heap somebody typed, and not repair."""
+    return server.get("kind") == "customer"
+
+
 def capped(server: dict) -> bool:
-    """Whether a person fixed this server's total memory (the heap follows)."""
-    return bool((server.get("limits") or {}).get("memory_cap"))
+    """Whether this server's total memory is fixed (the heap follows): a
+    person fixed it, or it is a sold server's."""
+    return bool((server.get("limits") or {}).get("memory_cap")) or sold(server)
 
 
 def check_total(total_mb: int, host: dict) -> None:
@@ -165,7 +179,7 @@ async def resize(server_id: str, heap_mb: int, *, by_user: bool,
     host = host if host is not None else await specs.host_for(server_id)
     mods = mods if mods is not None else await mod_count(server_id)
     server = await engine.get_server(server_id)
-    if capped(server) and not by_user:
+    if capped(server) and (sold(server) or not by_user):
         cap_mb = int(server.get("memory_mb") or 0)
         limits = {**(server.get("limits") or {}), "heap_mb": int(heap_mb),
                   "heap_set_by_user": False}
@@ -241,10 +255,13 @@ def reading(server: dict, stats: dict) -> dict:
     used = stats.get("heap_used")
     if not stats.get("running") or used is None:
         return out
-    # The ceiling is -Xmx, which the record carries; a server whose heap was
-    # set by hand in a file BlessForge never wrote falls back to what the JVM
-    # had committed at that collection (with -Xms equal to -Xmx, the same).
-    top = int(limits.get("heap_mb") or 0) * 1024 * 1024 or stats.get("heap_committed")
+    # The ceiling is -Xmx. A sold server's is set by its node at every start
+    # (agent/memory.py), which then says what it was; otherwise the record
+    # carries it; a server whose heap was set by hand in a file BlessForge
+    # never wrote falls back to what the JVM had committed at that
+    # collection (with -Xms equal to -Xmx, the same).
+    top = (stats.get("heap_max") or int(limits.get("heap_mb") or 0) * 1024 * 1024
+           or stats.get("heap_committed"))
     out.update(heap_used=int(used), heap_at=stats.get("heap_at"), kind="heap")
     if top:
         top = max(int(top), int(used))
@@ -258,7 +275,7 @@ def describe(server: dict) -> dict:
     limits = server.get("limits") or {}
     memory_mb = int(server.get("memory_mb") or limits.get("memory_mb") or 0)
     heap_mb = int(limits.get("heap_mb") or 0)
-    mode = ("total" if limits.get("memory_cap")
+    mode = ("total" if capped(server)
             else "heap" if limits.get("heap_set_by_user") else "auto")
     return {"mode": mode, "memory_mb": memory_mb, "heap_mb": heap_mb or None}
 
@@ -318,6 +335,19 @@ async def grow_for_oom(server_id: str, heap_mb: int, mods: int) -> tuple[int | N
     grown = max(grown, specs.container_memory_mb(heap_mb / 1024, mods))
     if total:
         grown = min(grown, total)
+    # ...and never past the pool its memory comes from (app/pools.py): repair
+    # works alone, and must not be how one side's server ends up holding the
+    # other side's memory.
+    # (Only a server on a node has a pool; the in-memory engine has neither.)
+    from app import pools
+    pool_mb = await pools.ceiling(server_id) if await engine.node_of(server_id) else None
+    if pool_mb is not None and grown > pool_mb:
+        if pool_mb < limit + GROW_MIN_MB // 2:
+            return None, (f"the server was killed for memory in a {limit} MB container, "
+                          f"and the memory this machine sets aside for servers like it "
+                          f"has {pool_mb} MB for this one -- no more to give. Lower the "
+                          "heap (Tune), run fewer mods, or give its pool more in config")
+        grown = pool_mb
     # Repair grows a container on its own, so it only grows into memory that
     # is free right now (the killed server's own is free again by then),
     # keeping some back for everything else. "Up to the machine's total"
@@ -341,5 +371,11 @@ async def grow_for_oom(server_id: str, heap_mb: int, mods: int) -> tuple[int | N
                           "Stop something else and boot it again, lower the heap (Tune), "
                           "or run fewer mods")
     limits = {**(server.get("limits") or {}), "memory_mb": grown}
-    await engine.update_server(server_id, {"memory_mb": grown, "limits": limits})
+    try:
+        await engine.update_server(server_id, {"memory_mb": grown, "limits": limits})
+    except engine.EngineError as e:
+        if e.status == 409 and isinstance(e.body, dict) and e.body.get("pool"):
+            # Its pool filled between the look above and the write.
+            return None, str(e)
+        raise
     return grown, ""

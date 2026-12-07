@@ -17,6 +17,7 @@ import {
 import { run } from '../jobs.js';
 import { state, refreshHealth, topActions, engineLabel } from '../app.js';
 import { session, isAdmin } from '../auth.js';
+import { twoFactorPanel } from '../twofactor.js';
 
 export async function render() {
   return build('you');
@@ -76,6 +77,10 @@ async function build(which = 'you') {
             'Forgotten your password, or need to reach another server? '
             + 'An admin can sort both out — there is no self-service reset '
             + 'here on purpose.'))),
+
+      // A second step at sign-in (twofactor.js). An API token cannot turn it
+      // on or off, so a token's session is not offered it.
+      twoFactor: () => (session.user?.via_token ? null : twoFactorPanel()),
 
       role: () => h('div.panel',
         h('header', icon('shield', 15), h('h3', 'What you may do')),
@@ -228,7 +233,7 @@ async function build(which = 'you') {
     };
 
     const layouts = {
-      you: [['account', 'role'], ['tokens'], ['appearance', 'gateLink']],
+      you: [['account', 'role'], ['twoFactor'], ['tokens'], ['appearance', 'gateLink']],
       connections: [['connections']],
       assistant: [['assistant']],
       upkeep: [['cache', 'updates'], ['decisions']],

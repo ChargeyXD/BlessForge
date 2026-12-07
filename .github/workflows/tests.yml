@@ -1,0 +1,532 @@
+name: Tests
+
+# Every branch and every pull request, and -- called from docker-publish.yml --
+# before any image is published: an image is never built from a commit whose
+# tests fail.
+#
+# What runs is dev/tools/run_all_tests.py: every offline suite, the suites
+# that start a real server and talk to it over HTTP, and the front-end
+# checks. Nothing here needs a secret, a node or the network beyond
+# installing the dependencies.
+#
+# The third job is the public install for real: the image built from this
+# commit, the compose overlay and the Caddyfile in deploy/doors, Postgres,
+# Redis and the node agent, walked from the outside by deploy/doors/check.py.
+# The suites cannot see a wrong network alias or a Caddyfile that does not
+# parse; this can.
+#
+# The fourth is the RAM pools on a real kernel: deploy/pools/install.sh run
+# as root, the agent's own code setting a split and starting containers that
+# really take memory, and Linux made to choose who gives way
+# (dev/tools/live_pools.py). A stand-in cannot say whether systemd runs the
+# unit, whether Docker takes the container, or who the kernel stops.
+#
+# The fifth is sold servers on a real machine: deploy/net/install.sh run as
+# root, two customers' servers and one of the house's started by the agent's
+# own code, and each customer's container trying to reach the machine, the
+# other customer and the house from inside (dev/tools/live_soldnet.py). Only
+# a real kernel can say whether a packet was dropped. The same job then runs
+# a customer's whole first day as one piece (dev/tools/live_customer.py): a
+# new install, mail over SMTP, a sign-up, room given by the owner, and a real
+# Paper server downloaded, booted and looked at from inside and from outside.
+# Between the two it does to a sold server what a heavy modpack does
+# (dev/tools/live_memory.py): takes its memory to the edge, and over it. Only
+# a real kernel can say what Docker's memory reading holds and who is killed.
+
+on:
+  push:
+    # main is covered by the publish workflow's call; running here too would
+    # only do it twice.
+    branches-ignore: [ "main" ]
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  offline:
+    name: All suites (SQLite)
+    # A pull request from a branch of this repository already ran on its push.
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # The version the image runs (Dockerfile: python:3.12-slim).
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            agent/requirements.txt
+            dev/requirements-test.txt
+
+      # check_frontend.py parses every module with node.
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install dependencies
+        run: >-
+          pip install -r requirements.txt -r agent/requirements.txt
+          -r dev/requirements-test.txt
+
+      # restic for the backups kept off the machine (dev/tools/test_offsite.py).
+      - name: Install restic
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends restic
+
+      - name: Run every suite
+        run: python dev/tools/run_all_tests.py
+
+  postgres:
+    name: Database suites (Postgres)
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      # What a real install runs on. Accounts, sessions and the migrations
+      # behave differently enough from SQLite (row locks, table locks, types)
+      # that passing on one says little about the other.
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: bf
+          POSTGRES_PASSWORD: bf-tests-only
+          POSTGRES_DB: bftest
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U bf -d bftest"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      # A database that exists only for this job: the suites drop everything
+      # in it before each run.
+      TEST_DATABASE_URL: postgresql+asyncpg://bf:bf-tests-only@127.0.0.1:5432/bftest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            agent/requirements.txt
+            dev/requirements-test.txt
+
+      - name: Install dependencies
+        run: >-
+          pip install -r requirements.txt -r agent/requirements.txt
+          -r dev/requirements-test.txt
+
+      # restic, and pg_dump and pg_restore of the database's own version, for
+      # the backups kept off the machine and their drill (test_offsite.py).
+      - name: Install restic and the Postgres client
+        run: >-
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends
+          restic postgresql-client
+
+      - name: Run the database suites
+        run: python dev/tools/run_all_tests.py --database
+
+  live:
+    name: Six addresses, live (Docker)
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      COMPOSE: >-
+        docker compose --env-file deploy/doors/.env
+        -f docker-compose.yml -f deploy/doors/docker-compose.yml
+      # $BOX is this machine's own address (set in the first step). Not
+      # 127.0.0.1: Docker's proxy carries that in from the edge network's
+      # gateway, and the private names never answer the gateway.
+      CHECK: python3 deploy/doors/check.py --domain bf.test --insecure
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # The address this machine uses on its own network. Nothing is sent.
+      - name: Find this machine's own address
+        run: |
+          box=$(ip -4 route get 192.0.2.1 | grep -oE 'src [0-9.]+' | cut -d' ' -f2)
+          test -n "$box" || { echo "no address found"; ip -4 addr; exit 1; }
+          echo "BOX=$box" >> "$GITHUB_ENV"
+
+      # Under the name the compose file asks for, so nothing is pulled.
+      - name: Build the image from this commit
+        run: docker build -t ghcr.io/chargeyxd/blessforge:latest .
+
+      - name: The Caddyfile parses, with and without a certificate email
+        run: |
+          for line in "" "email ops@example.org"; do
+            docker run --rm -e BF_DOMAIN=bf.test -e "BF_ACME_LINE=$line" \
+              -v "$PWD/deploy/doors/Caddyfile:/etc/caddy/Caddyfile:ro" \
+              caddy:2 caddy validate --config /etc/caddy/Caddyfile
+          done
+
+      # Made-up names, Caddy's own certificates, a secret that dies with the job.
+      - name: Start a new six-address install
+        run: |
+          printf 'BF_DOMAIN=bf.test\nBF_TLS=tls internal\nBLESSFORGE_SECRET=%s\n' \
+            "$(openssl rand -hex 32)" > deploy/doors/.env
+          $COMPOSE up -d --wait --wait-timeout 300
+
+      - name: Walk the first run, from the setup code to an owner with two-factor
+        run: |
+          code=$(docker logs blessforge 2>&1 | grep -A3 "setup code" \
+                 | grep -oE "[a-z2-7]{5}(-[a-z2-7]{5}){3}" | head -1)
+          test -n "$code" || { echo "no setup code in the log"; exit 1; }
+          $CHECK --ip "$BOX" --new-install-code "$code" --throwaway
+
+      - name: The same install again, now that it is open
+        run: $CHECK --ip "$BOX"
+
+      # Found on a real machine: with the ports published on every address,
+      # Docker's proxy carried IPv6 visitors in from the edge network's own
+      # gateway, which the default "private" networks include, and the four
+      # private names answered them. Two things now stand in the way, and each
+      # is checked by itself: nothing is published over IPv6, and whatever the
+      # proxy does hand over (127.0.0.1 here) is not let in to a private name,
+      # while the public names still answer it.
+      - name: What Docker's own proxy carries in never reaches a private name
+        run: |
+          if curl -ksS -o /dev/null --connect-timeout 5 \
+               --resolve "config.bf.test:443:[::1]" https://config.bf.test/; then
+            echo "the front doors answer over IPv6"; exit 1
+          fi
+          $CHECK --ip 127.0.0.1 --outside
+
+      # A range this machine is not in: the four private names must then
+      # answer nothing, and the public ones must not notice.
+      - name: The private names are shut to a network that is not listed
+        run: |
+          BF_PANEL_NETWORKS=192.0.2.0/24 BF_STAFF_NETWORKS=192.0.2.0/24 $COMPOSE up -d caddy
+          sleep 5
+          $CHECK --ip "$BOX" --outside
+
+      - name: What the containers said, if any of that failed
+        if: failure()
+        run: $COMPOSE logs --no-color --tail 80
+
+  pools:
+    name: RAM pools, live (systemd, cgroup v2)
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      # The agent's state folder for this job. Not under /tmp: the root unit
+      # that reads it has a /tmp of its own.
+      STATE: /srv/bf-pools/state
+      HOUSE: /sys/fs/cgroup/blessforge.slice/blessforge-house.slice
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            agent/requirements.txt
+            dev/requirements-test.txt
+
+      - name: Install dependencies
+        run: >-
+          pip install -r requirements.txt -r agent/requirements.txt
+          -r dev/requirements-test.txt
+
+      - name: What this machine is
+        run: |
+          docker info --format 'docker {{.ServerVersion}}: cgroup v{{.CgroupVersion}}, {{.CgroupDriver}} driver'
+          systemctl --version | head -1
+          stat -fc 'cgroup filesystem: %T' /sys/fs/cgroup
+          free -m
+
+      # Docker's own choice on a systemd machine with cgroup v2. Made so here
+      # if a runner image ever ships otherwise, so this job keeps testing the
+      # pools and not the runner.
+      - name: Docker arranges its cgroups through systemd
+        run: |
+          if [ "$(docker info --format '{{.CgroupDriver}}')" != systemd ]; then
+            sudo python3 - <<'PY'
+          import json, pathlib
+          path = pathlib.Path("/etc/docker/daemon.json")
+          conf = json.loads(path.read_text()) if path.exists() else {}
+          conf["exec-opts"] = [o for o in conf.get("exec-opts", [])
+                               if not o.startswith("native.cgroupdriver=")]
+          conf["exec-opts"].append("native.cgroupdriver=systemd")
+          path.write_text(json.dumps(conf, indent=2))
+          PY
+            sudo systemctl restart docker
+          fi
+          test "$(docker info --format '{{.CgroupDriver}}')" = systemd
+          test "$(docker info --format '{{.CgroupVersion}}')" = 2
+
+      - name: The installer shows what it would do, and changes nothing without root
+        run: |
+          sudo install -d -o "$(id -u)" -g "$(id -g)" /srv/bf-pools "$STATE"
+          sh deploy/pools/install.sh --show --state "$STATE" | grep -E '^# ----|^(ExecStart|PathChanged)='
+          if sh deploy/pools/install.sh --state "$STATE"; then
+            echo "it installed without root"; exit 1
+          fi
+          test ! -e /usr/local/sbin/blessforge-pools
+
+      - name: Install the pool groups (the one step that needs root)
+        run: sudo sh deploy/pools/install.sh --state "$STATE"
+
+      - name: Installing again is the same as once
+        run: |
+          sudo sh deploy/pools/install.sh --state "$STATE"
+          systemctl is-active blessforge-pools.path blessforge-pools.timer
+
+      # This job starts sold servers, and the agent starts none until the
+      # network they run on is walled in (the "Sold servers, live" job is
+      # where that wall itself is tried).
+      - name: Wall in the sold servers' network, as a machine that sells has
+        run: |
+          command -v nft >/dev/null || { sudo apt-get update -q && sudo apt-get install -y -q nftables; }
+          sudo sh deploy/net/install.sh
+
+      # Under the name the agent asks for, so nothing is pulled.
+      - name: Build the server runtime image from this commit
+        run: >-
+          docker build --build-arg JAVA=21
+          -t ghcr.io/chargeyxd/blessforge-runtime:java21 agent/images
+
+      - name: Split, start, squeeze - the kernel holds the two pools apart
+        run: python dev/tools/live_pools.py --state "$STATE"
+
+      # The real unit, as root, given a file the agent would never write.
+      - name: A file that is not the agent's changes nothing, and runs nothing
+        run: |
+          wait_for() { for _ in $(seq 100); do "$@" && return 0; sleep 0.2; done; return 1; }
+          printf 'configured=1\nhouse_mb=512\ncommercial_mb=512\nno_swap=1\nhouse_cpu_weight=100\ncommercial_cpu_weight=200\nend=1\n' > "$STATE/pools.env"
+          house_is() { test "$(cat "$HOUSE/memory.max")" = "$1"; }
+          wait_for house_is 536870912
+          printf 'configured=1\nhouse_mb=1024; touch /srv/bf-pools/owned\ncommercial_mb=512\nno_swap=1\nhouse_cpu_weight=100\ncommercial_cpu_weight=200\nend=1\n' > "$STATE/pools.env"
+          wait_for systemctl is-failed -q blessforge-pools.service
+          house_is 536870912
+          test ! -e /srv/bf-pools/owned
+          sudo journalctl -u blessforge-pools.service --no-pager -n 20 | tee /tmp/journal.txt
+          grep -q "not in the form the agent writes" /tmp/journal.txt
+          if grep -q "touch" /tmp/journal.txt; then echo "the refused line was printed"; exit 1; fi
+
+      - name: Taking it out again leaves nothing behind
+        run: |
+          sudo sh deploy/net/install.sh --remove
+          sudo sh deploy/pools/install.sh --remove
+          test ! -e /usr/local/sbin/blessforge-pools
+          test -z "$(ls /etc/systemd/system | grep blessforge || true)"
+          test ! -d /etc/systemd/system.control/blessforge-house.slice.d
+          test ! -d /etc/systemd/system.control/blessforge-commercial.slice.d
+          if systemctl is-active -q blessforge-pools.path; then echo "still watching"; exit 1; fi
+
+      - name: What systemd and Docker said, if any of that failed
+        if: failure()
+        run: |
+          sudo systemctl status --no-pager blessforge-net.service blessforge-net.timer || true
+          sudo nft list table inet blessforge_sold || true
+          sudo systemctl status --no-pager blessforge-pools.service blessforge-pools.path \
+            blessforge-pools.timer blessforge-house.slice blessforge-commercial.slice || true
+          sudo journalctl --no-pager -n 120 -u blessforge-pools.service -u blessforge-pools.path || true
+          /usr/local/sbin/blessforge-pools show || true
+          cat "$STATE/pools.env" || true
+          docker ps -a || true
+          sudo dmesg | tail -40 || true
+
+  soldnet:
+    name: Sold servers, live (Docker, nftables)
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      BASE: /srv/bf-net
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            agent/requirements.txt
+            dev/requirements-test.txt
+
+      - name: Install dependencies
+        run: >-
+          pip install -r requirements.txt -r agent/requirements.txt
+          -r dev/requirements-test.txt
+
+      - name: What this machine is
+        run: |
+          command -v nft >/dev/null || { sudo apt-get update -q && sudo apt-get install -y -q nftables; }
+          docker version --format 'docker {{.Server.Version}}'
+          docker info 2>/dev/null | grep -iE 'firewall|cgroup|iptables' || true
+          nft --version
+          systemctl --version | head -1
+          uname -r
+          sudo nft list tables
+
+      - name: The installer shows what it would do, and changes nothing without root
+        run: |
+          sh deploy/net/install.sh --show | grep -E '^# ----|^(ExecStart|CapabilityBoundingSet|OnUnitActiveSec)='
+          if sh deploy/net/install.sh; then
+            echo "it installed without root"; exit 1
+          fi
+          test ! -e /usr/local/sbin/blessforge-net
+          if sudo nft list table inet blessforge_sold >/dev/null 2>&1; then
+            echo "a table was loaded without root"; exit 1
+          fi
+
+      # What else is in the kernel's firewall before, to compare with after.
+      - name: Install the firewall table (the one step that needs root)
+        run: |
+          sudo nft list tables | sort > /tmp/tables.before
+          sudo sh deploy/net/install.sh
+          sudo nft list tables | sort > /tmp/tables.after
+
+      - name: It added its own tables and touched no other
+        run: |
+          comm -13 /tmp/tables.before /tmp/tables.after | tee /tmp/tables.new
+          test -z "$(comm -23 /tmp/tables.before /tmp/tables.after)"
+          grep -qx 'table inet blessforge_sold' /tmp/tables.new
+          test -z "$(grep -v 'blessforge_sold$' /tmp/tables.new || true)"
+
+      - name: Installing again is the same as once
+        run: |
+          sudo sh deploy/net/install.sh
+          systemctl is-active blessforge-net.timer
+          systemctl is-enabled blessforge-net.service
+          sudo nft list table inet blessforge_sold | head -5
+
+      # Under the name the agent asks for, so nothing is pulled.
+      - name: Build the server runtime image from this commit
+        run: >-
+          docker build --build-arg JAVA=21
+          -t ghcr.io/chargeyxd/blessforge-runtime:java21 agent/images
+
+      - name: Two customers and the house - each customer's container tries to get out
+        run: |
+          sudo install -d -o "$(id -u)" -g "$(id -g)" "$BASE"
+          python dev/tools/live_soldnet.py --base "$BASE" --systemd
+
+      - name: A sold server at the edge of its memory - warned, restarted, killed, back
+        run: python dev/tools/live_memory.py --base "$BASE/memory"
+
+      # The panel and the agent as two real processes, from an empty database.
+      - name: A customer's first day as one run - from sign-up to a real Paper server
+        run: python dev/tools/live_customer.py --base "$BASE/customer"
+
+      - name: Taking it out again leaves nothing behind
+        run: |
+          sudo sh deploy/net/install.sh --remove
+          test ! -e /usr/local/sbin/blessforge-net
+          test -z "$(ls /etc/systemd/system | grep blessforge-net || true)"
+          if systemctl is-active -q blessforge-net.timer; then echo "still running"; exit 1; fi
+          if sudo nft list tables | grep -q blessforge_sold; then
+            echo "a table is still loaded"; exit 1
+          fi
+
+      - name: What systemd, the firewall and Docker said, if any of that failed
+        if: failure()
+        run: |
+          sudo systemctl status --no-pager blessforge-net.service blessforge-net.timer || true
+          sudo journalctl --no-pager -n 80 -u blessforge-net.service -u blessforge-net.timer || true
+          sudo nft list ruleset || true
+          docker ps -a || true
+          docker network inspect blessforge-sold || true
+          sudo dmesg | tail -40 || true
+
+  quotas:
+    name: Disk limits, live (XFS and ext4 quotas)
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            agent/requirements.txt
+            dev/requirements-test.txt
+
+      - name: Install dependencies
+        run: >-
+          pip install -r requirements.txt -r agent/requirements.txt
+          -r dev/requirements-test.txt
+
+      - name: The filesystem tools
+        run: |
+          sudo apt-get install -y -q xfsprogs e2fsprogs >/dev/null
+          uname -r
+          docker info --format 'docker {{.ServerVersion}}, seccomp: {{.SecurityOptions}}'
+
+      # Root: it mounts two loop filesystems and sets quotas on them.
+      - name: XFS and ext4 keep each server to its disk, and a container cannot step out
+        run: sudo -E env PATH="$PATH" python dev/tools/live_quotas.py --base /srv/bf-quota
+
+      - name: What the kernel said, if any of that failed
+        if: failure()
+        run: |
+          mount | grep bf-quota || true
+          sudo dmesg | tail -40 || true
+
+  # Published advisories against the pinned Python dependencies of the panel
+  # and the node agent (pip-audit, over the OSV and PyPI databases). A new
+  # advisory fails this job alone: the fix is a version bump in the
+  # requirements file it names.
+  audit:
+    name: Known vulnerabilities (pip-audit)
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install pip-audit
+        run: pip install pip-audit
+      - name: The panel's dependencies
+        run: pip-audit --progress-spinner off -r requirements.txt
+      - name: The node agent's dependencies
+        if: success() || failure()
+        run: pip-audit --progress-spinner off -r agent/requirements.txt

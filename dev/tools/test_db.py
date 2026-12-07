@@ -277,6 +277,234 @@ async def main():
           wp("postgresql+asyncpg://u:keep@h/d", "") == "postgresql+asyncpg://u:keep@h/d"
           and wp("sqlite+aiosqlite:///x.db", "pw") == "sqlite+aiosqlite:///x.db")
 
+    # --- 4. the upgrade that added the front doors (0004) --------------------------
+    # An install from before the doors: accounts and sessions, no owner. After
+    # the upgrade somebody must be able to open the config address, every
+    # account is the house's, and nobody is signed out.
+    from alembic import command
+    from sqlalchemy import text as _t
+    from sqlalchemy.ext.asyncio import create_async_engine as _engine
+    await db.dispose()
+    if _dbtest.label() == "postgres":
+        old_url = url
+        wipe = _engine(old_url)
+        async with wipe.begin() as conn:
+            await conn.execute(_t("DROP SCHEMA public CASCADE"))
+            await conn.execute(_t("CREATE SCHEMA public"))
+        await wipe.dispose()
+    else:
+        old_url = f"sqlite+aiosqlite:///{(_dbtest.TMP / 'before-doors.db').as_posix()}"
+    eng = _engine(old_url)
+
+    def _to(rev):
+        return lambda connection: command.upgrade(db._alembic_config(connection), rev)
+
+    import datetime as _dt
+    import sqlalchemy as _sa
+
+    def row(table, **given):
+        """A row for a table as it stands right now, whatever columns that
+        is: every required column gets a plain value of its type."""
+        out = {}
+        for col in table.columns:
+            t = col.type
+            # A timestamp is always given: its server default is now(),
+            # which SQLite cannot evaluate (the app never relies on it).
+            if col.name in given or col.nullable \
+                    or (col.server_default is not None and not isinstance(t, _sa.DateTime)) \
+                    or (col.primary_key and col.autoincrement is not False
+                        and isinstance(t, _sa.Integer)):
+                continue
+            out[col.name] = (False if isinstance(t, _sa.Boolean)
+                             else 0 if isinstance(t, (_sa.Integer, _sa.Float))
+                             else _dt.datetime.now(_dt.timezone.utc) if isinstance(t, _sa.DateTime)
+                             else {} if isinstance(t, _sa.JSON) else "")
+        return {**out, **given}
+
+    def _seed(connection):
+        """Rows in the tables as revision 0003 left them."""
+        command.upgrade(db._alembic_config(connection), "0003")
+        meta = _sa.MetaData()
+        meta.reflect(connection, only=["users", "sessions", "nodes", "audit_log", "plans",
+                                       "plan_prices", "coupons", "announcements",
+                                       "webhook_events"])
+        users, sessions = meta.tables["users"], meta.tables["sessions"]
+        nodes, audit_log = meta.tables["nodes"], meta.tables["audit_log"]
+
+        for name, role, disabled in (("gone", "admin", True), ("boss", "admin", False),
+                                     ("later", "admin", False), ("friend", "member", False)):
+            connection.execute(users.insert().values(**row(
+                users, username=name, role=role, disabled=disabled)))
+        boss = connection.execute(_sa.select(users.c.id)
+                                  .where(users.c.username == "boss")).scalar()
+        connection.execute(sessions.insert().values(**row(
+            sessions, token_sha256="h" * 64, user_id=boss)))
+        # A machine from before RAM pools (0005). Its size columns have been
+        # there since 0001 and nothing read them, so they may hold anything.
+        connection.execute(nodes.insert().values(**row(
+            nodes, id="old-box", fqdn="old-box.test", token_id="tid-old",
+            house_reserve_ram_mb=4096, reserved_ram_mb=1)))
+        # Something the log already holds, from before it knew about doors (0006).
+        connection.execute(audit_log.insert().values(**row(
+            audit_log, actor="boss", action="server.start")))
+        # A catalogue somebody filled in by hand before there was a screen
+        # for it (0007): the tables have been there since the first migration.
+        plans, prices = meta.tables["plans"], meta.tables["plan_prices"]
+        connection.execute(plans.insert().values(**row(
+            plans, code="old-plan", name="Old plan", ram_mb=2048, disk_gb=10)))
+        plan = connection.execute(_sa.select(plans.c.id)).scalar()
+        connection.execute(prices.insert().values(**row(
+            prices, plan_id=plan, currency="usd", term="month", amount_minor=123, active=True)))
+        connection.execute(meta.tables["coupons"].insert().values(**row(
+            meta.tables["coupons"], code="OLD", kind="percent", value=10, active=True)))
+        connection.execute(meta.tables["announcements"].insert().values(**row(
+            meta.tables["announcements"], scope="panel", text="An old notice")))
+        # A notice from a payment provider as the first migration kept one:
+        # seen, and nothing more (0009). Nothing ever wrote one, but the table
+        # was there to be written to.
+        connection.execute(meta.tables["webhook_events"].insert().values(**row(
+            meta.tables["webhook_events"], provider="stripe", event_id="evt_old",
+            type="invoice.paid")))
+        return ({c.name for c in users.columns} | {f"nodes.{c.name}" for c in nodes.columns}
+                | {f"audit_log.{c.name}" for c in audit_log.columns}
+                | {f"sessions.{c.name}" for c in sessions.columns}
+                | {f"plan_prices.{c.name}" for c in prices.columns})
+
+    def _room(connection):
+        """Room given to a customer as revision 0006 left it: sized by hand."""
+        command.upgrade(db._alembic_config(connection), "0006")
+        meta = _sa.MetaData()
+        meta.reflect(connection, only=["users", "allowances"])
+        users, allowances = meta.tables["users"], meta.tables["allowances"]
+        empty = {t for t in ("account_tokens", "outbound_mail", "throttles", "allowances")
+                 if connection.execute(_sa.text(f"SELECT count(*) FROM {t}")).scalar() == 0}
+        connection.execute(users.insert().values(**row(
+            users, username="c-old", role="customer", realm="customer",
+            email="old@example.com")))
+        who = connection.execute(_sa.select(users.c.id)
+                                 .where(users.c.username == "c-old")).scalar()
+        connection.execute(allowances.insert().values(**row(
+            allowances, user_id=who, node_id="old-box", memory_mb=2048, note="by hand")))
+        return {c.name for c in allowances.columns}, empty
+
+    async with eng.begin() as conn:
+        cols = await conn.run_sync(_seed)
+    check("before the upgrade there is no owner column", "owner" not in cols, sorted(cols))
+    async with eng.begin() as conn:
+        room_cols, made = await conn.run_sync(_room)
+    async with eng.begin() as conn:
+        await conn.run_sync(_to("head"))
+        rows = {r[0]: r for r in (await conn.execute(_t(
+            "SELECT username, owner, realm FROM users WHERE realm = 'house'"))).all()}
+        unlocked = (await conn.execute(_t("SELECT unlocked_until FROM sessions"))).scalars().all()
+        old_plan = (await conn.execute(_t(
+            "SELECT code, blurb, position, ram_mb FROM plans"))).all()
+        old_price = (await conn.execute(_t(
+            "SELECT amount_minor, active, retired_at FROM plan_prices"))).all()
+        old_coupon = (await conn.execute(_t(
+            "SELECT code, redeemed, note, created_at FROM coupons"))).all()
+        old_notice = (await conn.execute(_t(
+            "SELECT text, tone, created_at FROM announcements"))).all()
+        old_room = (await conn.execute(_t(
+            "SELECT memory_mb, note, plan_id, plan_limits, revoked_at FROM allowances"))).all()
+        new_tables = {t for t in ("settings", "secrets", "legal_versions")
+                      if (await conn.execute(_t(f"SELECT count(*) FROM {t}"))).scalar() == 0}
+        ends = (await conn.execute(_t("SELECT password_expires_at FROM users"))).scalars().all()
+        old_event = (await conn.execute(_t(
+            "SELECT event_id, state, mode, attempts, payload, next_try_at, "
+            "received_at, done_at FROM webhook_events"))).all()
+        refs = (await conn.execute(_t("SELECT count(*) FROM stripe_refs"))).scalar()
+        door = (await conn.execute(_t("SELECT door FROM sessions"))).scalar()
+        box = (await conn.execute(_t(
+            "SELECT pools_set_at, commercial_cpu_weight, house_reserve_ram_mb "
+            "FROM nodes WHERE id = 'old-box'"))).one()
+        logged = (await conn.execute(_t("SELECT door FROM audit_log"))).scalars().all()
+    await eng.dispose()
+    check("the upgrade makes the longest-standing working admin the owner",
+          bool(rows["boss"][1]) and not rows["gone"][1] and not rows["later"][1]
+          and not rows["friend"][1], {k: bool(v[1]) for k, v in rows.items()})
+    check("...every existing account is a house account",
+          {r[2] for r in rows.values()} == {"house"})
+    check("...and an open session is still the panel's", door == "panel", door)
+
+    # --- 5. the upgrade that added the RAM pools (0005) ------------------------------
+    # A machine that was there before has no split: it goes on as it always
+    # did, whatever its never-read size columns held, and nothing on it can
+    # be sold until its owner sets one.
+    check("before the upgrade a machine has no split column",
+          "nodes.pools_set_at" not in cols and "nodes.house_reserve_ram_mb" in cols)
+    check("the upgrade gives an existing machine no split, and the CPU weight's default",
+          box[0] is None and box[1] == 200 and box[2] == 4096, tuple(box))
+    await db.init(old_url)
+    from app import pools
+    from app.db.models import Node
+    async with db.session() as s:
+        node = await s.get(Node, "old-box")
+        split = pools.split_of(node, live_total_mb=16384)
+        refused = None
+        try:
+            await pools.admit(s, node_id="old-box", kind="customer", new_mb=1024)
+        except pools.PoolError as e:
+            refused = e.body.get("error")
+        await pools.admit(s, node_id="old-box", kind="personal", new_mb=64 * 1024)
+    check("...so all of it is still the house's and none of it can be sold",
+          split["configured"] is False and split["house_mb"] == 16384
+          and split["commercial_mb"] == 0 and refused == "no_pool", (split, refused))
+    await db.dispose()
+
+    # --- 6. the upgrade that added customer accounts (0006) --------------------------
+    check("before the upgrade the log does not say where a thing happened",
+          "audit_log.door" not in cols and "audit_log.actor" in cols)
+    check("the upgrade leaves what was logged as the panel's own (no address)",
+          logged == [""], logged)
+    check("...and adds the four tables customer accounts need, empty",
+          made == {"account_tokens", "outbound_mail", "throttles", "allowances"}, made)
+    from app import auth as _auth
+    check("the panel's own log is what has no address, or the panel's",
+          _auth.PANEL_LOG == ("", "panel"))
+
+    # --- 7. the upgrade that added the config panel (0007) ---------------------------
+    # Nothing that exists changes meaning: nobody is unlocked, a price that
+    # was on offer still is, room given by hand has no plan behind it.
+    check("before the upgrade a session cannot be unlocked and a price cannot be retired",
+          "sessions.unlocked_until" not in cols and "plan_prices.retired_at" not in cols
+          and "plan_id" not in room_cols)
+    check("the upgrade leaves every open session locked", unlocked == [None], unlocked)
+    check("...a plan that was there keeps its size, with no line of text and first place",
+          [tuple(r) for r in old_plan] == [("old-plan", "", 0, 2048)], old_plan)
+    check("...its price is still on offer, not retired",
+          len(old_price) == 1 and old_price[0][0] == 123 and bool(old_price[0][1])
+          and old_price[0][2] is None, old_price)
+    check("...a coupon that was there has been used no times, and has a date",
+          len(old_coupon) == 1 and tuple(old_coupon[0][:3]) == ("OLD", 0, "")
+          and old_coupon[0][3] is not None, old_coupon)
+    check("...a notice that was there is an ordinary one, and has a date",
+          len(old_notice) == 1 and tuple(old_notice[0][:2]) == ("An old notice", "info")
+          and old_notice[0][2] is not None, old_notice)
+    check("...room given by hand stays as it was, with no plan behind it",
+          len(old_room) == 1 and tuple(old_room[0][:2]) == (2048, "by hand")
+          and old_room[0][2] is None and old_room[0][3] is None and old_room[0][4] is None,
+          old_room)
+    check("...and adds the three tables the config panel needs, empty",
+          new_tables == {"settings", "secrets", "legal_versions"}, new_tables)
+
+    # --- 8. the upgrade that added staff (0008) ----------------------------------------
+    check("before the upgrade no password has an end date to have",
+          "password_expires_at" not in cols)
+    check("the upgrade gives nobody's password one: every account signs in as it did",
+          len(ends) >= 5 and set(ends) == {None}, ends)
+
+    # --- 9. the upgrade that laid the ground for payments (0009) -----------------------
+    # A notice that was recorded before had been dealt with: that is all the
+    # old row could say. It must not come back as work waiting to be done.
+    check("the upgrade keeps a notice that was already recorded, as one that is done with",
+          len(old_event) == 1 and tuple(old_event[0][:4]) == ("evt_old", "applied", "test", 0)
+          and old_event[0][4] is None and old_event[0][5] is None, old_event)
+    check("...with the time it was received, and that as the time it was finished",
+          len(old_event) == 1 and old_event[0][6] is not None
+          and old_event[0][7] == old_event[0][6], old_event)
+    check("...and adds the table of what things are called at Stripe, empty", refs == 0, refs)
+
     passed = sum(out)
     print(f"\n{passed}/{len(out)} checks passed")
     return passed == len(out)

@@ -61,6 +61,13 @@ class AgentConfig:
     tls_cert: str = ""                   # blank: plain HTTP inside the tunnel
     tls_key: str = ""
     verify_panel_tls: bool = True
+    # Mutual TLS (app/nodetls.py), written by the panel at registration: this
+    # agent's certificate and key, and the panel's authority. With the last
+    # set, a caller without a certificate from that authority -- for use as
+    # a client -- is refused before a byte of HTTP is read.
+    tls_cert_pem: str = ""
+    tls_key_pem: str = ""
+    tls_client_ca_pem: str = ""
 
     # --- where servers live --------------------------------------------------
     servers_root: Path = Path("/srv/blessforge/servers")
@@ -78,15 +85,36 @@ class AgentConfig:
     pids_limit: int = 512
     game_bind_ip: str = "0.0.0.0"        # the WireGuard side: the edge forwards to it
     game_network: str = "bridge"         # never "host"; see containers.assert_safe
+    # The resolvers a SOLD server looks names up through (agent/soldnet.py).
+    # Public addresses only: a sold server cannot reach this machine's own
+    # resolver or a router on its network, by design.
+    sold_dns: list[str] = field(default_factory=lambda: ["1.1.1.1", "9.9.9.9"])
+    # Where each sold server's own network takes its addresses: a /29 each.
+    # A private range nothing else on this machine or its network uses.
+    sold_subnets: str = "10.213.0.0/16"
     tmp_size_mb: int = 256
     stop_timeout: int = 60               # seconds between "stop" and a kill
-    disk_quota: str = "watchdog"         # xfs | ext4 | watchdog | none
+    # How each server's disk limit is kept (agent/quotas.py): "auto" -- by
+    # the kernel where the servers' filesystem has project quotas on, by the
+    # watchdog alone where it does not; "kernel" the same, but its absence
+    # is an error in the log ("xfs" and "ext4" mean this too); "watchdog";
+    # "none".
+    disk_quota: str = "auto"
+    # Game containers run under BlessForge's seccomp profile (Docker's own,
+    # less the calls that move a file out of its disk quota). Off only for a
+    # Docker that refuses it; the kernel's disk limits can then be stepped
+    # around by a server's own code, and the watchdog still keeps them.
+    game_seccomp: bool = True
     # "hard" (the default): each server's memory is a hard limit, swap equal
     # to it. "soft": a reservation and no hard limit, for a self-hosted box
     # whose owner wants Crafty-like behaviour -- a server may take more than
     # its share when the machine has it, and the kernel decides when it does
     # not. Never on a node that hosts anybody else.
     memory_mode: str = "hard"
+    # Where the machine's cgroup v2 tree can be read, for the RAM pools'
+    # kernel groups (agent/pools.py). Blank: /host/sys/fs/cgroup if it is
+    # mounted there (an agent in a container), else /sys/fs/cgroup.
+    cgroup_root: str = ""
     # How many servers boot at once (a slot is held from the container start
     # until "Done", an exit, or boot_timeout seconds); the rest wait their
     # turn. And how many installs -- loader installers, the node's own
@@ -137,6 +165,44 @@ class AgentConfig:
         newer = sorted(m for m in self.images if m >= major)
         return self.images[newer[0] if newer else max(self.images)]
 
+    def tls_files(self) -> tuple[str | None, str | None, str | None]:
+        """(certificate, key, client authority) as files, for the server:
+        the inline PEMs written under state_dir/tls (root only), else the
+        paths set by hand."""
+        if not self.tls_cert_pem:
+            return self.tls_cert or None, self.tls_key or None, None
+        folder = self.state_dir / "tls"
+        folder.mkdir(parents=True, exist_ok=True)
+        os.chmod(folder, 0o700)
+        out = []
+        for name, pem in (("agent.crt", self.tls_cert_pem), ("agent.key", self.tls_key_pem),
+                          ("panel-ca.crt", self.tls_client_ca_pem)):
+            if not pem:
+                out.append(None)
+                continue
+            path = folder / name
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w") as fh:
+                fh.write(pem.strip() + "\n")
+            out.append(str(path))
+        return out[0], out[1], out[2]
+
+    def tls_not_after(self) -> float | None:
+        """When this agent's certificate ends (epoch), for the panel to warn."""
+        pem = self.tls_cert_pem
+        if not pem and self.tls_cert:
+            try:
+                pem = Path(self.tls_cert).read_text()
+            except OSError:
+                return None
+        if not pem:
+            return None
+        try:
+            from cryptography import x509
+            return x509.load_pem_x509_certificate(pem.encode()).not_valid_after_utc.timestamp()
+        except Exception:       # noqa: BLE001
+            return None
+
     def backups_dir(self) -> Path:
         return Path(self.backups_root) if self.backups_root else self.state_dir / "backups"
 
@@ -163,12 +229,29 @@ def load(path: Path | str | None = None) -> AgentConfig:
     cfg = AgentConfig(**agent)
     if cfg.runtime not in ("docker", "process"):
         raise ValueError(f"runtime must be docker or process, not {cfg.runtime!r}")
+    if cfg.disk_quota not in ("auto", "kernel", "xfs", "ext4", "watchdog", "none"):
+        raise ValueError("disk_quota must be auto, kernel, watchdog or none, not "
+                         f"{cfg.disk_quota!r}")
     if cfg.memory_mode not in ("hard", "soft"):
         raise ValueError(f"memory_mode must be hard or soft, not {cfg.memory_mode!r}")
     for name in ("download_hosts", "loader_hosts"):
         hosts = getattr(cfg, name)
         if not isinstance(hosts, list) or not all(isinstance(h, str) and h for h in hosts):
             raise ValueError(f"{name} must be a list of host names")
+    from agent import soldnet
+    problem = soldnet.dns_problem(cfg.sold_dns) or soldnet.subnets_problem(cfg.sold_subnets)
+    if problem:
+        raise ValueError(problem)
+    if cfg.game_network == soldnet.NETWORK or cfg.game_network.startswith(
+            soldnet.NETWORK + "-"):
+        raise ValueError(f"game_network cannot be {soldnet.NETWORK} or a name that starts "
+                         "with it: those networks are the agent's own, for sold servers")
+    if bool(cfg.tls_cert_pem) != bool(cfg.tls_key_pem):
+        raise ValueError("tls_cert_pem and tls_key_pem go together")
+    if cfg.tls_client_ca_pem and not (cfg.tls_cert_pem or cfg.tls_cert):
+        raise ValueError("tls_client_ca_pem needs this agent's own certificate too")
+    if cfg.tls_cert_pem and cfg.tls_cert:
+        raise ValueError("set tls_cert_pem or tls_cert, not both")
     if cfg.runtime == "process" and not cfg.allow_unsafe_process_runtime:
         raise ValueError(
             "runtime = \"process\" runs servers with NO isolation and is for "

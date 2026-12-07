@@ -101,6 +101,17 @@
 
   --sp-1:4px; --sp-2:8px; --sp-3:12px; --sp-4:16px; --sp-5:24px; --sp-6:32px;
 
+  /* Type sizes, by what they are for. The business screens (the `cf-` rules
+     in shrine.css) take every size from here, so their look can change in
+     one place. */
+  --fs-label:10px;     /* a column heading, a group title        */
+  --fs-fine:11.5px;    /* a hint beside a value                  */
+  --fs-note:12.5px;    /* the quiet line under something         */
+  --fs-small:13px;     /* a lead-in, a refusal                   */
+  --fs-text:13.5px;    /* what is read: tables, facts            */
+  --fs-title:22px;     /* a section's heading                    */
+  --measure:68ch;      /* how wide a line of prose runs          */
+
   /* Project Fox's faces first, then the two this image ships. Archivo Black
      and Plus Jakarta Sans come from Google Fonts on a non-blocking link, so a
      box with no route out falls back to vendored Space Grotesk and paints

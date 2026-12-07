@@ -19,7 +19,7 @@ from typing import Any
 
 from sqlalchemy import select
 
-from app import db, engine
+from app import db, engine, wall
 from app.db.models import Meta, Server
 
 KEY = "status_page"
@@ -67,8 +67,11 @@ async def save(body: dict[str, Any]) -> dict[str, Any]:
             raise StatusPageError("servers is a list of server ids.")
         ids = [str(i) for i in ids][:MAX_SERVERS]
         async with db.session() as s:
+            # The house's own servers only: a sold server is its customer's
+            # to show or not (app/wall.py), and is "no such server" here.
             known = set((await s.execute(select(Server.uuid).where(
-                Server.uuid.in_(ids)))).scalars().all()) if ids else set()
+                Server.uuid.in_(ids), Server.kind != wall.SOLD))).scalars().all()) \
+                if ids else set()
         missing = [i for i in ids if i not in known]
         if missing:
             raise StatusPageError(f"No such server: {missing[0]}")
@@ -135,7 +138,8 @@ async def public_view() -> dict[str, Any] | None:
             return _cache["view"]
         async with db.session() as s:
             rows = {r.uuid: r for r in (await s.execute(select(Server).where(
-                Server.uuid.in_(opts["servers"])))).scalars().all()} if opts["servers"] else {}
+                Server.uuid.in_(opts["servers"]),
+                Server.kind != wall.SOLD))).scalars().all()} if opts["servers"] else {}
         ordered = [rows[i] for i in opts["servers"] if i in rows]
         servers = await asyncio.gather(*(_one(r, opts) for r in ordered))
         view = {"title": opts["title"], "blurb": opts["blurb"], "updated": time.time(),
