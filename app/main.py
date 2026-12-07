@@ -66,6 +66,7 @@ from app import (
     staffalerts,
     stripeapi,
     stripelink,
+    support,
     surfaces,
     throttle,
     turnstile,
@@ -146,6 +147,9 @@ async def _lifespan(_app: FastAPI):
         # Alerts by mail and Discord, and the machines watched for them
         # (app/staffalerts.py): the process that can reach the agents.
         background.append(asyncio.create_task(staffalerts.run_forever()))
+        # Support grants whose time is up are said to have ended, in the
+        # customer's log (app/support.py). They opened nothing past it anyway.
+        background.append(asyncio.create_task(support.run_forever()))
     if not config.REDIS_URL and house:
         background.append(asyncio.create_task(watcher.run_forever()))
         from app import history, schedules
@@ -1837,6 +1841,14 @@ async def _socket_user(socket: WebSocket, server_id: str) -> dict | None:
     if not user or not surfaces.account_allowed(user, door):
         await socket.close(code=4401, reason="sign in to continue")
         return None
+    if door in surfaces.TWO_FACTOR_DOORS and not user.get("two_factor"):
+        # As in the http guard: two-factor first, at the business addresses.
+        await socket.close(code=4403, reason="two-factor sign-in first")
+        return None
+    if door == surfaces.SUPPORT:
+        acting = await support.acting_for(user, server_id)
+        if acting is not None:
+            user = {**user, "acting_under": acting}
     if not await wall.allows(door, user, server_id):
         # The wall, as in the http guard: not this door's server at all.
         await auth.audit(actor=user["username"], action="denied.wall",
@@ -1870,7 +1882,10 @@ async def console_ws(socket: WebSocket, server_id: str) -> None:
     if user is None:
         return
     may_type = auth.may(user, "console.command", server_id)
+    acting = user.get("acting_under")
     await socket.accept()
+    if acting:
+        await support.note(acting, user, "GET", "/console", {})
     q = hub.join(server_id)
 
     async def outbound():
@@ -1881,10 +1896,27 @@ async def console_ws(socket: WebSocket, server_id: str) -> None:
             await socket.send_json(frame)
 
     sender = asyncio.create_task(outbound())
+
+    async def lapse():
+        """Under a grant, the socket closes when the grant ends."""
+        while True:
+            await asyncio.sleep(support.RECHECK)
+            if not await support.still(user, server_id, "console.read"):
+                try:
+                    await socket.send_json({"type": "error", "message": support.ENDED})
+                    await socket.close(code=4403, reason="access ended")
+                except Exception:       # noqa: BLE001 -- already gone
+                    pass
+                return
+
+    watcher = asyncio.create_task(lapse()) if acting else None
     try:
         while True:
             msg = await socket.receive_json()
             if msg.get("type") != "command":
+                continue
+            if acting and not await support.still(user, server_id, "console.command"):
+                await socket.send_json({"type": "error", "message": support.ENDED})
                 continue
             if not may_type:
                 await socket.send_json({"type": "error",
@@ -1895,6 +1927,9 @@ async def console_ws(socket: WebSocket, server_id: str) -> None:
                 await engine.send_command(server_id, str(msg.get("command") or ""))
                 await auth.audit(actor=user["username"], action="console.command",
                                  server_id=server_id, detail="console websocket")
+                if acting:
+                    await support.note(acting, user, "POST", "/command",
+                                       {"command": msg.get("command")})
             except Exception as e:      # noqa: BLE001 -- told to the one who typed it
                 # At the console without the machine's own words, which name
                 # the node and its address.
@@ -1905,6 +1940,8 @@ async def console_ws(socket: WebSocket, server_id: str) -> None:
         pass
     finally:
         sender.cancel()
+        if watcher is not None:
+            watcher.cancel()
         hub.leave(server_id, q)
 
 
@@ -1973,9 +2010,13 @@ async def console_stream(server_id: str, request: Request,
     if source not in ("auto", "buffer", "file"):
         raise HTTPException(400, "source must be auto, buffer or file")
     at_console = _door(request) == surfaces.CONSOLE
+    # Under a customer's grant (app/support.py) a stream lasts as long as
+    # the grant does, not as long as the tab stays open.
+    granted = request.state.user if request.state.user.get("acting_under") else None
 
     async def stream():
         status = {"running": None, "changed": False}
+        asked_at = time.time()
         look_now = asyncio.Event()
 
         async def watch_running():
@@ -2007,6 +2048,12 @@ async def console_stream(server_id: str, request: Request,
         delay = config.CONSOLE_POLL_FAST
         try:
             while True:
+                if granted is not None and time.time() - asked_at >= support.RECHECK:
+                    asked_at = time.time()
+                    if not await support.still(granted, server_id, "console.read"):
+                        yield "data: " + json.dumps({"event": "error", "message":
+                                                     support.ENDED}) + "\n\n"
+                        return
                 fresh: list[str] = []
                 used = source
                 reset = False
@@ -4632,6 +4679,15 @@ async def _guarded(request: Request, call_next, door: str, method: str,
     # whatever the account's role or grants say. The same answer as a server
     # that does not exist, so asking tells nobody that one does.
     walled = policy.server_id_of(path)
+    acting = None
+    if walled and door == surfaces.SUPPORT:
+        # At the support address a server is there only under its
+        # customer's grant (app/support.py): found here, from the database,
+        # and carried by this request alone. The wall, the permission and
+        # the scope below all read it.
+        acting = await support.acting_for(user, walled)
+        if acting is not None:
+            user = {**user, "acting_under": acting}
     if walled and not await wall.allows(door, user, walled):
         await auth.audit(actor=user["username"], action="denied.wall",
                          detail=f"{method} {_unnamed_path(door, path, walled)}",
@@ -4667,9 +4723,14 @@ async def _guarded(request: Request, call_next, door: str, method: str,
 
     request.state.user = user
     auth.audit_actor.set(user["username"])
+    told = await _told(request, method) if acting else {}
     response = await call_next(request)
     if walled and door == surfaces.CONSOLE and response.status_code >= 400:
         response = await _plain_error(response)
+    if acting and response.status_code < 400:
+        # Written in the customer's own log, in words (app/support.py).
+        await support.note(acting, user, method, path[len(f"/api/instances/{walled}"):],
+                           told)
 
     # Record what was done, not what was merely looked at. A log where
     # every poll appears is a log nobody reads.
@@ -4682,6 +4743,23 @@ async def _guarded(request: Request, call_next, door: str, method: str,
                           + (f" (token {token['prefix']}, {token['name']})" if token else ""),
                    ip=_client_ip(request))
     return response
+
+
+async def _told(request: Request, method: str) -> dict:
+    """What a request under a customer's grant asked for, for the words of
+    the customer's log: its query, and a JSON body's top level. A body is
+    read here only when it is JSON and small; the route gets it unchanged."""
+    told: dict = dict(request.query_params)
+    kind = request.headers.get("content-type", "")
+    if method != "GET" and kind.startswith("application/json"):
+        try:
+            if int(request.headers.get("content-length") or 0) <= 65536:
+                body = json.loads(await request.body() or b"{}")
+                if isinstance(body, dict):
+                    told.update({k: v for k, v in body.items() if k != "content"})
+        except (ValueError, TypeError):
+            pass
+    return told
 
 
 def _unnamed_path(door: str | None, path: str, server_id: str) -> str:
@@ -7757,6 +7835,146 @@ async def dash_orders(request: Request) -> dict:
 @app.get("/api/dash/alerts")
 async def dash_alerts(request: Request) -> dict:
     return await dashboard.alerts(_dash(request))
+
+
+# --- support: tickets, and a customer's server under their grant -----------------------
+#
+# app/support.py. At the console each route finds the caller's own; at the
+# support address each says which roles may do what. A server is never
+# reached through these: under a grant it is reached through its own routes,
+# which the guard opened for this one request (`acting_under`).
+
+
+async def _supported(call) -> Response:
+    try:
+        return JSONResponse(await call, headers={"Cache-Control": "no-store"})
+    except support.SupportError as e:
+        return JSONResponse({"detail": str(e)}, status_code=e.status)
+
+
+def _bounded(body: dict, *names: str) -> None:
+    """A field that is not a plain value is refused before anything reads
+    it (a list where words go, a dict where a level goes)."""
+    for name in names:
+        if isinstance(body.get(name), (dict, list)):
+            raise HTTPException(400, f"{name} is not that kind of value.")
+
+
+@app.get("/api/console/tickets")
+async def console_tickets(request: Request) -> Response:
+    user = request.state.user
+
+    async def everything() -> dict:
+        servers = await _own_servers(user)
+        return {"tickets": await support.my_tickets(user),
+                "categories": support.CATEGORIES, "most_open": support.MAX_OPEN,
+                "servers": [{"id": x["server_id"], "name": x["name"]} for x in servers]}
+    return await _supported(everything())
+
+
+@app.post("/api/console/tickets")
+async def console_ticket_open(request: Request, body: dict = Body(...)) -> Response:
+    _bounded(body, "category", "subject", "body", "server_id")
+    return await _supported(support.open_ticket(
+        request.state.user, category=body.get("category"), subject=body.get("subject"),
+        body=body.get("body"), server_id=body.get("server_id") or None))
+
+
+@app.get("/api/console/tickets/{number}")
+async def console_ticket(number: str, request: Request) -> Response:
+    return await _supported(support.my_ticket(request.state.user, number))
+
+
+@app.post("/api/console/tickets/{number}/reply")
+async def console_ticket_reply(number: str, request: Request,
+                               body: dict = Body(...)) -> Response:
+    _bounded(body, "body")
+    return await _supported(support.customer_reply(request.state.user, number,
+                                                   body.get("body")))
+
+
+@app.post("/api/console/tickets/{number}/close")
+async def console_ticket_close(number: str, request: Request) -> Response:
+    return await _supported(support.customer_close(request.state.user, number))
+
+
+@app.post("/api/console/tickets/{number}/access")
+async def console_ticket_access(number: str, request: Request,
+                                body: dict = Body(...)) -> Response:
+    """The access switch: {"level": "console" | "files" | "full"} on, or
+    {"level": null} off."""
+    _bounded(body, "level")
+    return await _supported(support.switch(request.state.user, number,
+                                           body.get("level") or None))
+
+
+@app.get("/api/console/support-log")
+async def console_support_log(request: Request, server: str = "") -> Response:
+    async def lines() -> dict:
+        return {"lines": await support.my_log(request.state.user, server or None)}
+    return await _supported(lines())
+
+
+@app.get("/api/support")
+async def support_front(request: Request) -> Response:
+    """Who is here, what they may do, and the lists' sizes."""
+    user = request.state.user
+
+    async def front() -> dict:
+        support._staff(user)
+        counts = (await support.queue(user, "waiting"))["counts"]
+        return {"me": {"name": user.get("display") or user["username"],
+                       "role": user.get("role"), "owner": bool(user.get("owner"))},
+                "may_work": support.may_work(user), "counts": counts,
+                "staff": await support.staff_list(), "categories": support.CATEGORIES,
+                "priorities": list(support.PRIORITIES),
+                "levels": support.LEVEL_WORDS, "hours": support.GRANT_HOURS}
+    return await _supported(front())
+
+
+@app.get("/api/support/tickets")
+async def support_tickets(request: Request, view: str = "waiting") -> Response:
+    return await _supported(support.queue(request.state.user, view))
+
+
+@app.get("/api/support/tickets/{number}")
+async def support_ticket(number: str, request: Request) -> Response:
+    return await _supported(support.staff_ticket(request.state.user, number))
+
+
+@app.post("/api/support/tickets/{number}/reply")
+async def support_ticket_reply(number: str, request: Request,
+                               body: dict = Body(...)) -> Response:
+    _bounded(body, "body", "internal")
+    return await _supported(support.staff_reply(request.state.user, number, body.get("body"),
+                                                internal=bool(body.get("internal"))))
+
+
+@app.post("/api/support/tickets/{number}/set")
+async def support_ticket_set(number: str, request: Request,
+                             body: dict = Body(...)) -> Response:
+    _bounded(body, "priority", "assignee", "status")
+    return await _supported(support.staff_set(
+        request.state.user, number, priority=body.get("priority"),
+        assignee=body.get("assignee"), status=body.get("status")))
+
+
+@app.post("/api/support/tickets/{number}/ask")
+async def support_ticket_ask(number: str, request: Request,
+                             body: dict = Body(...)) -> Response:
+    _bounded(body, "level")
+    return await _supported(support.ask_access(request.state.user, number,
+                                               body.get("level")))
+
+
+@app.get("/api/instances/{server_id}/support")
+async def support_server(server_id: str, request: Request) -> Response:
+    """The server a customer's grant let this request into, as the support
+    address shows it above the console. The guard found the grant."""
+    acting = request.state.user.get("acting_under")
+    if not acting or acting.get("server") != server_id:
+        return JSONResponse({"detail": "Not found."}, status_code=404)
+    return await _supported(support.server_card(acting))
 
 
 # --- one image, two processes ---------------------------------------------------

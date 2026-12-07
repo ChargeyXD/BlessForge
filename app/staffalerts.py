@@ -60,7 +60,8 @@ SENT_KEY, MACHINES_KEY, OUTBOX_KEY = "alerts.sent", "alerts.machines", "alerts.o
 # What is sent, and what each is called in a message.
 MONEY = {"orders.alert": "Order", "billing.alert": "Billing", "tax.alert": "Tax"}
 SERVERS = {"agent.crash_loop": "Crash loop", "agent.disk_full": "Disk full",
-           "machines.alert": "Machine"}
+           "machines.alert": "Machine", "tickets.alert": "Ticket",
+           "abuse.alert": "Abuse report"}
 DISCORD_HOSTS = frozenset({"discord.com", "discordapp.com", "ptb.discord.com",
                            "canary.discord.com"})
 _EMAIL = re.compile(r"[^\s@<>()\[\]\"',;:]+@[^\s@<>()\[\]\"',;:]+\.[A-Za-z]{2,}")

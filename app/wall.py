@@ -4,8 +4,9 @@ A sold server (`Server.kind == "customer"`) is its customer's. It is reached
 at the console, by the customer who owns it, and nowhere else: not at the
 panel, not by an admin, not through a grant, a rack, a job, a list or a
 "port 25570 is held by ..." message. Staff reach one through the support
-address, when its customer lets them (a later step). Everything else is the
-house's, and is never reachable at the console.
+address, while its customer's grant lets them (app/support.py). Everything
+else is the house's, and is never reachable at the console or the support
+address.
 
 This stands beside the permission system, not inside it. Permissions say
 what somebody may do, and one mistaken grant there would be one leaked
@@ -58,8 +59,9 @@ async def allows(door: str | None, user: dict[str, Any] | None,
                  server_id: str | None) -> bool:
     """May this server be reached at this door by this account at all.
 
-    The console: only a sold server, and only its owner's. Every other door:
-    only a server that is not sold. An id nothing knows is not sold, so the
+    The console: only a sold server, and only its owner's. The support
+    address: only the sold server a customer's grant let this request into.
+    Every other door: only a server that is not sold. An id nothing knows is not sold, so the
     panel answers for it as it always did (the route says "no such server"),
     and the console answers "not found" before any route is asked.
     """
@@ -68,6 +70,13 @@ async def allows(door: str | None, user: dict[str, Any] | None,
     if door == surfaces.CONSOLE:
         mine = (user or {}).get("id")
         return bool(sold and mine is not None and found[1] == mine)
+    if door == surfaces.SUPPORT:
+        # Only the one sold server a customer's grant has let this request
+        # into (app/support.py `acting_for`, set by the guard from the
+        # database, never from the request), and never one of the house's.
+        acting = (user or {}).get("acting_under") or {}
+        return bool(sold and acting.get("server") == str(server_id)
+                    and acting.get("customer_id") == found[1])
     return not sold
 
 

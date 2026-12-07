@@ -284,6 +284,15 @@ def effective_permissions(user: dict[str, Any], server_id: str | None = None) ->
     An admin is every permission by definition rather than by a list that
     can drift out of date as permissions are added.
     """
+    acting = user.get("acting_under")
+    if acting:
+        # Staff at the support address, let into one customer's server by
+        # that customer's grant (app/support.py): that server alone, and of
+        # it only what the grant's level holds -- whatever the role says,
+        # an admin's "everything" included.
+        if server_id is None or str(server_id) != acting.get("server"):
+            return set()
+        return set(acting.get("perms") or ()) & CUSTOMER_PERMISSIONS
     if (user.get("realm") or "house") == "customer":
         # A customer holds nothing by role, by extras or anywhere "in
         # general": only what was granted on this one server, and of that
@@ -335,6 +344,10 @@ def in_scope(user: dict[str, Any] | None, server_id: str | None,
     if token and token.get("servers") and server_id is not None \
             and server_id not in token["servers"]:
         return False                    # a token kept to some servers
+    acting = user.get("acting_under")
+    if acting:
+        # Under a customer's grant: that one server (app/support.py).
+        return server_id is None or str(server_id) == acting.get("server")
     if (user.get("realm") or "house") == "customer":
         # Their own servers, by grant, and nothing a scope or a rack says.
         return server_id is None or server_id in (user.get("grants") or {})

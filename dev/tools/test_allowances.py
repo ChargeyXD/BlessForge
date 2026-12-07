@@ -381,7 +381,7 @@ async def main_():
     hits = []
     for path in sorted((ROOT / "app").rglob("*.py")):
         text = path.read_text(encoding="utf-8")
-        for m in re.finditer(r"""kind\s*=\s*["']customer["']|["']kind["']\s*:\s*["']customer["']""",
+        for m in re.finditer(r"""\bkind\s*=\s*["']customer["']|["']kind["']\s*:\s*["']customer["']""",
                              text):
             line = text.count("\n", 0, m.start()) + 1
             hits.append(f"{path.relative_to(ROOT).as_posix()}:{line}")

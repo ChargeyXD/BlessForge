@@ -300,10 +300,25 @@ at_config = [r for r in not_panel if r.doors == frozenset({"config"})]
 at_console = [r for r in not_panel if r.doors == frozenset({"console"})]
 at_home = [r for r in not_panel if r.doors == frozenset({"home"})]
 at_dash = [r for r in not_panel if r.doors == frozenset({"dash"})]
+at_support = [r for r in not_panel if r.doors == frozenset({"support"})]
 check("the rules away from the panel are each at one address: config's, the console's, "
-      "home's or the dashboard's",
-      len(at_config) + len(at_console) + len(at_home) + len(at_dash) == len(not_panel),
+      "home's, the dashboard's or support's",
+      len(at_config) + len(at_console) + len(at_home) + len(at_dash) + len(at_support)
+      == len(not_panel),
       f"{[(r.method, r.pattern.pattern, sorted(r.doors)) for r in not_panel]}")
+check("support's own: the front, the queue, a ticket and what staff do with it, each for "
+      "any account the address lets in (app/support.py says which roles may do what); and "
+      "the card of the server a grant let a request into, behind the grant",
+      sorted((r.method, r.pattern.pattern, r.permission) for r in at_support) == sorted(
+          [(m, policy._r(m, p, policy.ANY).pattern.pattern, policy.ANY) for m, p in (
+              ("GET", "/api/support"), ("GET", "/api/support/tickets"),
+              ("GET", "/api/support/tickets/{number}"),
+              ("POST", "/api/support/tickets/{number}/reply"),
+              ("POST", "/api/support/tickets/{number}/set"),
+              ("POST", "/api/support/tickets/{number}/ask"))]
+          + [("GET", policy._r("GET", "/api/instances/{server_id}/support",
+                               policy.ANY).pattern.pattern, "server.view")]),
+      f"{[(r.method, r.pattern.pattern, r.permission) for r in at_support]}")
 check("the dashboard's own are reads, every one, for any account the address lets in "
       "(app/dashboard.py says which sections each role is shown)",
       sorted((r.method, r.pattern.pattern, r.permission) for r in at_dash) == sorted(
@@ -417,10 +432,18 @@ OWN = [pat(m, p) for m, p in (
     # Money back: the first order's refund, and withdrawing from the contract.
     ("POST", "/api/console/billing/{number}/refund"),
     ("POST", "/api/console/billing/{number}/withdraw"),
-    ("GET", "/api/console/legal/{document}"))]
+    ("GET", "/api/console/legal/{document}"),
+    # Support: their own tickets, the access switch on one, and the log of
+    # what staff did on their servers.
+    ("GET", "/api/console/tickets"), ("POST", "/api/console/tickets"),
+    ("GET", "/api/console/tickets/{number}"),
+    ("POST", "/api/console/tickets/{number}/reply"),
+    ("POST", "/api/console/tickets/{number}/close"),
+    ("POST", "/api/console/tickets/{number}/access"),
+    ("GET", "/api/console/support-log"))]
 signed_in = [r for r in at_console if r.permission != policy.PUBLIC]
-check("...and, signed in, a customer's own things, their orders and what they owe: "
-      "thirty routes that ask only for a session",
+check("...and, signed in, a customer's own things, their orders, what they owe and their "
+      "tickets: thirty-seven routes that ask only for a session",
       sorted((r.method, r.pattern.pattern) for r in signed_in) == sorted(OWN)
       and all(r.permission == policy.ANY for r in signed_in),
       f"{[(r.method, r.pattern.pattern, r.permission) for r in signed_in]}")
@@ -428,11 +451,13 @@ SHARED = [pat(m, f"/api/instances/{{server_id}}/{tail}") for m, tail in (
     ("POST", "action/{action}"), ("GET", "stats"), ("GET", "console"),
     ("GET", "console/socket"), ("GET", "console/stream"), ("GET", "console/ws"),
     ("GET", "logs"), ("POST", "command"))]
-shared = [r for r in policy.RULES if r.doors == frozenset({"panel", "console"})]
+shared = [r for r in policy.RULES if "console" in r.doors and "panel" in r.doors
+          and policy.server_id_of(r.pattern.pattern.replace("[^/]+", "s", 1).lstrip("^"))]
 check("eight of a server's own routes are at the console as well as the panel: power, "
-      "numbers, console, logs, a command",
-      sorted((r.method, r.pattern.pattern) for r in shared) == sorted(SHARED),
-      f"{[(r.method, r.pattern.pattern) for r in shared]}")
+      "numbers, console, logs, a command (and the same eight at support, under a grant)",
+      sorted((r.method, r.pattern.pattern) for r in shared) == sorted(SHARED)
+      and all(r.doors == frozenset({"panel", "console", "support"}) for r in shared),
+      f"{[(r.method, r.pattern.pattern, sorted(r.doors)) for r in shared]}")
 from app import auth as _auth  # noqa: E402
 check("...each about one server, and behind a permission a customer can hold",
       all(r.scoped and r.permission in _auth.CUSTOMER_PERMISSIONS for r in shared),

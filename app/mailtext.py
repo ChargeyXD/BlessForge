@@ -64,6 +64,9 @@ FIELDS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "withdrawal": (("name", "contract", "email", "received"),
                    ("brand", "order", "plan", "name", "contract", "email", "received",
                     "amount", "delete", "signin")),
+    # Support (app/support.py): staff answered a ticket. The message itself
+    # is not in the mail: it is read where it is answered.
+    "ticket_reply": (("ticket", "signin"), ("brand", "ticket", "topic", "signin")),
     "disputed": ((), ("brand", "order", "plan", "signin")),
     "dispute_won": ((), ("brand", "order", "plan", "signin")),
     "dispute_lost": (("delete",), ("brand", "order", "plan", "delete", "signin")),
@@ -98,6 +101,7 @@ LABELS = {
     "refunded": "A refund was made and the subscription goes on",
     "refunded_ended": "A refund was made and the subscription ended with it",
     "withdrawal": "The confirmation that a withdrawal (14-day rule) was received",
+    "ticket_reply": "Support answered a customer's ticket",
     "disputed": "A payment was disputed with the bank: the server is stopped",
     "dispute_won": "A disputed payment was decided in your favour: the server is back",
     "dispute_lost": "A disputed payment was decided against you: when the server goes",
@@ -117,7 +121,8 @@ WORDS = {"brand": "the name mail is sent under", "link": "the one-time link",
          "contract": "the contract a withdrawal is from",
          "email": "where a withdrawal's confirmation goes",
          "received": "the date and time a withdrawal statement arrived",
-         "country": "the country of the billing address a payment came with"}
+         "country": "the country of the billing address a payment came with",
+         "ticket": "the ticket's number", "topic": "the ticket's subject"}
 
 _FINISH = ("Open this link to choose your password and finish:\n\n{link}\n\n"
            "It works once, for two days.\n\n"
@@ -341,6 +346,11 @@ BUILTIN: dict[str, dict[str, str]] = {
                  "usually shows it within 5 to 10 working days.\n\n"
                  "The server has been stopped. Its files are kept until {delete}, so that "
                  "you can sign in and download what you want to keep.\n\n{signin}/\n")},
+    "ticket_reply": {
+        "subject": "Support answered your {brand} ticket {ticket}",
+        "body": ("We have answered your ticket {ticket} ({topic}).\n\n"
+                 "Read the answer, and reply if you need to, in Support:\n\n"
+                 "{signin}/#/support/{ticket}\n")},
     "disputed": {
         "subject": "Your {brand} server is stopped: a payment was disputed",
         "body": ("Your bank has told us that a payment for your server ({plan}, order "

@@ -45,7 +45,7 @@ from sqlalchemy import select  # noqa: E402
 from starlette.websockets import WebSocket  # noqa: E402
 
 from app import (access, agent_api, allowances, auth, db, engine, fleetbus,  # noqa: E402
-                 fleetgroups, pools, ports, statuspage, surfaces, voicechat, wall)
+                 fleetgroups, policy, pools, ports, statuspage, surfaces, voicechat, wall)
 from app import main  # noqa: E402
 from app.db.models import AuditEntry, Meta, Node, Server  # noqa: E402
 from app.engine import agent as agent_engine  # noqa: E402
@@ -183,9 +183,9 @@ async def main_():
           == [("console", "ann", sa), ("console", "ben", sb)],
           [k for k, v in grid.items() if k[0] == "console" and v])
     check("at every other address a sold server is not there, whoever asks; everything "
-          "else is",
-          all(v == (sid not in (sa, sb)) for (door, _who, sid), v in grid.items()
-              if door != "console"))
+          "else is, except at support, where without a customer's grant nothing is",
+          all(v == (sid not in (sa, sb) and door != "support")
+              for (door, _who, sid), v in grid.items() if door != "console"))
     check("an account with no id, or no account, owns nothing",
           not await wall.allows("console", {"username": "x"}, sa)
           and not await wall.allows("console", {"id": None}, sa)
@@ -267,7 +267,10 @@ async def main_():
               got["GET", "/api/instances/{server_id}/access"]
               == (404, {"detail": "Not found."}))
         log = (await wall_log())[before:]
-        check("...and each try is in the log", len(log) == len(got)
+        # (A route that is not at the panel at all, such as the support
+        # address's card of a server, is "not found" before the wall.)
+        panel_routes = [k for k in got if "panel" in policy.doors_of(k[0], concrete(k[1], sa))]
+        check("...and each try is in the log", len(log) == len(panel_routes)
               and {e.actor for e in log} == {"chief"} and not any(e.ok for e in log))
         calls = len(agent.calls)
         got = await sweep("panel", mel, sb)

@@ -58,6 +58,11 @@ ALERTS: dict[str, tuple[tuple[str, ...], str]] = {
     "agent.disk_full": (("servers",), "Disk full"),
     "agent.memory_restart": (("servers",), "Restarted before memory ran out"),
     "machines.alert": (("servers", "machines"), "Machine"),
+    # Support (app/support.py, app/abuse.py): a new ticket is everybody's
+    # who answers tickets, billing's included; a report of abuse is about a
+    # server.
+    "tickets.alert": (("servers", "revenue", "orders"), "Ticket"),
+    "abuse.alert": (("servers",), "Abuse report"),
 }
 # Server events read back for the health list, and how far.
 _EVENTS = ("agent.crash", "agent.crash_loop", "agent.disk_full", "agent.memory_restart")

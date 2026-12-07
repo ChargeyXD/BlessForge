@@ -72,6 +72,13 @@ DASH_ONLY = frozenset({surfaces.DASH})
 # added to this set only after it has been read for what it says about the
 # machine and about other servers.
 PANEL_AND_CONSOLE = frozenset({surfaces.PANEL, surfaces.CONSOLE})
+# A server's routes that staff also have at the support address -- on the
+# one sold server a customer's grant has let them into, and with only the
+# permissions of that grant's level (app/support.py). The wall decides the
+# server, as above; these say which routes exist there at all.
+PANEL_CONSOLE_SUPPORT = frozenset({surfaces.PANEL, surfaces.CONSOLE, surfaces.SUPPORT})
+PANEL_AND_SUPPORT = frozenset({surfaces.PANEL, surfaces.SUPPORT})
+SUPPORT_ONLY = frozenset({surfaces.SUPPORT})
 EVERYWHERE = frozenset(surfaces.ALL)
 
 
@@ -118,6 +125,20 @@ RULES: list[Rule] = [
     _r("GET", "/api/dash/revenue/compare", ANY, doors=DASH_ONLY),
     _r("GET", "/api/dash/orders", ANY, doors=DASH_ONLY),
     _r("GET", "/api/dash/alerts", ANY, doors=DASH_ONLY),
+    # The support address (app/support.py, app/abuse.py): tickets, and a
+    # customer's server under that customer's grant. Any account the address
+    # lets in; each route says which roles may do what. The server itself is
+    # reached through the shared server routes above, never through these.
+    _r("GET", "/api/support", ANY, doors=SUPPORT_ONLY),
+    _r("GET", "/api/support/tickets", ANY, doors=SUPPORT_ONLY),
+    _r("GET", "/api/support/tickets/{number}", ANY, doors=SUPPORT_ONLY),
+    _r("POST", "/api/support/tickets/{number}/reply", ANY, doors=SUPPORT_ONLY),
+    _r("POST", "/api/support/tickets/{number}/set", ANY, doors=SUPPORT_ONLY),
+    _r("POST", "/api/support/tickets/{number}/ask", ANY, doors=SUPPORT_ONLY),
+    # What staff see of the server a grant let them into (the guard has
+    # found the grant before this is asked).
+    _r("GET", "/api/instances/{server_id}/support", "server.view", True,
+       doors=SUPPORT_ONLY),
     _r("POST", "/api/auth/login", PUBLIC, doors=SIGN_IN),
     # The first account, made with the setup code from the server log.
     # At the panel only: an install is not set up from a public address.
@@ -200,6 +221,15 @@ RULES: list[Rule] = [
     _r("POST", "/api/console/billing/{number}/refund", ANY, doors=CONSOLE_ONLY),
     _r("POST", "/api/console/billing/{number}/withdraw", ANY, doors=CONSOLE_ONLY),
     _r("GET", "/api/console/legal/{document}", ANY, doors=CONSOLE_ONLY),
+    # Support (app/support.py): the caller's own tickets, the access switch
+    # on one, and what staff did on the caller's servers.
+    _r("GET", "/api/console/tickets", ANY, doors=CONSOLE_ONLY),
+    _r("POST", "/api/console/tickets", ANY, doors=CONSOLE_ONLY),
+    _r("GET", "/api/console/tickets/{number}", ANY, doors=CONSOLE_ONLY),
+    _r("POST", "/api/console/tickets/{number}/reply", ANY, doors=CONSOLE_ONLY),
+    _r("POST", "/api/console/tickets/{number}/close", ANY, doors=CONSOLE_ONLY),
+    _r("POST", "/api/console/tickets/{number}/access", ANY, doors=CONSOLE_ONLY),
+    _r("GET", "/api/console/support-log", ANY, doors=CONSOLE_ONLY),
 
     # --- the node agents (node token, checked in the route) -------------
     _r("GET", "/api/agent/servers", NODE),
@@ -327,9 +357,9 @@ RULES: list[Rule] = [
     _r("GET", "/api/instances/{server_id}", "server.view", True),
     _r("DELETE", "/api/instances/{server_id}", "server.delete", True),
     _r("POST", "/api/instances/{server_id}/action/{action}", "server.power", True,
-       doors=PANEL_AND_CONSOLE),
+       doors=PANEL_CONSOLE_SUPPORT),
     _r("GET", "/api/instances/{server_id}/stats", "server.view", True,
-       doors=PANEL_AND_CONSOLE),
+       doors=PANEL_CONSOLE_SUPPORT),
     _r("GET", "/api/instances/{server_id}/history", "server.view", True),
     _r("GET", "/api/instances/{server_id}/jar", "server.view", True),
     _r("GET", "/api/instances/{server_id}/voicechat", "server.view", True),
@@ -352,33 +382,45 @@ RULES: list[Rule] = [
 
     # --- console --------------------------------------------------------
     _r("GET", "/api/instances/{server_id}/console", "console.read", True,
-       doors=PANEL_AND_CONSOLE),
+       doors=PANEL_CONSOLE_SUPPORT),
     _r("GET", "/api/instances/{server_id}/console/socket", "console.read", True,
-       doors=PANEL_AND_CONSOLE),
+       doors=PANEL_CONSOLE_SUPPORT),
     _r("GET", "/api/instances/{server_id}/console/stream", "console.read", True,
-       doors=PANEL_AND_CONSOLE),
+       doors=PANEL_CONSOLE_SUPPORT),
     # The websocket the browser follows the console on (checked in the
     # handler itself: a websocket never passes through the http guard).
     _r("GET", "/api/instances/{server_id}/console/ws", "console.read", True,
-       doors=PANEL_AND_CONSOLE),
+       doors=PANEL_CONSOLE_SUPPORT),
     _r("GET", "/api/instances/{server_id}/logs", "console.read", True,
-       doors=PANEL_AND_CONSOLE),
+       doors=PANEL_CONSOLE_SUPPORT),
     _r("POST", "/api/instances/{server_id}/command", "console.command", True,
-       doors=PANEL_AND_CONSOLE),
+       doors=PANEL_CONSOLE_SUPPORT),
 
     # --- files ----------------------------------------------------------
-    _r("GET", "/api/instances/{server_id}/files", "files.read", True),
-    _r("GET", "/api/instances/{server_id}/files/read", "files.read", True),
-    _r("GET", "/api/instances/{server_id}/files/download", "files.read", True),
-    _r("POST", "/api/instances/{server_id}/files/transfer", "files.read", True),
-    _r("GET", "/api/instances/{server_id}/files/search", "files.read", True),
-    _r("GET", "/api/instances/{server_id}/files/usage", "files.read", True),
-    _r("POST", "/api/instances/{server_id}/files/write", "files.write", True),
-    _r("POST", "/api/instances/{server_id}/files/create", "files.write", True),
-    _r("POST", "/api/instances/{server_id}/files/delete", "files.write", True),
-    _r("POST", "/api/instances/{server_id}/files/rename", "files.write", True),
-    _r("POST", "/api/instances/{server_id}/files/extract", "files.write", True),
-    _r("POST", "/api/instances/{server_id}/files/upload", "files.write", True),
+    _r("GET", "/api/instances/{server_id}/files", "files.read", True,
+       doors=PANEL_AND_SUPPORT),
+    _r("GET", "/api/instances/{server_id}/files/read", "files.read", True,
+       doors=PANEL_AND_SUPPORT),
+    _r("GET", "/api/instances/{server_id}/files/download", "files.read", True,
+       doors=PANEL_AND_SUPPORT),
+    _r("POST", "/api/instances/{server_id}/files/transfer", "files.read", True,
+       doors=PANEL_AND_SUPPORT),
+    _r("GET", "/api/instances/{server_id}/files/search", "files.read", True,
+       doors=PANEL_AND_SUPPORT),
+    _r("GET", "/api/instances/{server_id}/files/usage", "files.read", True,
+       doors=PANEL_AND_SUPPORT),
+    _r("POST", "/api/instances/{server_id}/files/write", "files.write", True,
+       doors=PANEL_AND_SUPPORT),
+    _r("POST", "/api/instances/{server_id}/files/create", "files.write", True,
+       doors=PANEL_AND_SUPPORT),
+    _r("POST", "/api/instances/{server_id}/files/delete", "files.write", True,
+       doors=PANEL_AND_SUPPORT),
+    _r("POST", "/api/instances/{server_id}/files/rename", "files.write", True,
+       doors=PANEL_AND_SUPPORT),
+    _r("POST", "/api/instances/{server_id}/files/extract", "files.write", True,
+       doors=PANEL_AND_SUPPORT),
+    _r("POST", "/api/instances/{server_id}/files/upload", "files.write", True,
+       doors=PANEL_AND_SUPPORT),
 
     # --- mods and plugins -----------------------------------------------
     _r("GET", "/api/instances/{server_id}/mods", "server.view", True),
@@ -400,19 +442,28 @@ RULES: list[Rule] = [
     _r("POST", "/api/instances/{server_id}/client-scan/apply", "mods.manage", True),
 
     # --- configs --------------------------------------------------------
-    _r("GET", "/api/instances/{server_id}/configs", "files.read", True),
-    _r("GET", "/api/instances/{server_id}/configs/read", "files.read", True),
-    _r("POST", "/api/instances/{server_id}/configs/write", "config.edit", True),
-    _r("GET", "/api/instances/{server_id}/properties", "files.read", True),
-    _r("POST", "/api/instances/{server_id}/properties", "config.edit", True),
+    _r("GET", "/api/instances/{server_id}/configs", "files.read", True,
+       doors=PANEL_AND_SUPPORT),
+    _r("GET", "/api/instances/{server_id}/configs/read", "files.read", True,
+       doors=PANEL_AND_SUPPORT),
+    _r("POST", "/api/instances/{server_id}/configs/write", "config.edit", True,
+       doors=PANEL_AND_SUPPORT),
+    _r("GET", "/api/instances/{server_id}/properties", "files.read", True,
+       doors=PANEL_AND_SUPPORT),
+    _r("POST", "/api/instances/{server_id}/properties", "config.edit", True,
+       doors=PANEL_AND_SUPPORT),
 
     # --- players --------------------------------------------------------
-    _r("GET", "/api/instances/{server_id}/players", "server.view", True),
-    _r("POST", "/api/instances/{server_id}/players/action", "players.manage", True),
-    _r("POST", "/api/instances/{server_id}/players/bulk", "players.manage", True),
-    _r("POST", "/api/instances/{server_id}/players/note", "players.manage", True),
+    _r("GET", "/api/instances/{server_id}/players", "server.view", True,
+       doors=PANEL_AND_SUPPORT),
+    _r("POST", "/api/instances/{server_id}/players/action", "players.manage", True,
+       doors=PANEL_AND_SUPPORT),
+    _r("POST", "/api/instances/{server_id}/players/bulk", "players.manage", True,
+       doors=PANEL_AND_SUPPORT),
+    _r("POST", "/api/instances/{server_id}/players/note", "players.manage", True,
+       doors=PANEL_AND_SUPPORT),
     _r("POST", "/api/instances/{server_id}/players/whitelist-mode",
-       "players.manage", True),
+       "players.manage", True, doors=PANEL_AND_SUPPORT),
 
     # --- backups --------------------------------------------------------
     _r("GET", "/api/instances/{server_id}/backups", "server.view", True),

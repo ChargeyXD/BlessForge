@@ -102,10 +102,11 @@ def expected(method, path, door, user):
         # The business addresses do nothing for an account without
         # two-factor sign-in except let it be set up.
         return 403
-    if door == "console" and policy.server_id_of(path):
+    if door in ("console", "support") and policy.server_id_of(path):
         # The wall (app/wall.py), before any permission: at the console a
-        # server is there only if it is sold and the caller's own, and the
-        # one these requests name is nobody's.
+        # server is there only if it is sold and the caller's own, and at
+        # support only under its customer's grant; the one these requests
+        # name is nobody's.
         return 404
     if rule.permission == policy.ADMIN:
         return "reached" if user["role"] == "admin" else 403

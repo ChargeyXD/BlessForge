@@ -741,6 +741,11 @@ class Server(Base):
     shelved_at: Mapped[dt.datetime | None] = mapped_column(TS)
     kept_until: Mapped[dt.datetime | None] = mapped_column(TS)
     shelf_warned_at: Mapped[dt.datetime | None] = mapped_column(TS)
+    # Set: HELD by staff for abuse (app/abuse.py), with why, as the customer
+    # was told. Like `suspended_at` it stops every start, the machine's own
+    # included; unlike it, no payment lifts it: only staff do.
+    held_at: Mapped[dt.datetime | None] = mapped_column(TS)
+    held_why: Mapped[str] = mapped_column(Text, nullable=False, default="")
     created_at: Mapped[dt.datetime] = _created()
     updated_at: Mapped[dt.datetime] = mapped_column(TS, nullable=False, default=now,
                                                     onupdate=now)
@@ -1179,58 +1184,155 @@ class Bundle(Base):
 
 
 class Ticket(Base):
+    """One question a customer asked, and the conversation about it
+    (app/support.py).
+
+    `number` is what the customer, the staff and every mail call it; the id
+    never leaves the database. `server_id` is the customer's own sold server
+    the question is about, if any: the only server a grant on this ticket
+    can ever open. `status`: open (waiting on staff), answered (waiting on
+    the customer), closed. Closing ends every grant on it, in the same
+    transaction.
+    """
     __tablename__ = "tickets"
+    __table_args__ = (
+        CheckConstraint("status IN ('open', 'answered', 'closed')", name="ck_tickets_status"),
+        CheckConstraint("priority IN ('low', 'normal', 'high', 'urgent')",
+                        name="ck_tickets_priority"),
+        CheckConstraint("category IN ('server', 'billing', 'account', 'other')",
+                        name="ck_tickets_category"),
+        CheckConstraint("(status = 'closed') = (closed_at IS NOT NULL)",
+                        name="ck_tickets_closed"),
+        Index("ix_tickets_status_updated", "status", "updated_at"))
     id: Mapped[int] = _pk()
+    number: Mapped[str] = mapped_column(String(16), nullable=False, unique=True)
     user_id: Mapped[int] = mapped_column(
         BigID, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
     server_id: Mapped[str | None] = mapped_column(
         String(36), ForeignKey("servers.uuid", ondelete="SET NULL"))
-    category: Mapped[str] = mapped_column(String(24), nullable=False, default="setup")
-    subject: Mapped[str] = mapped_column(String(200), nullable=False)
-    status: Mapped[str] = mapped_column(String(16), nullable=False, default="open")
+    category: Mapped[str] = mapped_column(String(16), nullable=False, default="other")
+    subject: Mapped[str] = mapped_column(String(120), nullable=False)
+    status: Mapped[str] = mapped_column(String(12), nullable=False, default="open")
     priority: Mapped[str] = mapped_column(String(8), nullable=False, default="normal")
-    sla_paused: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    assignee_id: Mapped[int | None] = mapped_column(
+        BigID, ForeignKey("users.id", ondelete="SET NULL"))
+    # The level of access staff last asked for, until the customer answers
+    # by switching access on (or the ticket closes).
+    asked_level: Mapped[str] = mapped_column(String(8), nullable=False, default="")
     created_at: Mapped[dt.datetime] = _created()
+    updated_at: Mapped[dt.datetime] = mapped_column(TS, nullable=False, default=now)
     closed_at: Mapped[dt.datetime | None] = mapped_column(TS)
+    closed_by: Mapped[str] = mapped_column(String(16), nullable=False, default="")
 
 
 class TicketMessage(Base):
+    """One message in a ticket. `author_kind` says who wrote it as the
+    customer sees it: the customer, staff, or BlessForge itself (a grant
+    switched on, access asked for). An internal note is staff's alone and is
+    never sent to the customer's side, not even as a count."""
     __tablename__ = "ticket_messages"
+    __table_args__ = (
+        CheckConstraint("author_kind IN ('customer', 'staff', 'system')",
+                        name="ck_ticket_messages_author"),
+        CheckConstraint("NOT internal OR author_kind <> 'customer'",
+                        name="ck_ticket_messages_internal"),)
     id: Mapped[int] = _pk()
     ticket_id: Mapped[int] = mapped_column(
         BigID, ForeignKey("tickets.id", ondelete="CASCADE"), nullable=False, index=True)
     author_id: Mapped[int | None] = mapped_column(
         BigID, ForeignKey("users.id", ondelete="SET NULL"))
+    author_kind: Mapped[str] = mapped_column(String(8), nullable=False)
     body: Mapped[str] = mapped_column(Text, nullable=False)
     internal: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     created_at: Mapped[dt.datetime] = _created()
 
 
 class AccessGrant(Base):
-    """A customer letting staff into one server, for one ticket, until it closes."""
+    """Staff let into one sold server (app/support.py).
+
+    Either a customer's grant, for one ticket about that server, switched on
+    by the customer at a `level` (console, files or full) until `expires_at`
+    at the latest; or the owner's emergency access (`emergency`), with no
+    ticket and a written `reason` the customer is mailed. `ended_at` is set
+    when it is switched off, its ticket closes, it is replaced or it runs
+    out, and never cleared: a grant is not switched back on, a new one is
+    made. At most one live grant per ticket (app/support.py, under the
+    ticket's row lock).
+    """
     __tablename__ = "access_grants"
+    __table_args__ = (
+        CheckConstraint("level IN ('console', 'files', 'full')", name="ck_access_grants_level"),
+        CheckConstraint("emergency OR ticket_id IS NOT NULL",
+                        name="ck_access_grants_ticket"),
+        CheckConstraint("NOT emergency OR reason <> ''", name="ck_access_grants_reason"),
+        Index("ix_access_grants_server", "server_id", "ended_at"))
     id: Mapped[int] = _pk()
-    ticket_id: Mapped[int] = mapped_column(
-        BigID, ForeignKey("tickets.id", ondelete="CASCADE"), nullable=False, index=True)
+    ticket_id: Mapped[int | None] = mapped_column(
+        BigID, ForeignKey("tickets.id", ondelete="CASCADE"), index=True)
     server_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("servers.uuid", ondelete="CASCADE"), nullable=False)
-    scopes: Mapped[list] = mapped_column(JSONType, nullable=False, default=list)
+    level: Mapped[str] = mapped_column(String(8), nullable=False)
     granted_by: Mapped[int | None] = mapped_column(
         BigID, ForeignKey("users.id", ondelete="SET NULL"))
-    expires_at: Mapped[dt.datetime | None] = mapped_column(TS)
-    revoked_at: Mapped[dt.datetime | None] = mapped_column(TS)
+    emergency: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    reason: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    created_at: Mapped[dt.datetime] = _created()
+    expires_at: Mapped[dt.datetime] = mapped_column(TS, nullable=False)
+    ended_at: Mapped[dt.datetime | None] = mapped_column(TS)
+    ended_why: Mapped[str] = mapped_column(String(16), nullable=False, default="")
+
+
+class SupportLog(Base):
+    """What staff did on a customer's server, as that customer reads it in
+    the console (app/support.py): every action under a grant or emergency
+    access, a grant switched on or off, a server held for abuse. Written in
+    plain words when it happens; never rewritten. Kept with the customer,
+    not the server: a server that is deleted keeps its lines (by name)."""
+    __tablename__ = "support_log"
+    __table_args__ = (Index("ix_support_log_customer_at", "customer_id", "at"),)
+    id: Mapped[int] = _pk()
+    customer_id: Mapped[int] = mapped_column(
+        BigID, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    server_id: Mapped[str] = mapped_column(String(36), nullable=False, default="")
+    server_name: Mapped[str] = mapped_column(String(120), nullable=False, default="")
+    ticket_id: Mapped[int | None] = mapped_column(
+        BigID, ForeignKey("tickets.id", ondelete="SET NULL"))
+    grant_id: Mapped[int | None] = mapped_column(
+        BigID, ForeignKey("access_grants.id", ondelete="SET NULL"))
+    actor: Mapped[str] = mapped_column(String(64), nullable=False)
+    words: Mapped[str] = mapped_column(Text, nullable=False)
+    at: Mapped[dt.datetime] = mapped_column(TS, nullable=False, default=now)
 
 
 class Notice(Base):
-    """A DSA notice-and-action report, and what was decided."""
+    """A report of illegal content or abuse, made from the home page by
+    anybody (the EU's notice and action), and what was decided
+    (app/abuse.py). `number` is what the person who reported it is told.
+    `server_id` is the sold server staff found it to be about, once they
+    have; `decision`: no_action, warned or held, with the `statement` of
+    reasons that was sent."""
     __tablename__ = "notices"
+    __table_args__ = (
+        CheckConstraint("state IN ('new', 'decided')", name="ck_notices_state"),
+        CheckConstraint("decision IS NULL OR decision IN ('no_action', 'warned', 'held')",
+                        name="ck_notices_decision"),
+        CheckConstraint("(state = 'decided') = (decision IS NOT NULL)",
+                        name="ck_notices_decided"),
+        Index("ix_notices_state_created", "state", "created_at"))
     id: Mapped[int] = _pk()
-    reporter: Mapped[dict] = mapped_column(JSONType, nullable=False, default=dict)
-    target: Mapped[str] = mapped_column(String(200), nullable=False)
-    category: Mapped[str] = mapped_column(String(32), nullable=False, default="")
-    body: Mapped[str] = mapped_column(Text, nullable=False, default="")
-    decision: Mapped[str | None] = mapped_column(String(32))
-    statement_of_reasons: Mapped[str | None] = mapped_column(Text)
+    number: Mapped[str] = mapped_column(String(16), nullable=False, unique=True)
+    category: Mapped[str] = mapped_column(String(24), nullable=False)
+    target: Mapped[str] = mapped_column(String(300), nullable=False)
+    body: Mapped[str] = mapped_column(Text, nullable=False)
+    reporter_name: Mapped[str] = mapped_column(String(120), nullable=False, default="")
+    reporter_email: Mapped[str] = mapped_column(String(254), nullable=False, default="")
+    server_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("servers.uuid", ondelete="SET NULL"))
+    state: Mapped[str] = mapped_column(String(12), nullable=False, default="new")
+    decision: Mapped[str | None] = mapped_column(String(16))
+    statement: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    decided_by: Mapped[int | None] = mapped_column(
+        BigID, ForeignKey("users.id", ondelete="SET NULL"))
     created_at: Mapped[dt.datetime] = _created()
     decided_at: Mapped[dt.datetime | None] = mapped_column(TS)
 

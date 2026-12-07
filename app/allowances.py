@@ -334,22 +334,30 @@ async def suspended(server_id: str) -> bool:
     """Whether this server may not be started because it is not being paid
     for. Asked at every start (app/engine `power`)."""
     async with db.session() as s:
-        return (await s.execute(select(Server.suspended_at).where(
-            Server.uuid == str(server_id)))).scalar_one_or_none() is not None
+        row = (await s.execute(select(Server.suspended_at, Server.held_at).where(
+            Server.uuid == str(server_id)))).first()
+    # Held by staff for abuse (app/abuse.py) stops a start the same way.
+    return row is not None and (row[0] is not None or row[1] is not None)
 
 
 SUSPENDED = ("This server is suspended because its payment was missed. It can be "
              "started again as soon as that is paid.")
 KEPT = ("This server's subscription has ended, so it cannot be started. Its files are "
         "kept for a while: order its plan again from Billing to bring it back.")
+HELD = ("This server has been stopped by us and cannot be started: {why}. If you think "
+        "this is a mistake, open a ticket in Support.")
+
+
 async def held_why(server_id: str) -> str:
     """What a start of a server that may not be started is refused with:
     one that is KEPT after its subscription ended (app/billing.py) says so,
     not that a payment was missed."""
     async with db.session() as s:
-        shelved = (await s.execute(select(Server.shelved_at).where(
-            Server.uuid == str(server_id)))).scalar_one_or_none()
-    return KEPT if shelved is not None else SUSPENDED
+        row = (await s.execute(select(Server.shelved_at, Server.held_at, Server.held_why)
+                               .where(Server.uuid == str(server_id)))).first()
+    if row is not None and row[1] is not None:
+        return HELD.format(why=(row[2] or "").rstrip(". ") or "see the mail we sent")
+    return KEPT if row is not None and row[0] is not None else SUSPENDED
 
 
 SUSPENDED_ROOM = ("This is suspended because its payment was missed. A server can be "

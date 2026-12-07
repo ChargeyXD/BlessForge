@@ -52,7 +52,8 @@ def spec_of(row: Server) -> dict:
             "auto_start": bool(row.auto_start),
             # Not being paid for (app/billing.py): the machine starts it for
             # nobody, itself included (after a crash, at boot).
-            "suspended": row.suspended_at is not None,
+            # Held for abuse (app/abuse.py) is the same to the machine.
+            "suspended": row.suspended_at is not None or row.held_at is not None,
             # Port: automatic -- the node picks a free one at each start.
             "port_auto": bool(limits.get("port_auto")),
             "port_range": list(config.GAME_PORT_RANGE)}
@@ -390,7 +391,7 @@ class AgentEngine:
             # now, and asked once more.
             async with db.session() as s:
                 row = await self._row(s, server_id)
-                if row.suspended_at is not None:
+                if row.suspended_at is not None or row.held_at is not None:
                     raise
                 await self._push(row)
             await self._call("POST", f"/v1/servers/{server_id}/power", json=asked,
