@@ -509,6 +509,23 @@ async def main_():
               and "Looked at the files in plugins." in lines
               and (st_w >= 400 or "Deleted plugins/Old.jar." in lines), (st_f, st_w, lines[:4]))
 
+        await support.switch(ann, t1["number"], "full")
+        st_sw, _b = await call("POST", f"/api/instances/{sa}/action/switch_server", "support",
+                               c["sue"], {})
+        st_go, _b = await call("POST", f"/api/instances/{sa}/action/stop_server", "support",
+                               c["sue"], {})
+        lines = await log_of(ann)
+        check("under full control: power, in words in Ann's log; 'switch' (it stops whichever "
+              "server holds the port) is not there at the support address",
+              st_sw == 400 and st_go == 200 and "Stopped the server." in lines,
+              (st_sw, st_go, lines[:3]))
+
+        check("a folder named as '.' or not at all is the server's top folder in the words",
+              support.words_for("GET", "/files", {"path": "."})[0]
+              == "looked at the files in the top folder"
+              and support.words_for("POST", "/files/upload", {})[0]
+              == "uploaded a file to the top folder")
+
         # The support address's own routes.
         s1, q1 = await call("GET", "/api/support/tickets", "support", c["bill"])
         s2, q2 = await call("GET", f"/api/support/tickets/{t1['number']}", "support", c["sue"])

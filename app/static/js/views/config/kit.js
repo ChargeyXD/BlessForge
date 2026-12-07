@@ -140,6 +140,19 @@ export function table(columns, rows, empty) {
         : h(figures[i] ? 'td.cf-num.tnum' : 'td', cell))))))));
 }
 
+/* A conversation, oldest first: who said it and when, then what was said,
+   as it was typed (text only, never markup). `author(m)` names who said
+   it; a message has `who` (customer, staff or system) and may be an
+   `internal` note, which only staff ever receive. */
+export function talk(messages, author) {
+  if (!messages.length) return nothing('Nothing has been said yet.');
+  return h('ol.cf-talk', ...messages.map((m) => h(
+    `li.cf-say.${m.who}${m.internal ? '.inside' : ''}`,
+    h('div.cf-say-head', h('b', author(m)), h('span.cf-when', day(m.at)),
+      m.internal ? pill('Internal note', 'warn') : null),
+    h('div.cf-say-body', m.body))));
+}
+
 export const actions = (...buttons) => h('td.act', ...buttons.filter(Boolean));
 
 /* Two lines in one cell: the thing, and a quieter line under it. */

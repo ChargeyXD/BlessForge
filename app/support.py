@@ -716,10 +716,10 @@ async def still(user: dict, server_id: str, permission: str) -> bool:
 _SHAPES: list[tuple[str, re.Pattern, str, bool]] = [
     (m, re.compile(f"^{p}$"), w, q) for m, p, w, q in (
         ("POST", r"/command", "sent the command: {command}", False),
-        ("POST", r"/action/start", "started the server", False),
-        ("POST", r"/action/stop", "stopped the server", False),
-        ("POST", r"/action/restart", "restarted the server", False),
-        ("POST", r"/action/kill", "forced the server to stop", False),
+        ("POST", r"/action/start_server", "started the server", False),
+        ("POST", r"/action/stop_server", "stopped the server", False),
+        ("POST", r"/action/restart_server", "restarted the server", False),
+        ("POST", r"/action/kill_server", "forced the server to stop", False),
         ("GET", r"/console(/stream|/socket)?", "read the console", True),
         ("GET", r"/logs", "read the server's logs", True),
         ("GET", r"/stats", "", True),
@@ -760,6 +760,14 @@ def _value(value: Any) -> str:
     return words[:200] or "(nothing)"
 
 
+def _fill(key: str, values: dict) -> str:
+    # A folder named as "." (or not named) is the server's top folder.
+    if key in ("path", "folder", "parent") and str(values.get(key) or "").strip() in (
+            "", ".", "./", "/"):
+        return "the top folder"
+    return _value(values.get(key))
+
+
 def words_for(method: str, rest: str, values: dict) -> tuple[str, bool] | None:
     """(words, quiet) for a request under a grant, `rest` being the path
     after the server's id; None for one that is not written (a poll)."""
@@ -767,7 +775,7 @@ def words_for(method: str, rest: str, values: dict) -> tuple[str, bool] | None:
         if m == method and pattern.match(rest or "/"):
             if not words:
                 return None
-            filled = re.sub(r"\{([a-z_]+)\}", lambda x: _value(values.get(x.group(1))), words)
+            filled = re.sub(r"\{([a-z_]+)\}", lambda x: _fill(x.group(1), values), words)
             return filled, quiet
     return (f"did {method} {rest or '/'}", method == "GET")
 

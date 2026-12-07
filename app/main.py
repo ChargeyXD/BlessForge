@@ -920,11 +920,14 @@ async def instance_action(server_id: str, action: str, request: Request,
                           confirm: bool = False) -> dict:
     allowed = {"start_server", "stop_server", "restart_server", "kill_server",
                "switch_server"}
-    at_console = _door(request) == surfaces.CONSOLE
+    # At the support address a server is reached only under its customer's
+    # grant (app/support.py), and the same holds as at the console.
+    at_console = _door(request) in (surfaces.CONSOLE, surfaces.SUPPORT)
     if at_console:
         # "Switch" stops whichever server holds this one's port so that this
         # one can start: the house's way of sharing an address among its own
-        # servers, and never a thing one customer does to another server.
+        # servers, and never a thing one customer does to another server
+        # (nor support, let into one server, to whichever holds the port).
         # Nor is "start anyway" a customer's to say.
         allowed.discard("switch_server")
         confirm = False

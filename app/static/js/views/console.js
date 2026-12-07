@@ -6,7 +6,8 @@
    and nothing else. It talks to /api/account/*, /api/console/*,
    the sign-in routes, and the eight per-server routes the console
    door opens (power, live numbers, the console itself). Billing
-   (views/console/billing.js) and ordering (views/console/order.js)
+   (views/console/billing.js), ordering (views/console/order.js) and
+   support (views/console/support.js)
    are screens of their own.
 
    As everywhere in this front end, nothing here is what keeps one
@@ -90,6 +91,13 @@ const orderScreen = (number, back = null) => async (el) => {
   await orderView(el, number, { go, leaving: (fn) => { leave = fn; }, back });
 };
 
+/* The support screens: tickets, the access switch, and what support did
+   (views/console/support.js). `rest` is what follows `#/support/`. */
+const supportScreen = (rest) => async (el) => {
+  const { supportView } = await import('./console/support.js');
+  await supportView(el, rest, { go, leaving: (fn) => { leave = fn; } });
+};
+
 const billingScreen = async (el) => {
   const back = cameBack;
   cameBack = false;
@@ -116,6 +124,9 @@ async function route() {
     await shell('order', orderScreen('', decodeURIComponent(id)));
   } else if (where === 'billing') {
     await shell('billing', billingScreen);
+  } else if (where === 'support') {
+    await shell('support', supportScreen(
+      location.hash.replace(/^#\/?support\/?/, '')));
   } else if (where === 'account') {
     await shell('account', accountView);
   } else {
@@ -571,7 +582,8 @@ async function shell(tab, view) {
       h('a.con-brand', { href: '#/' }, mascot('idle', 40), h('b', options.brand)),
       h('nav.con-nav', { 'aria-label': 'Sections' },
         nav('servers', 'Servers', '#/'), nav('order', 'Order', '#/order'),
-        nav('billing', 'Billing', '#/billing'), nav('account', 'Account', '#/account')),
+        nav('billing', 'Billing', '#/billing'), nav('support', 'Support', '#/support'),
+        nav('account', 'Account', '#/account')),
       h('div.con-who',
         h('span.muted', { title: who }, who),
         h('button.btn.ghost.sm', { onclick: () => logout() },
@@ -1079,6 +1091,17 @@ async function serverView(el, id) {
     h('div.panel',
       h('header', icon('terminal', 15), h('h3', 'Console')),
       h('div.pad', paneBox)),
+    h('div.panel',
+      h('header', icon('chat', 15), h('h3', 'Support')),
+      h('div.pad',
+        h('p.con-line', 'Something wrong, or not sure how to do something? Ask us. If you '
+          + 'want, you can let support into this server from the ticket, for as long as you '
+          + 'choose; everything they do there is written down.'),
+        h('div.btnrow',
+          h('a.btn.sm', { href: `#/support/new/${encodeURIComponent(id)}` },
+            hl(), icon('chat', 14), h('span', 'Ask support')),
+          h('a.btn.ghost.sm', { href: '#/support/log' },
+            hl(), icon('log', 14), h('span', 'What support did'))))),
     // Starting over needs the room a kept server no longer has.
     server.kept_until ? null : h('div.panel.con-danger',
       h('header', icon('alert', 15), h('h3', 'Start over')),
