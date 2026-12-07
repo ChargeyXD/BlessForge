@@ -857,7 +857,23 @@ async def main_() -> bool:
           and srv.subscription_id == new.id
           and (await row(Allowance, order.allowance_id)).server_id == kim["sid"],
           (srv.shelved_at if srv else None, order.note))
+    # Its machine does not answer when its time is over: it cannot be deleted yet.
+    agent.down = True
     T["t"] = mia_hold + 60
+    await billing.sweep()
+    check("a kept server whose machine does not answer at its date is still there, being "
+          "taken down",
+          await row(Server, mia["sid"]) is not None and (await sub_(mia)).status == "ending")
+    T["t"] += billing.STUCK_AFTER + 120
+    await billing.sweep()
+    await billing.sweep()
+    stuck = [d for d in await audits("billing.alert") if "still not been taken down" in d]
+    check("...and an hour on the owner is told, once, though a cancelled subscription has "
+          "no deletion date of its own",
+          len(stuck) == 1 and mia_order not in stuck[0]
+          and (await sub_(mia)).note == billing._STUCK, stuck)
+    agent.down = False
+    T["t"] += billing.CHECK_EVERY + 5
     await billing.sweep()
     check("an order that is never paid holds nothing up once its time is over: deleted",
           await row(Server, mia["sid"]) is None and (await sub_(mia)).status == "ended"
