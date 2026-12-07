@@ -76,7 +76,9 @@ NEW_TICKETS = throttle.Limit("tickets.account", free=5, window=3600)
 MESSAGES = throttle.Limit("tickets.messages", free=30, window=600)
 
 _LETTERS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
-_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f‪-‮⁦-⁩]")
+# Control characters, and the marks that turn text around (written as escapes:
+# the marks themselves cannot be seen in a source file).
+_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u202a-\u202e\u2066-\u2069]")
 _NUMBER = re.compile(r"[A-Z]-[A-Z0-9]{4}-[A-Z0-9]{4}")
 
 
@@ -620,7 +622,9 @@ async def staff_set(user: dict, ticket_no: Any, *, priority: Any = None, assigne
             if assignee in ("", 0):
                 t.assignee_id = None
             else:
-                who = await s.get(User, int(assignee)) if str(assignee).isdigit() else None
+                asked = str(assignee)
+                who = await s.get(User, int(asked)) if asked.isascii() and asked.isdigit() \
+                    and int(asked) <= db.ID_MAX else None
                 if who is None or who.realm != "house" or who.disabled or not (
                         who.owner or who.role in surfaces.STAFF_ROLES):
                     raise SupportError("That is not somebody who answers tickets.")

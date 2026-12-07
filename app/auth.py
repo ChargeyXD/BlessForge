@@ -860,7 +860,8 @@ async def end_device(user_id: int, device_id: str) -> bool:
         rows = (await s.execute(select(SessionRow)
                                 .where(SessionRow.user_id == user_id))).scalars().all()
         for r in rows:
-            if hmac.compare_digest(_device_id(r.token_sha256), str(device_id or "")):
+            if hmac.compare_digest(_device_id(r.token_sha256).encode(),
+                                   str(device_id or "").encode("utf-8", "replace")):
                 await s.delete(r)
                 return True
     return False

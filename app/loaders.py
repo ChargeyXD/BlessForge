@@ -185,7 +185,7 @@ async def versions_for(family: str) -> list[str]:
 
 
 def _version_key(v: str) -> tuple:
-    return tuple(int(p) if p.isdigit() else 0
+    return tuple(int(p) if p.isascii() and p.isdigit() else 0
                  for p in re.split(r"[.\-]", v)[:3])
 
 

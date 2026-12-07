@@ -254,11 +254,11 @@ async def find(user: dict, text: Any) -> list[dict]:
     """Sold servers by the port players join on, or by part of the name."""
     _handler(user)
     words = str(text or "").strip()[:60]
-    if not words:
+    if not words or "\x00" in words:    # no name or port holds a NUL
         return []
     port = words.rsplit(":", 1)[-1]
     q = select(Server).where(Server.kind == wall.SOLD)
-    if port.isdigit():
+    if port.isascii() and port.isdigit() and len(port) <= 5:
         q = q.where(Server.port == int(port))
     else:
         safe = words.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")

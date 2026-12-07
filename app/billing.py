@@ -1232,11 +1232,17 @@ async def _stuck(stamp: float) -> None:
     """One that is still being taken down an hour after its time was up
     must not stay unnoticed: it is marked, and said once in the owner's log."""
     numbers = []
+    late = db.from_epoch(stamp - STUCK_AFTER)
+    # A cancelled subscription has no deletion date of its own: its time is
+    # its kept server's.
+    kept_late = select(Server.subscription_id).where(
+        Server.shelved_at.is_not(None), Server.subscription_id.is_not(None),
+        Server.kept_until < late)
     try:
         async with db.session() as s:
             ids = [i for (i,) in (await s.execute(select(Subscription.id).where(
                 Subscription.status == "ending", Subscription.note == "",
-                Subscription.delete_at < db.from_epoch(stamp - STUCK_AFTER)).limit(20))
+                or_(Subscription.delete_at < late, Subscription.id.in_(kept_late))).limit(20))
                                   ).all()]
             for sub_id in ids:
                 sub = await _lock(s, Subscription, sub_id)

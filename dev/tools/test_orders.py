@@ -787,6 +787,27 @@ async def main_() -> bool:
     for u, r in zip((hal, ida), results):
         if isinstance(r, dict):
             await orders.cancel(u, r["order"]["number"])
+    # The last use, held by a customer's own order that is still waiting.
+    await catalogue.create_coupon({"code": "MINE", "kind": "percent", "value": 10,
+                                   "max_redemptions": 1}, floor_pct=60, now=time.time())
+    first = await orders.place(hal, want(coupon="MINE", first=720))
+    again = await orders.place(hal, want(coupon="MINE", first=720))
+    check("a second press of Pay on an order that holds a code's last use is that order "
+          "again, not \"that code cannot be used\"",
+          again["order"]["number"] == first["order"]["number"]
+          and await count(Order, Order.user_id == hal["id"],
+                          Order.state == "awaiting_payment") == 1, again)
+    others = await asyncio.gather(
+        orders.place(ida, want(coupon="MINE", first=720)),
+        orders.place(hal, want(plan="elm-8", coupon="MINE", first=1350)),
+        return_exceptions=True)
+    check("...but the use is still held: nobody else gets the code, and the same customer "
+          "does not get it for another order",
+          all(isinstance(r, orders.OrderError) and r.error in ("coupon", "order_waiting")
+              for r in others)
+          and isinstance(others[0], orders.OrderError) and others[0].error == "coupon",
+          others)
+    await orders.cancel(hal, first["order"]["number"])
 
     # --- 13. paid, and the room is gone ------------------------------------------------------------------
     orders.ORDER_ACCOUNT = throttle.Limit("order.account.test", free=10 ** 6, window=3600)
