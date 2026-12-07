@@ -241,9 +241,10 @@ def _pg_parts() -> dict[str, Any]:
             "user": u.username or "", "password": u.password or "", "db": u.database or ""}
 
 
-async def _program(*argv: str, env: dict | None = None, timeout: float = 3600
-                   ) -> tuple[int, str]:
-    """A program, never through a shell: (exit code, what it said)."""
+async def _program(*argv: str, env: dict | None = None, timeout: float = 3600,
+                   keep: int = restic.SAID) -> tuple[int, str]:
+    """A program, never through a shell: (exit code, the last `keep`
+    characters of what it said)."""
     path = shutil.which(argv[0])
     if path is None:
         raise OffsiteError(f"{argv[0]} is not installed on the panel's machine", 503)
@@ -257,7 +258,26 @@ async def _program(*argv: str, env: dict | None = None, timeout: float = 3600
         proc.kill()
         await proc.wait()
         raise OffsiteError(f"{argv[0]} took longer than {int(timeout)} seconds", 504) from None
-    return proc.returncode or 0, out.decode(errors="replace")[-restic.SAID:]
+    return proc.returncode or 0, out.decode(errors="replace")[-keep:]
+
+
+# The panel's image carries a newer pg_restore than the database may be:
+# a newer one sets a parameter first that an older server does not know.
+# That refusal alone is not a failed restore; any other error is.
+_NEWER_CLIENT = re.compile(r'unrecognized configuration parameter "transaction_timeout"')
+
+
+def restore_failed(code: int, said: str) -> str | None:
+    """Why pg_restore did not put the copy back, or None when it did."""
+    if code == 0:
+        return None
+    ignored = re.search(r"errors ignored on restore: (\d+)", said)
+    known = len(_NEWER_CLIENT.findall(said))
+    if ignored and known and int(ignored.group(1)) == known:
+        return None
+    other = [ln.strip() for ln in said.splitlines()
+             if "error:" in ln and not _NEWER_CLIENT.search(ln)]
+    return (other[0] if other else restic.last_line(said)) or f"exit {code}"
 
 
 def _pg_env(p: dict) -> dict[str, str]:
@@ -492,12 +512,13 @@ async def _db_check(path: Path) -> dict[str, Any]:
                            "read but not put back: give it CREATEDB for a whole drill"}
         try:
             code, said = await _program(
-                "pg_restore", "--no-owner", "--no-privileges", "--exit-on-error",
-                "--no-password", "-h", p["host"], "-p", p["port"], "-U", p["user"],
-                "-d", scratch, str(path), env=_pg_env(p))
-            if code != 0:
+                "pg_restore", "--no-owner", "--no-privileges", "--no-password",
+                "-h", p["host"], "-p", p["port"], "-U", p["user"],
+                "-d", scratch, str(path), env=_pg_env(p), keep=65536)
+            why = restore_failed(code, said)
+            if why:
                 raise OffsiteError("the database copy did not go back into a database: "
-                                   + (restic.last_line(said) or f"exit {code}"), 500)
+                                   + why[:300], 500)
             probe = create_async_engine(make_url(db.url()).set(database=scratch))
             try:
                 async with probe.connect() as conn:

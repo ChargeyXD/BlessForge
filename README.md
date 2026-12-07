@@ -617,6 +617,7 @@ defaults that are right for a Linux node running Docker (`agent/config.py`).
 | `memory_mode` | `"hard"` | `"soft"`: a reservation and no hard memory limit, Crafty-like. Self-hosted only, never on a node that hosts others: such a node cannot have a commercial pool, and no sold server starts on it |
 | `refuse_overcommit` | `false` | Refuse a start that commits more memory than the node has, instead of asking |
 | `sold_dns` | `["1.1.1.1", "9.9.9.9"]` | The name servers a sold server is given. Public IPv4 addresses only: the agent refuses to load with a private one, since a sold server cannot reach it |
+| `sold_subnets` | `"10.213.0.0/16"` | Where each sold server's own network takes its addresses, a /29 each. A private IPv4 range of /24 or larger that nothing else on the machine or its network uses; a block Docker says overlaps something is skipped |
 | `ping_host` | *(blank)* | Where player pings go. Blank: the game address, or this machine (`host.docker.internal` for an agent in a container) |
 | `disk_quota` | `"auto"` | How each server's disk limit is kept. `"auto"`: by the kernel where the servers' filesystem has project quotas on (XFS mounted with `prjquota`, or ext4 with its `project` and `quota` features, mounted with `prjquota`; Linux 5.14+, the agent as root), else by the watchdog alone. `"kernel"`: the same, but its absence is an error in the log. `"watchdog"`, `"none"` |
 | `game_seccomp` | `true` | Game containers run under BlessForge's seccomp profile: Docker's own, less the calls that move a file out of its disk quota. Off only for a Docker that refuses it |
@@ -971,12 +972,16 @@ to send mail. Your own servers are not changed by any of this.
 Two things make it so, and only one of them needs root:
 
 - **The agent** puts every sold server (and its installer) on a Docker
-  network of its own, `blessforge-sold`, with container-to-container traffic
-  off and name servers that are public (`sold_dns`). Which network a
-  container gets is decided by what the server is, never by a request, and
-  the same check that refuses a privileged container refuses a sold server
-  anywhere else. The agent makes that network itself and refuses a
-  look-alike with other settings.
+  network of its own, `blessforge-sold-<its id>`: one container on it, a
+  small block of addresses out of `sold_subnets`, container-to-container
+  traffic off, and name servers that are public (`sold_dns`). Its bridge is
+  named `bfs-` and a hash of the id, which is what the firewall table
+  matches. Which network a container gets is decided by what the server is,
+  never by a request, and the same check that refuses a privileged container
+  refuses a sold server on any other network, another customer's included.
+  The agent makes each network itself, refuses a look-alike with other
+  settings, removes a server's network when the server is deleted, and at
+  its own start removes any that a delete cut short.
 - **The owner** loads the firewall table that closes the rest, once on each
   machine that will run sold servers:
 
@@ -989,14 +994,22 @@ Two things make it so, and only one of them needs root:
   and a systemd unit with a timer; `--remove` takes it all out. The script
   takes no input at all: no file is read and nothing comes from the agent or
   the panel, so the worst a compromised agent can do to it is nothing. The
-  rules are a table of their own (`inet blessforge_sold`) about one
-  interface, the sold network's bridge. Docker's rules and a firewall you
+  rules are a table of their own (`inet blessforge_sold`) about the sold
+  networks' bridges (`bfs-*`) and nothing else. Docker's rules and a firewall you
   already run are not touched, and it holds whether Docker writes its rules
   with iptables or nftables. The table is loaded before Docker at boot and
   put back every minute, in case something flushes it.
 
+**How much it may send.** What a sold server starts itself is limited, per
+server: 25 new connections a second (100 at once), and 5 MB a second sent on
+the connections it opened (25 MB at once). Past the first a new connection is
+turned back at once; past the second, packets are dropped. Its players are not
+counted: answering them is as fast as the machine allows. A server doing its
+job comes nowhere near either; one used to flood somebody does.
+
 **The agent does not take anybody's word for it.** Before a sold server is
-installed or started it runs two throwaway containers on that network, as
+installed or started it runs two throwaway containers on a network of the
+same kind (`blessforge-sold`, bridge `bfs-probe`), as
 locked down as a server's, and has one try four connections: to an address
 the table refuses at once, to one it drops, to the machine itself, and to the
 other container. Only "refused, nothing, nothing, nothing" counts as closed
@@ -1027,11 +1040,8 @@ What it does not do, so that nobody assumes it:
   a plugin that calls its own server by its outside address is.
 - Customers still get **one port**, the game's. Voice chat, Bedrock and web
   maps need ports of their own and are not open to them yet.
-- Sold servers on one machine share that network's name service. A
-  customer's code can look up the internal names of the other sold servers
-  running there (random ids, nothing a customer chose) and so count them. It
-  cannot send them anything. A network per sold server would close this too.
-- Nothing here limits **how much** a sold server sends to the internet.
+- The limits on what a server sends are per server, not per customer: a
+  customer with several servers has each one's.
 - An agent on the development-only process runtime isolates nothing, and the
   config address says that instead.
 
@@ -1558,9 +1568,11 @@ restic restore latest --tag files --target /restore # the panel's folder
 1. A new panel machine: install as in Setup, with `BLESSFORGE_SECRET` set to
    the contents of `blessforge-secret` (the keys sealed in the database open
    with it), and the panel's folder put back as its `DATA_DIR`.
-2. Put the database back before the panel's first start:
-   `pg_restore --no-owner -d blessforge /restore/blessforge.pgdump` (or copy
-   `blessforge.sqlite3` to `STATE_DIR/blessforge.db`).
+2. Put the database back before the panel's first start, with the
+   database's own `pg_restore` (a newer one sets a parameter an older
+   server refuses):
+   `docker compose exec -T postgres pg_restore --no-owner -U blessforge -d blessforge < /restore/blessforge.pgdump`
+   (or copy `blessforge.sqlite3` to `STATE_DIR/blessforge.db`).
 3. A machine's servers: its key is
    `printf 'blessforge node <id>' | openssl dgst -sha256 -hmac '<the recovery key>'`
    (the hex at the end), with `RESTIC_REPOSITORY=.../node-<id>`, and

@@ -53,7 +53,6 @@ import _dbtest  # noqa: E402 -- a temp database; must come before `app`
 import httpx  # noqa: E402
 from sqlalchemy import select  # noqa: E402
 
-from agent import offsite as agent_offsite  # noqa: E402
 from agent import restic  # noqa: E402
 from app import (access, auth, db, engine, main, nodes, offsite, settings,  # noqa: E402
                  staffalerts, surfaces, unlock, vault)
@@ -163,6 +162,22 @@ async def main_() -> None:
     restic.BINARY = real
     check("a machine without restic says so", missing_said and missing_said[0] == "missing",
           missing_said)
+    newer = ('pg_restore: error: could not execute query: ERROR:  unrecognized configuration '
+             'parameter "transaction_timeout"\nCommand was: SET transaction_timeout = 0;\n')
+    broken = ('pg_restore: error: could not execute query: ERROR:  relation "users" already '
+              'exists\nCommand was: CREATE TABLE public.users (...);\n')
+    check("putting the database back: a newer pg_restore than the server, refused only "
+          "the setting the server does not know, is a restore; any other error, or that one "
+          "beside another, is not",
+          offsite.restore_failed(0, "") is None
+          and offsite.restore_failed(1, newer + "pg_restore: warning: errors ignored on "
+                                     "restore: 1\n") is None
+          and "already exists" in (offsite.restore_failed(1, newer + broken + "pg_restore: "
+                                   "warning: errors ignored on restore: 2\n") or "")
+          and "already exists" in (offsite.restore_failed(1, broken + "pg_restore: warning: "
+                                   "errors ignored on restore: 1\n") or "")
+          and offsite.restore_failed(1, newer) is not None
+          and offsite.restore_failed(1, "") == "exit 1")
 
     # --- a machine and its servers ------------------------------------------------------
     made = await nodes.register(
@@ -214,7 +229,7 @@ async def main_() -> None:
         except offsite.OffsiteError as e:
             said = str(e)
         check("nothing starts before where they go is set", "where to keep them" in said, said)
-        await settings.write({"backup.repository": f"s3:https://storage.example.org/fox"},
+        await settings.write({"backup.repository": "s3:https://storage.example.org/fox"},
                              by=chief["id"])
         try:
             await offsite.start(by=chief["id"], username="chief")
