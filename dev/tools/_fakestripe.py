@@ -898,12 +898,27 @@ class FakeStripe:
                              "url": "/v1/invoice_payments"})
 
         if head == "refunds" and parts == ["refunds"] and method == "GET":
+            # https://docs.stripe.com/api/refunds/list: by payment, or by
+            # `created[gte|lte]` (the dashboard's month), newest first, paged.
             rows = [r for r in world.of("refunds").values()
                     if (not asked.get("payment_intent")
                         or r["payment_intent"] == asked["payment_intent"])
                     and (not asked.get("charge") or r["charge"] == asked["charge"])]
-            return self._ok({"object": "list", "data": rows[::-1], "has_more": False,
-                             "url": "/v1/refunds"})
+            since = asked.get("created") if isinstance(asked.get("created"), dict) else {}
+            if "gte" in since:
+                rows = [r for r in rows if r["created"] >= int(since["gte"])]
+            if "lte" in since:
+                rows = [r for r in rows if r["created"] <= int(since["lte"])]
+            rows = rows[::-1]
+            after = asked.get("starting_after")
+            if after:
+                at = next((i for i, r in enumerate(rows) if r["id"] == after), None)
+                if at is None:
+                    return self._missing("refund", after, "starting_after")
+                rows = rows[at + 1:]
+            limit = max(1, min(int(asked.get("limit", 10)), 100))
+            return self._ok({"object": "list", "data": rows[:limit],
+                             "has_more": len(rows) > limit, "url": "/v1/refunds"})
 
         if head == "refunds" and len(parts) == 2 and method == "GET":
             found = world.of("refunds").get(parts[1])

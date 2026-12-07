@@ -1368,6 +1368,53 @@ and the storefront: who changed a price, who was given room, who signed in,
 with the before and after of each change. The panel's own log stays at the
 panel.
 
+### The dashboard address
+
+`dash.` shows how the business is doing and changes nothing: every route
+there is a read, at that address only. Who sees what follows the role:
+
+| Account | Servers | Machines | Revenue | Failed orders |
+| --- | --- | --- | --- | --- |
+| Owner | yes | yes | yes | yes, with amounts |
+| Admin | yes | yes | no | yes, without amounts |
+| Billing | no | no | yes | yes, with amounts |
+| Support | yes | no | no | no |
+
+Each also sees the alerts about what it sees.
+
+- **Servers**: every sold server, its customer, plan and machine, its state
+  (running, stopped, suspended, kept, in a crash loop, on a machine that is not
+  answering), players, CPU, memory and disk from its machine's last reading,
+  and what went wrong lately (crashes today, a crash loop, a full or nearly
+  full disk, a restart before memory ran out). What needs a look comes first.
+  A reading older than ten minutes is not shown as now.
+- **Machines**: each machine's memory as shared out (to sell, given, held for
+  orders being paid, free, running), the house's own part, and its disk.
+- **Revenue**, one mode at a time, from billing's own copies of Stripe's
+  invoices. *Now*: monthly recurring revenue (each paying subscription's last
+  whole bill before tax, per month of the period it covers; a discount counts
+  while it lasts, an upgrade from its first full bill), who is late and what
+  they owe, what is set to end, what is disputed. *For a month*: bills paid,
+  before tax and tax, money sent back, new and cancelled subscriptions, ones
+  ended unpaid, failed payments, new disputes; and six months of money paid.
+  **Compare with Stripe** puts the month's bills paid and refunds beside
+  Stripe's own lists, bill by bill, and names any bill on one side only or for
+  a different amount. It only reads, and once per person every half minute.
+- **Failed orders**: orders paid for that no server could be made for, and
+  where their refund is.
+- **Alerts**: what needed a look in the last month.
+
+**Staff alerts.** The same alerts reach people where they are: by mail to one
+address and in a Discord channel, set at config (Mail, "Staff alerts"; the
+Discord webhook under Keys). A sold server that crash-loops or fills its disk,
+an order or payment that needs a look, and a machine that stops answering for
+three minutes or runs low on disk (each said once, and once more when it is
+well). A burst is one message, and there is at most one message every few
+minutes (the setting); order, billing and tax alerts can be kept off a channel
+others read. What leaves has no customer's email address in it and pings
+nobody, and only Discord's own webhook addresses are accepted. A message
+Discord refuses is tried again, and given up on in the log.
+
 ### Updating from 2.1 (Crafty)
 
 2.2 no longer drives Crafty: it runs servers through its own node agent. An
@@ -1826,7 +1873,11 @@ itself, and "Pay now" for nobody else's invoice. `test_billingcheck.py` breaks
 each of billing's five rules by hand and sees the daily check find it, say it
 once and change nothing; it also signs two customers in and tries every console
 route that names a thing with the other one's names (a new route joins the sweep
-by itself). The guards of these suites were removed once, one at a time, to see
+by itself). `test_dashboard.py` is the dashboard and the staff alerts: each role
+over HTTP against each section, nothing changed by looking, revenue for a month
+against Stripe's lists (and the differences it must find), crash loops, full
+disks and silent machines, and alerts said once, quietly, without addresses or
+pings, to Discord and nowhere else. The guards of these suites were removed once, one at a time, to see
 the suite notice. CI also runs the pools on a real kernel (`dev/tools/live_pools.py`:
 the installer as root, the agent's own code, containers that really take
 memory, and Linux made to choose who gives way). And it runs two customers

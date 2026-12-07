@@ -192,6 +192,18 @@ _SPECS = (
          "secret key (under Keys); empty follows the environment.",
          max_len=100, pattern=r"[A-Za-z0-9_-]{10,100}",
          shape="that is not what a site key looks like."),
+    # --- staff alerts -----------------------------------------------------
+    # Where the dashboard's alerts go (app/staffalerts.py). The Discord
+    # webhook holds a secret, so it is a key (under Keys), not a setting.
+    Spec("alerts.email", "text", "", "alerts", "Mail alerts to",
+         "One address, such as a shared inbox. Empty: alerts are not mailed.",
+         max_len=200,
+         pattern=r"[^@\s]+@[^@\s]+\.[^@\s]+", shape="that is not an email address."),
+    Spec("alerts.money", "bool", True, "alerts", "Send order, billing and tax alerts too",
+         "Off: only servers and machines. For a Discord channel that others can read."),
+    Spec("alerts.quiet", "int", 10, "alerts", "Minutes between two alert messages",
+         "What happens in between waits and goes in the next one, so a bad hour is a "
+         "few messages and not a hundred.", lo=1, hi=240),
     # --- mail -------------------------------------------------------------
     # Set a server here and ALL of these apply, with the password under
     # Keys; leave the server empty and mail is as the environment says.
@@ -219,7 +231,7 @@ _SPECS = (
 )
 SPECS: dict[str, Spec] = {spec.key: spec for spec in _SPECS}
 GROUPS = ("business", "shop", "payments", "tax", "timings", "refunds", "maintenance", "accounts",
-          "mail", "mail texts")
+          "alerts", "mail", "mail texts")
 
 # How stale `peek` may be. The owner's change is in the database at once;
 # the other process (the storefront and the console run apart from config)

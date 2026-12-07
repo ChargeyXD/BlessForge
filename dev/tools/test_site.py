@@ -314,7 +314,8 @@ async def main_():
           read == {n for n, used in says.items() if used}
           and read == {"smtp.password", "turnstile.secret", "curseforge.key",
                        "stripe.secret.test", "stripe.secret.live",
-                       "stripe.webhook.test", "stripe.webhook.live"}, (read, says))
+                       "stripe.webhook.test", "stripe.webhook.live",
+                       "alerts.discord"}, (read, says))
 
     # --- 4. the words of the mails --------------------------------------------------------
     stored = {n: await st.get(f"mail.text.{n}") for n in mailtext.BUILTIN}

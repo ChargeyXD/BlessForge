@@ -106,6 +106,16 @@ export function card({ icon: glyph, title, count, actions }, ...body) {
     h('div.pad', ...body));
 }
 
+/* A figure with its name and a line under it: `tone` is ok, warn or bad. */
+export function kpi(label, value, under, tone = '') {
+  return h('div.kpi',
+    h('div.lbl', label),
+    h(`div.v${tone ? `.${tone}` : ''}.tnum`, value),
+    under ? h('div.sub', under) : null);
+}
+
+export const kpis = (...items) => h('div.kpis', ...items.filter(Boolean));
+
 export const sub = (...text) => h('p.cf-sub', ...text);
 export const note = (text, tone = '') => h(`div.note${tone ? `.${tone}` : ''}`, text);
 export const nothing = (text) => h('p.cf-nothing', text);

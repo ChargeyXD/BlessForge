@@ -223,7 +223,12 @@ def create_app(cfg: AgentConfig | None = None) -> FastAPI:
                 # The event loop's worst lag in the last minute (or since
                 # lag_since, an epoch time): the node's own stall meter.
                 "loop_lag_ms": round(1000 * state["lag"].worst(
-                    lag_since or time.time() - 60), 1)}
+                    lag_since or time.time() - 60), 1),
+                # Each server's disk as the disk watchdog last measured it
+                # (check_disks), in MB: the dashboard's per-server disk. A
+                # number already known, so asking never walks a folder.
+                "disk_used_mb": {uuid: int(seen[0] // 1048576)
+                                 for uuid, seen in list(sup().disk_seen.items())}}
 
     # --- servers ----------------------------------------------------------------
 

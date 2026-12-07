@@ -57,6 +57,9 @@ class Slot:
     # of the program that will use it; the owner's screen says which those
     # are, so a key typed here is never taken for one that is at work.
     used: bool = True
+    # The whole of it must look like this (a regular expression), when it
+    # is a thing of a known shape such as an address.
+    shape: str = ""
 
 
 _STRIPE = "From Stripe's dashboard, Developers, API keys. A restricted key is better."
@@ -76,6 +79,14 @@ _SLOTS = (
     Slot("turnstile.secret", "accounts", "Cloudflare Turnstile secret key",
          "For the check shown after repeated wrong sign-ins."),
     Slot("curseforge.key", "content", "CurseForge API key"),
+    Slot("alerts.discord", "alerts", "Discord webhook for staff alerts",
+         "In Discord: the channel's settings, Integrations, Webhooks, New Webhook, Copy "
+         "Webhook URL. The whole address: it holds the webhook's secret.",
+         starts=("https://discord.com/api/webhooks/", "https://discordapp.com/api/webhooks/",
+                 "https://ptb.discord.com/api/webhooks/",
+                 "https://canary.discord.com/api/webhooks/"),
+         shape=r"https://(ptb\.|canary\.)?discord(app)?\.com/api/webhooks/\d{5,30}/"
+               r"[A-Za-z0-9_\-]{20,200}"),
     Slot("dns.token", "network", "DNS service API token",
          "For giving servers a name of their own.", used=False),
     Slot("backup.access_key", "backups", "Backup storage access key", used=False),
@@ -145,6 +156,9 @@ def check(name: str, value: Any) -> str:
         if slot.starts and not any(text.startswith(p) for p in slot.starts):
             raise VaultError(f"{slot.label}: one of those starts with "
                              f"{' or '.join(slot.starts)}.")
+        if slot.shape and not re.fullmatch(slot.shape, text):
+            raise VaultError(f"{slot.label}: that is not the whole of one. Copy it again "
+                             "from where it was issued.")
     return text
 
 

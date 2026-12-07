@@ -199,6 +199,21 @@ function testMail(repaint) {
   });
 }
 
+/* A test alert, now, to every place alerts go: the session's unlock is
+   asked for in place if it has run out. */
+async function testAlert() {
+  try {
+    const a = await change(() => api.post('/api/config/alerts/test', {}));
+    if (!a) return;
+    const places = [a.email ? `mailed to ${a.email}` : null,
+      a.discord ? (a.posted ? 'posted to Discord' : 'waiting for Discord') : null];
+    toast(`A test alert was ${places.filter(Boolean).join(' and ')}`, 'ok');
+  } catch (e) {
+    if (e?.status === 401) { location.reload(); return; }
+    toastError(e, 'No test alert was sent');
+  }
+}
+
 function textCard(spec, data) {
   const now = data.values[spec.key];
   const builtIn = same(now, spec.default);
@@ -250,6 +265,15 @@ export async function mailTab(body, repaint) {
         + 'it empty and mail is as the environment has it. The two are never mixed: '
         + 'the password for a server typed here is the one under Keys, and no other.',
       extra: sub(h('a', { href: '#/keys' }, 'The mail password is set under Keys.')),
+    }),
+    settingsCard(data, 'alerts', {
+      icon: 'bell', title: 'Staff alerts',
+      lead: 'What the dashboard lists as needing a look, sent where somebody sees it: a '
+        + 'sold server in a crash loop or out of disk, a machine that stops answering, and '
+        + 'an order or payment that needs a look.',
+      extra: h('div',
+        sub(h('a', { href: '#/keys' }, 'A Discord channel\'s webhook is set under Keys.')),
+        h('div.btnrow', button('Send a test alert', testAlert, { glyph: 'send' }))),
     }),
     ...texts.map((spec) => textCard(spec, data))));
 }

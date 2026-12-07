@@ -1,7 +1,7 @@
 /* ============================================================
    door — the page at an address whose own interface is not
-   built yet (dash, support), and the way in to the console's
-   and config's. The home address has a page of its own
+   built yet (support), and the way in to the console's,
+   config's and the dashboard's. The home address has a page of its own
    (home.js) and never loads this one.
 
    Each address is its own front door with its own sign-in and
@@ -13,7 +13,8 @@
 
    The config address has its first screens: the machines' memory, and
    customers and the room each has been given (views/config.js). The
-   console has all of its own (views/console.js).
+   console has all of its own (views/console.js), and so has the
+   dashboard (views/dash.js).
 
    The panel address never serves this; it has the full shell.
    ============================================================ */
@@ -24,7 +25,7 @@ import { session, refreshSession, loginScreen, logout, gateFrame } from './auth.
 const DOORS = {
   console: ['Your servers', ''],
   config: ['Configuration', 'Memory, and later plans, prices and payment settings.'],
-  dash: ['Dashboard', 'Every sold server, capacity and revenue will be shown here.'],
+  dash: ['Dashboard', 'Every sold server, the machines, revenue and alerts.'],
   support: ['Support', 'Tickets, and a customer\'s server with their consent, will be handled here.'],
 };
 
@@ -79,6 +80,12 @@ async function paint() {
         hl(), h('span', 'Sign out')),
     });
     mount(main, frame.node);
+    return;
+  }
+  if (session.door === 'dash') {
+    // How the business is doing, read only: sections by role.
+    const { dashView } = await import('./views/dash.js');
+    await dashView(main, { who, signOut: async () => { await logout(); } });
     return;
   }
   if (session.door === 'config') {

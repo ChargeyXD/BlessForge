@@ -61,6 +61,10 @@ SIGN_IN = surfaces.SIGN_IN
 CONFIG_ONLY = frozenset({surfaces.CONFIG})
 CONSOLE_ONLY = frozenset({surfaces.CONSOLE})
 HOME_ONLY = frozenset({surfaces.HOME})
+# The dashboard's own routes (app/dashboard.py): read only, every one. Who
+# may open the address is surfaces.account_allowed; which section each role
+# is shown is decided in the route (dashboard.SECTIONS).
+DASH_ONLY = frozenset({surfaces.DASH})
 # A server's own routes that its customer has at the console as well as the
 # house has at the panel. Which SERVERS each door has is not decided here
 # but by the wall (app/wall.py): the panel's are the house's, the console's
@@ -105,6 +109,15 @@ RULES: list[Rule] = [
     # documents' current versions, who sells. Nobody signs in there.
     _r("GET", "/api/home", PUBLIC, doors=HOME_ONLY),
     _r("GET", "/api/home/legal/{document}", PUBLIC, doors=HOME_ONLY),
+    # The dashboard (app/dashboard.py): read only. Any account the address
+    # lets in; the route says which sections its role is shown.
+    _r("GET", "/api/dash", ANY, doors=DASH_ONLY),
+    _r("GET", "/api/dash/servers", ANY, doors=DASH_ONLY),
+    _r("GET", "/api/dash/machines", ANY, doors=DASH_ONLY),
+    _r("GET", "/api/dash/revenue", ANY, doors=DASH_ONLY),
+    _r("GET", "/api/dash/revenue/compare", ANY, doors=DASH_ONLY),
+    _r("GET", "/api/dash/orders", ANY, doors=DASH_ONLY),
+    _r("GET", "/api/dash/alerts", ANY, doors=DASH_ONLY),
     _r("POST", "/api/auth/login", PUBLIC, doors=SIGN_IN),
     # The first account, made with the setup code from the server log.
     # At the panel only: an install is not set up from a public address.
@@ -260,6 +273,8 @@ RULES: list[Rule] = [
     _r("POST", "/api/config/payments/{mode}/connect", ADMIN, doors=CONFIG_ONLY),
     _r("POST", "/api/config/payments/{mode}/missed", ADMIN, doors=CONFIG_ONLY),
     _r("POST", "/api/config/payments/rules", ADMIN, doors=CONFIG_ONLY),
+    _r("GET", "/api/config/alerts", ADMIN, doors=CONFIG_ONLY),
+    _r("POST", "/api/config/alerts/test", ADMIN, doors=CONFIG_ONLY),
     _r("GET", "/api/config/payments/notices", ADMIN, doors=CONFIG_ONLY),
     _r("POST", "/api/config/payments/notices/{notice_id}/again", ADMIN, doors=CONFIG_ONLY),
     # What is for sale (app/catalogue.py): plans, their prices, coupons.

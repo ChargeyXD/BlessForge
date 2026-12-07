@@ -31,6 +31,7 @@ from app import (
     cache,
     catalogue,
     clientscan,
+    dashboard,
     config,
     configs,
     db,
@@ -62,6 +63,7 @@ from app import (
     roulette,
     settings as bizsettings,
     specs,
+    staffalerts,
     stripeapi,
     stripelink,
     surfaces,
@@ -140,6 +142,10 @@ async def _lifespan(_app: FastAPI):
     # Subscriptions are kept in step with Stripe, and a late payer's dates
     # are acted on (app/billing.py), the same way.
     background.append(asyncio.create_task(billing.run_forever()))
+    if house:
+        # Alerts by mail and Discord, and the machines watched for them
+        # (app/staffalerts.py): the process that can reach the agents.
+        background.append(asyncio.create_task(staffalerts.run_forever()))
     if not config.REDIS_URL and house:
         background.append(asyncio.create_task(watcher.run_forever()))
         from app import history, schedules
@@ -6879,6 +6885,31 @@ async def config_payments_rules(request: Request) -> Response:
     return JSONResponse({"ok": True, "check": await billingcheck.last()})
 
 
+@app.get("/api/config/alerts")
+async def config_alerts(request: Request) -> dict:
+    """Where the staff alerts go: the address, whether Discord is set, and
+    whether mail can be sent at all."""
+    if not request.state.user.get("owner"):
+        raise HTTPException(status_code=403, detail="Only an owner can see that.")
+    return {"alerts": await staffalerts.where_to()}
+
+
+@app.post("/api/config/alerts/test")
+async def config_alerts_test(request: Request) -> Response:
+    """A test alert to every place alerts go, now."""
+    actor = await _owner_unlocked(request, "send a test alert")
+    try:
+        sent = await staffalerts.test()
+    except staffalerts.AlertError as e:
+        return JSONResponse({"detail": str(e)}, status_code=e.status)
+    await auth.audit(actor=actor["username"], action="config.alerts",
+                     detail="sent a test alert to "
+                     + " and ".join(w for w in ("mail" if sent["email"] else "",
+                                                "Discord" if sent["discord"] else "") if w),
+                     ip=_client_ip(request))
+    return JSONResponse({"ok": True, **sent})
+
+
 # --- what is for sale: plans, prices and coupons (the owner, at config) -------------
 # app/catalogue.py has the rules. Reading needs the owner; every change needs
 # the session unlocked (above), and is in the log with what it was before.
@@ -7658,6 +7689,74 @@ async def favicon():
         raise HTTPException(404, "no icon")
     return FileResponse(path, media_type="image/png")
 
+
+# --- the dashboard address (app/dashboard.py) ---------------------------------------
+# Read only: every route here is a GET, and none of them changes anything,
+# here or at Stripe. Who sees which section is dashboard.SECTIONS; a section
+# that is not yours answers 403, the same at every route.
+
+
+def _dash(request: Request, section: str | None = None) -> dict:
+    user = request.state.user
+    if section is not None and not dashboard.may(user, section):
+        raise HTTPException(status_code=403, detail="That is not shown to your role.")
+    return user
+
+
+def _dash_refusal(e: dashboard.DashError) -> JSONResponse:
+    return JSONResponse({"detail": str(e)}, status_code=e.status)
+
+
+@app.get("/api/dash")
+async def dash_front(request: Request) -> dict:
+    """Which sections this account has; for the owner, where alerts go."""
+    return await dashboard.front(_dash(request))
+
+
+@app.get("/api/dash/servers")
+async def dash_servers(request: Request) -> dict:
+    _dash(request, "servers")
+    return await dashboard.servers()
+
+
+@app.get("/api/dash/machines")
+async def dash_machines(request: Request) -> dict:
+    _dash(request, "machines")
+    return await dashboard.machines()
+
+
+@app.get("/api/dash/revenue")
+async def dash_revenue(request: Request, mode: str = "", month: str = "") -> Response:
+    _dash(request, "revenue")
+    try:
+        chosen = dashboard.mode_of(mode, await bizsettings.get("stripe.mode"))
+        return JSONResponse(await dashboard.revenue(chosen, month or None))
+    except dashboard.DashError as e:
+        return _dash_refusal(e)
+
+
+@app.get("/api/dash/revenue/compare")
+async def dash_revenue_compare(request: Request, mode: str = "", month: str = ""
+                               ) -> Response:
+    """A month of revenue beside Stripe's own lists. Reads Stripe."""
+    user = _dash(request, "revenue")
+    try:
+        chosen = dashboard.mode_of(mode, await bizsettings.get("stripe.mode"))
+        return JSONResponse(await dashboard.compare(chosen, month or None,
+                                                    who=user.get("id")))
+    except dashboard.DashError as e:
+        return _dash_refusal(e)
+
+
+@app.get("/api/dash/orders")
+async def dash_orders(request: Request) -> dict:
+    user = _dash(request, "orders")
+    return await dashboard.failed_orders(money=dashboard.may(user, "revenue"))
+
+
+@app.get("/api/dash/alerts")
+async def dash_alerts(request: Request) -> dict:
+    return await dashboard.alerts(_dash(request))
 
 
 # --- one image, two processes ---------------------------------------------------

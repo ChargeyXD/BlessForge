@@ -527,7 +527,36 @@ async def node_live(node_id: str, timeout: float = 5) -> dict | None:
             # The closed network sold servers run on (agent/soldnet.py), as
             # the agent knows it now. None from an agent that has not got one.
             "network": _network_report(sysinfo.get("sold_network")),
-            "agent_version": sysinfo.get("agent_version")}
+            "agent_version": sysinfo.get("agent_version"),
+            # The machine's own disk, and each server's as the agent last
+            # measured it (the dashboard, app/dashboard.py).
+            "disk_total_mb": _mb(sysinfo.get("disk_total")),
+            "disk_free_mb": _mb(sysinfo.get("disk_free")),
+            "disks": _disks(sysinfo.get("disk_used_mb"))}
+
+
+def is_agent(node_id: str) -> bool:
+    """Whether this node is a machine with an agent to ask (not the
+    single-box Docker engine or the test stand-in)."""
+    _ensure()
+    return hasattr(_drivers.get(node_id), "_call")
+
+
+def _mb(value) -> int | None:
+    """Bytes an agent reported, as whole MB; None if it is not a number."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
+        return None
+    return int(value // 1048576)
+
+
+def _disks(value) -> dict[str, int]:
+    """An agent's per-server disk figures, kept to what they can be: a
+    server's id and a whole number of MB. Anything else is dropped."""
+    if not isinstance(value, dict):
+        return {}
+    return {str(k): int(v) for k, v in list(value.items())[:5000]
+            if isinstance(k, str) and 0 < len(k) <= 64
+            and isinstance(v, int) and not isinstance(v, bool) and v >= 0}
 
 
 def _network_report(got) -> dict | None:

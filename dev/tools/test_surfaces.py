@@ -299,9 +299,18 @@ not_panel = [r for r in policy.RULES if "panel" not in r.doors]
 at_config = [r for r in not_panel if r.doors == frozenset({"config"})]
 at_console = [r for r in not_panel if r.doors == frozenset({"console"})]
 at_home = [r for r in not_panel if r.doors == frozenset({"home"})]
-check("the rules away from the panel are each at one address: config's, the console's "
-      "or home's", len(at_config) + len(at_console) + len(at_home) == len(not_panel),
+at_dash = [r for r in not_panel if r.doors == frozenset({"dash"})]
+check("the rules away from the panel are each at one address: config's, the console's, "
+      "home's or the dashboard's",
+      len(at_config) + len(at_console) + len(at_home) + len(at_dash) == len(not_panel),
       f"{[(r.method, r.pattern.pattern, sorted(r.doors)) for r in not_panel]}")
+check("the dashboard's own are reads, every one, for any account the address lets in "
+      "(app/dashboard.py says which sections each role is shown)",
+      sorted((r.method, r.pattern.pattern, r.permission) for r in at_dash) == sorted(
+          ("GET", policy._r("GET", p, policy.ANY).pattern.pattern, policy.ANY) for p in (
+              "/api/dash", "/api/dash/servers", "/api/dash/machines", "/api/dash/revenue",
+              "/api/dash/revenue/compare", "/api/dash/orders", "/api/dash/alerts")),
+      f"{[(r.method, r.pattern.pattern) for r in at_dash]}")
 check("home's own are two reads open to anybody: what is for sale, and a legal document",
       sorted((r.method, r.pattern.pattern, r.permission) for r in at_home) == sorted([
           ("GET", "^/api/home$", policy.PUBLIC),
@@ -340,6 +349,8 @@ CONFIG = [pat(m, p) for m, p in (
     ("POST", "/api/config/payments/{mode}/connect"),
     ("POST", "/api/config/payments/{mode}/missed"),
     ("POST", "/api/config/payments/rules"),
+    # ...and where the staff alerts go, with a test (app/staffalerts.py).
+    ("GET", "/api/config/alerts"), ("POST", "/api/config/alerts/test"),
     ("GET", "/api/config/payments/notices"),
     ("POST", "/api/config/payments/notices/{notice_id}/again"),
     ("GET", "/api/config/plans"), ("POST", "/api/config/plans"),

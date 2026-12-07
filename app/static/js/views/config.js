@@ -21,18 +21,11 @@
 import {
   h, hl, mount, icon, api, toast, toastError, modal, field, pill, bar, ago,
 } from '../core.js';
-import { lockBadge, noteUnlock, change, check } from './config/kit.js';
+import { lockBadge, noteUnlock, change, check, kpi } from './config/kit.js';
 
 const gb = (mb) => `${(Number(mb || 0) / 1024).toFixed(1).replace(/\.0$/, '')} GB`;
 const toMb = (value) => Math.round(Number(value) * 1024);
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
-
-function kpi(label, value, sub, tone = '') {
-  return h('div.kpi',
-    h('div.lbl', label),
-    h(`div.v${tone ? `.${tone}` : ''}.tnum`, value),
-    sub && h('div.sub', sub));
-}
 
 function codeField(onInput) {
   return field('Code from your authenticator app', h('input.inp', {

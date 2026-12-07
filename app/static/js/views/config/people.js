@@ -27,6 +27,7 @@ import {
 const KEY_GROUPS = {
   payments: 'Payments', mail: 'Mail', accounts: 'Customer accounts',
   content: 'Mods and modpacks', network: 'Names for servers', backups: 'Backup storage',
+  alerts: 'Staff alerts',
 };
 
 function setKey(key, repaint) {

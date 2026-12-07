@@ -1357,6 +1357,8 @@ html .sec-head h2,html .adm-title{font-family:var(--brush);text-transform:none;l
 .cf-sub{font-size:var(--fs-small);color:var(--faint);margin:0 0 var(--sp-3);
   max-width:var(--measure);line-height:1.5}
 .cf-nothing{margin:0;color:var(--faint);font-size:var(--fs-text)}
+/* A few short lines in one cell (what went wrong with a server lately). */
+.cf-list{margin:0;padding-left:var(--sp-4);font-size:var(--fs-note)}
 .cf-two{display:grid;gap:2px;min-width:0}
 .cf-under{display:block;font-size:var(--fs-note);color:var(--faint);font-weight:400;
   overflow-wrap:anywhere}
