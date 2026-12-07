@@ -122,6 +122,7 @@ class Offsite:
         self.sup = sup
         self.jobs: dict[str, dict[str, Any]] = {}
         self.busy = False
+        self._task: asyncio.Task | None = None
         self._version: tuple[float, str | None] = (0.0, None)
 
     @property
@@ -154,7 +155,9 @@ class Offsite:
         self.busy = True
         work = self._night(where, body, record) if kind == "night" else \
             self._drill(where, body, record)
-        asyncio.create_task(self._run(work, record))
+        # Held here: the loop itself keeps no hold on a task, and one nothing
+        # holds can be collected in the middle of a night.
+        self._task = asyncio.create_task(self._run(work, record))
         return job_id
 
     async def _run(self, work, record: dict) -> None:
@@ -222,6 +225,12 @@ class Offsite:
         except restic.ResticError as e:
             out["error"] = str(e)[:restic.SAID]
             self._say(record, f"{uuid}: {e}")
+        except Exception as e:          # noqa: BLE001 -- this server's, not the night's
+            # A server that stops or is deleted while it is being saved, a
+            # folder that cannot be read: said for this one server, and the
+            # night goes on to the others.
+            out["error"] = f"{type(e).__name__}: {e}"[:300]
+            self._say(record, f"{uuid}: {out['error']}")
         finally:
             if saving_off and srv.running is not None:
                 try:

@@ -104,6 +104,71 @@ async def everything_said() -> str:
         f"{a.action} {a.detail}" for a in log)
 
 
+async def night_goes_on() -> bool:
+    """The agent's night with restic stood in for: a server whose save cannot
+    be asked for (it stopped at that moment) is said on its own line, the
+    next one is still backed up, and saving is switched back on."""
+    import types
+    from agent import offsite as node_side
+
+    class Running:
+        def __init__(self):
+            self.sent = []
+
+        async def send(self, line):
+            self.sent.append(line)
+
+    class Console:
+        def feed(self, line):
+            pass
+
+    folders = pathlib.Path(tempfile.mkdtemp(prefix="bf-night-"))
+    servers = {}
+    for uuid in (A, B):
+        (folders / uuid).mkdir()
+        servers[uuid] = types.SimpleNamespace(running=Running(), state="running",
+                                              console=Console())
+    locks: dict = {}
+
+    async def flush(srv, say):
+        if srv is servers[A]:
+            raise BrokenPipeError("the server went away")
+        return True
+
+    sup = types.SimpleNamespace(
+        servers=servers, cfg=types.SimpleNamespace(node_id="box", state_dir=str(folders)),
+        folder=lambda uuid: folders / uuid,
+        _backup_lock=lambda uuid: locks.setdefault(uuid, asyncio.Lock()),
+        _flush_saves=flush)
+    backed_up = []
+
+    async def must(where, *args, **kw):
+        if args[0] == "backup":
+            backed_up.append(args[1])
+            return b'{"message_type":"summary","snapshot_id":"abc","total_files_processed":1}'
+        return b"[]"
+
+    async def fine(*a, **kw):
+        return "opened"
+
+    async def ran(*a, **kw):
+        return 0, b"", ""
+    real = restic.must, restic.ready, restic.run
+    restic.must, restic.ready, restic.run = must, fine, ran
+    try:
+        side = node_side.Offsite(sup)
+        record = {"log": []}
+        got = await side._night(restic.Where("/x/y", "p" * 20), {}, record)
+    finally:
+        restic.must, restic.ready, restic.run = real
+        shutil.rmtree(folders, ignore_errors=True)
+    by = {s["server"]: s for s in got["servers"]}
+    return (got["ok"] is False and by[A]["ok"] is False and "BrokenPipeError" in by[A]["error"]
+            and by[B]["ok"] is True and backed_up == [str(folders / B)]
+            and servers[A].running.sent == ["save-on"] and servers[B].running.sent == ["save-on"]
+            and any(A in line for line in record["log"]))
+
+
 async def main_() -> None:
     await _dbtest.fresh()
     offsite.POLL = 0.3
@@ -178,6 +243,9 @@ async def main_() -> None:
                                    "errors ignored on restore: 1\n") or "")
           and offsite.restore_failed(1, newer) is not None
           and offsite.restore_failed(1, "") == "exit 1")
+
+    check("one server that cannot be saved does not end the night for the others on its "
+          "machine", await night_goes_on())
 
     # --- a machine and its servers ------------------------------------------------------
     made = await nodes.register(
