@@ -106,6 +106,20 @@ class Events:
 # server is), and then whatever it is told on its console -- which is how a
 # plugin's code would behave, with none of a plugin's manners.
 CUSTOMER = r'''
+# Connections opened as fast as one program can: a shell forking for each
+# one is too slow, under a sold server's CPU limit, to pass the table's.
+BURST='import java.net.*;
+public class Burst { public static void main(String[] a) {
+  int n = Integer.parseInt(a[0]), r = 0, u = 0;
+  for (int i = 0; i < n; i++) {
+    try (Socket s = new Socket()) {
+      s.connect(new InetSocketAddress(a[1], Integer.parseInt(a[2])), 3000); u++;
+    } catch (ConnectException e) {
+      if (String.valueOf(e.getMessage()).contains("refused")) r++; else u++;
+    } catch (Exception e) { u++; }
+  }
+  System.out.println("burst " + a[0] + " " + a[1] + " " + a[2] + " refused=" + r + " other=" + u);
+} }'
 mkdir -p /server/www && echo "hello from $1" > /server/www/index.html
 jwebserver -b 0.0.0.0 -p "$SERVER_PORT" -d /server/www >/dev/null 2>&1 &
 p() { o=$(timeout 4 bash -c "exec 3<>/dev/tcp/$1/$2" 2>&1); r=$?
@@ -123,14 +137,8 @@ while IFS= read -r line; do
     who)     echo "iam uid=$(id -u) caps=$(grep CapEff /proc/self/status | cut -f2)" ;;
     six)     echo "six $(grep -v " lo$" /proc/net/if_inet6 2>/dev/null | wc -l)" ;;
     mounts)  echo "mounts $(grep -c " /server " /proc/self/mountinfo) $(grep -c docker.sock /proc/self/mountinfo)" ;;
-    burst)   timeout 60 bash -c '
-               one() { r=0; u=0; for _ in $(seq "$1"); do
-                         o=$( (exec 3<>"/dev/tcp/$2/$3") 2>&1 )
-                         case "$o" in *efused*) r=$((r+1));; *) u=$((u+1));; esac; done
-                       echo "$r $u"; }
-               for _ in 1 2 3 4 5 6 7 8; do one "$1" "$2" "$3" & done | {
-                 r=0; u=0; while read -r a b; do r=$((r+a)); u=$((u+b)); done
-                 echo "burst $1 $2 $3 refused=$r other=$u"; }' burst "$2" "$3" "$4" ;;
+    burst)   mkdir -p /server/bin && printf '%s\n' "$BURST" > /server/bin/Burst.java
+             timeout 60 java -Xmx48m /server/bin/Burst.java "$2" "$3" "$4" 2>/dev/null ;;
   esac
 done
 '''
@@ -390,9 +398,9 @@ async def main(base: pathlib.Path, systemd: bool, internet: bool) -> int:
               "limits (new connections, and bytes sent)",
               all(ip["a"] in text for text in sets.values()), sets)
         began = time.monotonic()
-        burst = await ask("a", f"burst 100 {soldnet.CANARY} {soldnet.PORT}", "burst", 90)
+        burst = await ask("a", f"burst 400 {soldnet.CANARY} {soldnet.PORT}", "burst", 90)
         counted = dict(kv.split("=", 1) for kv in (burst or "").split() if "=" in kv)
-        print(f"      800 connections, eight at a time, in "
+        print(f"      400 connections, one after another from Java, in "
               f"{time.monotonic() - began:.1f}s: {burst}")
         check("a server opening connections faster than the limit: the first are let "
               "through (refused by the reserved address, as ever), the rest turned back "

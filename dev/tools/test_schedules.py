@@ -140,12 +140,16 @@ async def table_and_runs():
           and after["last_result"].startswith("missed"), after.get("last_result"))
 
     # --- the daily-restart chain --------------------------------------------------------
-    made = await schedules.preset(sid, "daily_restart", {"time": "05:00", "warn": [5, 1],
-                                                         "tz": "UTC"})
+    # Twelve hours from now, so the chain's own time never falls inside the
+    # five minutes this run steps through (at 04:5x UTC, "05:00" did).
+    far = (dt.datetime.now(UTC) + dt.timedelta(hours=12)).hour
+    made = await schedules.preset(sid, "daily_restart", {"time": f"{far:02d}:00",
+                                                         "warn": [5, 1], "tz": "UTC"})
     check("the daily-restart preset is three linked steps: 5-min warning, 1-min "
           "warning, restart",
           [m["action"] for m in made] == ["say", "say", "restart"]
-          and made[0]["cron"] == "55 4 * * *" and made[1]["parent"] == made[0]["id"]
+          and made[0]["cron"] == f"55 {(far - 1) % 24} * * *"
+          and made[1]["parent"] == made[0]["id"]
           and made[1]["delay"] == 240 and made[2]["parent"] == made[1]["id"]
           and made[2]["delay"] == 60, [(m["action"], m["cron"], m.get("delay")) for m in made])
     mock.commands.clear()
