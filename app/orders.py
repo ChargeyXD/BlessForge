@@ -386,11 +386,28 @@ _COUPON_WORDS = {
 }
 
 
+async def _uses_waiting(s, coupon_id: int, *, but: int | None = None) -> int:
+    """How many orders still waiting to be paid hold a use of the coupon
+    (`but`: not counting that customer's own)."""
+    q = select(func.count(Order.id)).where(Order.coupon_id == coupon_id,
+                                           Order.state == "awaiting_payment")
+    if but is not None:
+        q = q.where(Order.user_id != but)
+    return int((await s.execute(q)).scalar() or 0)
+
+
+def _used_up(coupon: Coupon, waiting: int) -> bool:
+    return coupon.max_redemptions is not None \
+        and int(coupon.redeemed or 0) + waiting >= int(coupon.max_redemptions)
+
+
 async def _deal(s, *, plan: Any, term: Any, currency: Any, coupon: Any, floor_pct: int,
-                now: float, lock: bool = False) -> Deal:
+                now: float, lock: bool = False, own: int | None = None) -> Deal:
     """The plan, its price on offer and what a coupon takes off, as the
     database has them now. With `lock`, the coupon's row is held and the
-    orders still waiting to be paid count against its uses."""
+    orders still waiting to be paid count against its uses: everybody's but
+    those of the customer `own`, which `place` looks at itself (one of them
+    may be this very order, pressed a second time)."""
     code = plan.strip() if isinstance(plan, str) else ""
     row = (await s.execute(select(Plan).where(Plan.code == code, Plan.active.is_(True)))
            ).scalar_one_or_none() if code else None
@@ -417,11 +434,8 @@ async def _deal(s, *, plan: Any, term: Any, currency: Any, coupon: Any, floor_pc
         why = "unknown"         # one answer for every reason: a guess learns nothing
     elif found.kind == "amount" and found.currency != currency:
         why = "currency"
-    elif lock and found.max_redemptions is not None:
-        waiting = (await s.execute(select(func.count(Order.id)).where(
-            Order.coupon_id == found.id, Order.state == "awaiting_payment"))).scalar() or 0
-        if int(found.redeemed or 0) + int(waiting) >= int(found.max_redemptions):
-            why = "unknown"
+    elif lock and _used_up(found, await _uses_waiting(s, found.id, but=own)):
+        why = "unknown"
     if why:
         return Deal(row, price, None, why, amount, 0, False)
     worked = catalogue.after_discount(amount, kind=found.kind, value=int(found.value),
@@ -704,7 +718,8 @@ async def place(user: dict, body: Any, *, ip: str = "", now: float | None = None
                 raise OrderError("Orders are not open right now.", 503, "closed")
             deal = await _deal(s, plan=body.get("plan"), term=body.get("term"),
                                currency=body.get("currency"), coupon=body.get("coupon"),
-                               floor_pct=conf["floor_pct"], now=stamp, lock=True)
+                               floor_pct=conf["floor_pct"], now=stamp, lock=True,
+                               own=who.id)
             if coded and deal.coupon is None:
                 raise _BadCode(deal.coupon_error)
             waiting = (await s.execute(select(Order).where(
@@ -724,6 +739,11 @@ async def place(user: dict, body: Any, *, ip: str = "", now: float | None = None
                     "You have an order that is waiting to be paid. Pay it or cancel "
                     "it first.", 409, "order_waiting", order=waiting[0].number)
             else:
+                # Another order, not the one waiting: this customer's own
+                # waiting orders hold their uses of the code like anybody's.
+                if deal.coupon is not None \
+                        and _used_up(deal.coupon, await _uses_waiting(s, deal.coupon.id)):
+                    raise _BadCode("unknown")
                 expect = body.get("expect") if isinstance(body.get("expect"), dict) else {}
                 if expect.get("first_minor") != deal.first_minor \
                         or isinstance(expect.get("first_minor"), bool):
