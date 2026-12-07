@@ -276,14 +276,21 @@ class Projects:
         tmp.write_text(json.dumps(self.ids, sort_keys=True))
         os.replace(tmp, self.path)
 
-    def of(self, uuid: str) -> int:
+    def of(self, uuid: str, busy=None) -> int:
+        """The folder's id, a new one the first time. `busy(projid)` says
+        whether the kernel already counts something against an id -- an id
+        left on files by an earlier install, or by another tool -- and such
+        an id is passed over, or the server would be charged for those files."""
         with self.lock:
             if uuid in self.ids:
                 return self.ids[uuid]
             taken = set(self.ids.values())
             projid = FIRST_ID
-            while projid in taken:
+            while projid in taken or (busy is not None and busy(projid)):
                 projid += 1
+                if projid > FIRST_ID + WALK_MOST:
+                    raise QuotaError("no free project id: the kernel counts files "
+                                     "against every one tried")
             self.ids[uuid] = projid
             self._save()
             return projid
@@ -306,10 +313,25 @@ class Kernel:
         self.root = Path(root)
         self.projects = Projects(state_dir)
 
+    def busy(self, projid: int) -> bool:
+        """Whether the kernel counts any file or byte against the id."""
+        fd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            dq = _Dqblk()
+            try:
+                _quotactl_fd(fd, Q_GETQUOTA, projid, dq)
+            except OSError as e:
+                if e.errno in (errno.ENOENT, errno.ESRCH):
+                    return False      # XFS: no record for the id at all
+                raise
+            return bool(dq.curinodes or dq.curspace)
+        finally:
+            os.close(fd)
+
     def keep(self, uuid: str, folder: Path, disk_mb: int) -> dict:
         """Make the folder its own project (walking it the first time) and
         set its hard limit; 0 MB is no limit."""
-        projid = self.projects.of(uuid)
+        projid = self.projects.of(uuid, busy=self.busy)
         walked = None
         if project_of(folder) != projid:
             walked = adopt(folder, projid)

@@ -254,6 +254,9 @@ async def one(base: pathlib.Path, kind: str) -> None:
     written, code = write_as(UID, f2 / "x.bin", 100)
     check("a server put through the agent gets its limit",
           code in full and written <= 46 * MB, (written // MB, code))
+    check("...under a new id: the one the kernel still counts the first folder's files "
+          "against is passed over", sup.quotas.projects.known(uuid) not in (None, projid),
+          (sup.quotas.projects.known(uuid), projid))
     on_disk = sum(p.stat().st_blocks * 512 for p in f2.rglob("*") if p.is_file())
     seen = sup._disk_used(sup.servers[uuid])
     check("...and the watchdog reads the kernel's count: what is on the disk",

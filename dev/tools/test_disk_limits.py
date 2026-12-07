@@ -286,6 +286,11 @@ async def test_supervisor():
         again = quotas.Projects(cfg.state_dir)
         check("project ids are kept across a restart",
               again.known(a) == kernel.projects.known(a) and again.known(b) is not None)
+        fresh = quotas.Projects(pathlib.Path(cfg.state_dir) / "fresh")
+        counted = {quotas.FIRST_ID, quotas.FIRST_ID + 2}
+        got = [fresh.of(u, busy=lambda i: i in counted) for u in ("u1", "u2")]
+        check("an id the kernel already counts files against is passed over",
+              got == [quotas.FIRST_ID + 1, quotas.FIRST_ID + 3], got)
 
         # The watchdog: the kernel's count, every pass, no walk.
         sup.servers[a].running = FakeRunning()
