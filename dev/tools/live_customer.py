@@ -24,7 +24,15 @@ with nothing pretended:
   * then: the server answers a Minecraft ping from outside; the customer
     reads its console and types a command; from inside that very container
     the machine cannot be reached; the other customer, and the panel, see
-    nothing of it; the owner sees it at the config address and ends it.
+    nothing of it;
+  * then what a customer can try: her sign-in at the other addresses, a
+    request forged by another page, the other customer trying every console
+    route that takes an id with each of hers, actions that are not hers to
+    take, a cookie kept after signing out, guessing her password, asking
+    who has an account, and from inside her server: secrets in its
+    environment, writing outside her folder, running what it writes,
+    gaining privilege, a namespace of its own;
+  * the owner sees it at the config address and ends it.
 
 Needs: Docker, this user able to use it and NOT root, the firewall table
 (`sudo sh deploy/net/install.sh`), the server runtime image for Java 21
@@ -93,10 +101,12 @@ class Browser:
     def __init__(self, base, door):
         self.base, self.door, self.cookie = base, door, None
 
-    def call(self, method, path, body=None, timeout=90):
+    def call(self, method, path, body=None, timeout=90, headers=None):
         data = json.dumps(body).encode() if body is not None else None
         req = urllib.request.Request(self.base + path, data=data, method=method)
         req.add_header("Host", HOSTS[self.door])
+        for name, value in (headers or {}).items():
+            req.add_header(name, value)
         if data:
             req.add_header("content-type", "application/json")
         if self.cookie:
@@ -536,7 +546,111 @@ async def main(base: pathlib.Path, minecraft: str) -> int:
         check("and somebody who is not signed in sees nothing at all", status == 401, status)
 
         # ----------------------------------------------------------------------------------
-        section("8. stopping, and the owner ending it")
+        section("8. what a customer can try: from their account, and from their server")
+        elsewhere = {}
+        for door in ("home", "panel", "config", "dash", "support"):
+            other_door = Browser(api, door)
+            other_door.cookie = console_a.cookie
+            elsewhere[door] = other_door.call("GET", "/api/auth/session")
+        check("her console sign-in opens no other address: at each she is nobody",
+              all(st == 200 and not b.get("authenticated") for st, b in elsewhere.values()),
+              {d: (st, b.get("authenticated")) for d, (st, b) in elsewhere.items()})
+        mine = console_a.call("GET", "/api/auth/session")[1]
+        token = mine.get("csrf") or ""
+        origin = f"http://{HOSTS['console']}"
+        forged = {
+            "from another site": console_a.call(
+                "POST", f"/api/instances/{sid}/command", {"command": "list"},
+                headers={"Origin": "http://evil.example", "X-BF-CSRF": token}),
+            "from a sibling address": console_a.call(
+                "POST", f"/api/instances/{sid}/command", {"command": "list"},
+                headers={"Origin": f"http://{HOSTS['config']}", "X-BF-CSRF": token}),
+            "from her own page, without the request token": console_a.call(
+                "POST", f"/api/instances/{sid}/command", {"command": "list"},
+                headers={"Origin": origin})}
+        own = console_a.call("POST", f"/api/instances/{sid}/command", {"command": "list"},
+                             headers={"Origin": origin, "X-BF-CSRF": token})
+        check("a request her browser is made to send by another page is refused; her own "
+              "page's, with its token, goes through",
+              all(st == 403 for st, _b in forged.values()) and own[0] == 200,
+              ({k: v[0] for k, v in forged.items()}, own[0]))
+
+        # Every console route that takes an id, with each of her ids, as the
+        # other customer: never anything but what a made-up id gets.
+        from app import policy
+        ids = {"server": sid, "room": (rooms or [{}])[0].get("id") or "", "job": job_id}
+        swept, leaks = 0, []
+        for rule in policy.RULES:
+            if "console" not in rule.doors or "[^/]+" not in rule.pattern.pattern:
+                continue
+            shape = rule.pattern.pattern.strip("^$").replace("\\-", "-")
+            for kind, value in ids.items():
+                path = shape.replace("[^/]+", value, 1).replace("[^/]+", "stop_server")
+                fake = shape.replace("[^/]+", nowhere, 1).replace("[^/]+", "stop_server")
+                body = {} if rule.method != "GET" else None
+                theirs_ = console_b.call(rule.method, path, body, timeout=30)
+                none_ = console_b.call(rule.method, fake, body, timeout=30)
+                swept += 1
+                if theirs_[0] < 400 or theirs_ != none_:
+                    leaks.append((rule.method, shape, kind, theirs_[0], none_[0]))
+        check(f"the other customer tries every console route that takes an id with each of "
+              f"hers ({swept} tries): each gets exactly what a made-up id gets, never more",
+              swept >= 60 and not leaks, leaks)
+        check("...and her server is still running", stats().get("running") is True)
+        odd = {a: console_a.call("POST", f"/api/instances/{sid}/action/{a}?confirm=true")[0]
+               for a in ("switch_server", "delete_server", "update_executable",
+                         "backup_server", "clone_server")}
+        check("on her own server she has start, stop, restart and kill: nothing else, not "
+              "the house's port switch", all(400 <= st < 500 for st in odd.values())
+              and stats().get("running") is True, odd)
+
+        second = Browser(api, "console")
+        status, body = second.call("POST", "/api/auth/login", {"email": ann, "password": PW})
+        before = second.cookie
+        second.call("POST", "/api/auth/logout", {})
+        replay = Browser(api, "console")
+        replay.cookie = before
+        check("a session she signs out of is over: its cookie, kept and sent again, opens "
+              "nothing", status == 200 and before
+              and replay.call("GET", "/api/console/overview")[0] == 401, status)
+        guesser = Browser(api, "console")
+        tries = [guesser.call("POST", "/api/auth/login",
+                              {"email": ann, "password": f"guess-{n}"})[0] for n in range(8)]
+        right = guesser.call("POST", "/api/auth/login", {"email": ann, "password": PW})[0]
+        check("somebody guessing her password: a few tries, then each one waits, and the "
+              "right password during the wait is turned away too",
+              tries[:5] == [401] * 5 and 429 in tries[5:] and right == 429, (tries, right))
+        check("...while her own session carries on", console_a.call(
+            "GET", "/api/console/overview")[0] == 200)
+        known = stranger.call("POST", "/api/account/signup", {"email": ann})
+        unknown = stranger.call("POST", "/api/account/signup",
+                                {"email": "nobody-here@example.org"})
+        check("asking for an account with her address is answered exactly as with an "
+              "address nobody has: the console does not tell who its customers are",
+              known == unknown and known[0] == 200, (known, unknown))
+
+        made_with = json.loads(sh("docker", "inspect", container).stdout or "[{}]")[0]
+        names = [e.split("=", 1)[0] for e in (made_with.get("Config") or {}).get("Env") or []]
+        values = " ".join((made_with.get("Config") or {}).get("Env") or [])
+        check("her server's environment holds no secret: no key, token or password by name, "
+              "and not the panel's secret by value",
+              not [n for n in names if re.search(r"TOKEN|SECRET|PASSW|_KEY", n)]
+              and env["BLESSFORGE_SECRET"] not in values, names)
+        jail = sh("docker", "exec", container, "bash", "-c",
+                  "touch /etc/x /opt/x /usr/x 2>&1; cp /bin/true /tmp/t 2>&1 && /tmp/t 2>&1;"
+                  " grep NoNewPrivs /proc/self/status; unshare -r true 2>&1 || echo no-ns;"
+                  " echo uid=$(id -u)").stdout
+        check("inside it her code can write nothing outside her folder, run nothing it "
+              "writes to /tmp, gain no privilege through a program, and make no namespace "
+              "of its own",
+              jail.count("Read-only file system") == 3 and "Permission denied" in jail
+              and re.search(r"NoNewPrivs:\s+1", jail) and "no-ns" in jail
+              and "uid=0" not in jail, jail)
+        check("...and starts only so many processes", (made_with.get("HostConfig") or {})
+              .get("PidsLimit", 0) > 0, (made_with.get("HostConfig") or {}).get("PidsLimit"))
+
+        # ----------------------------------------------------------------------------------
+        section("9. stopping, and the owner ending it")
         status, body = console_a.call("POST", f"/api/instances/{sid}/action/stop_server")
         stopped = await until(lambda: stats().get("running") is False, 120, 2)
         check("the customer stops it, and Paper saves and goes down cleanly",
