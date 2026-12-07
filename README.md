@@ -1002,8 +1002,9 @@ Two things make it so, and only one of them needs root:
 
 **How much it may send.** What a sold server starts itself is limited, per
 server: 25 new connections a second (100 at once), and 5 MB a second sent on
-the connections it opened (25 MB at once). Past the first a new connection is
-turned back at once; past the second, packets are dropped. Its players are not
+the connections it opened (25 MB at once). Past either, packets are dropped:
+a burst of connections is slowed to the limit (each waits for its retry a
+second later) rather than failed. Its players are not
 counted: answering them is as fast as the machine allows. A server doing its
 job comes nowhere near either; one used to flood somebody does.
 

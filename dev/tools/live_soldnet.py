@@ -17,7 +17,7 @@ it is told to, from inside the customer's own container -- doing theirs:
      addresses), not the other customer's server (directly, by its
      published port, or even by its name), not the house's server, not a
      link-local address; yes the internet, and names resolve. Opening
-     connections faster than the limit is turned back, for that server
+     connections faster than the limit is slowed to it, for that server
      alone. The house's own server, beside it, still reaches the machine:
      the wall is the sold servers' alone;
   4. a customer's container holds its own folder and nobody else's;
@@ -391,18 +391,27 @@ async def main(base: pathlib.Path, systemd: bool, internet: bool) -> int:
         check("what it starts is counted against its own address in the table's two "
               "limits (new connections, and bytes sent)",
               all(ip["a"] in text for text in sets.values()), sets)
-        began = time.monotonic()
-        burst = await ask("a", f"burst 400 {soldnet.CANARY} {soldnet.PORT}", "burst", 90)
-        counted = dict(kv.split("=", 1) for kv in (burst or "").split() if "=" in kv)
-        print(f"      400 connections, one after another, in "
-              f"{time.monotonic() - began:.1f}s: {burst}")
-        check("a server opening connections faster than the limit: the first are let "
-              "through (refused by the reserved address, as ever), the rest turned back "
-              "at once by this machine",
-              int(counted.get("refused", 0)) >= 100 and int(counted.get("other", 0)) > 0
-              and counted.get("exit") != "124", (burst, lines("a")[-3:]))
+        await asyncio.sleep(5)          # a whole allowance to start from
+
+        async def timed(n, count):
+            began = time.monotonic()
+            said = await ask(n, f"burst {count} {soldnet.CANARY} {soldnet.PORT}", "burst", 90)
+            got = dict(kv.split("=", 1) for kv in (said or "").split() if "=" in kv)
+            return time.monotonic() - began, got, said
+        fast, got_fast, said_fast = await timed("a", 80)
+        slow, got_slow, said_slow = await timed("a", 400)
+        side, got_side, said_side = await timed("b", 80)
+        print(f"      80 connections in {fast:.1f}s, then 400 more in {slow:.1f}s; the other "
+              f"customer's 80 right after in {side:.1f}s")
+        check("within its allowance a server opens connections as fast as it likes: 80 in a "
+              "moment, every one answered",
+              fast < 4 and got_fast.get("refused") == "80", (fast, said_fast))
+        check("past it they are slowed to the limit, not failed: 400 more take the quarter "
+              "of a minute that 25 a second allows, and every one is still answered",
+              slow >= 9 and got_slow.get("refused") == "400" and got_slow.get("exit") != "124",
+              (slow, said_slow, lines("a")[-3:]))
         check("...and the other customer's server, at the same moment, is not held back "
-              "by it", await tried("b", soldnet.CANARY, soldnet.PORT) == "refused")
+              "by it", side < 4 and got_side.get("refused") == "80", (side, said_side))
         await asyncio.sleep(5)
         check("...nor is the first, a few seconds later",
               await tried("a", soldnet.CANARY, soldnet.PORT) == "refused")

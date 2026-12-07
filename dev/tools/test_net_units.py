@@ -149,16 +149,15 @@ check("no rule accepts anything but answers to connections that came in from out
       "the rest only drop, or refuse the one reserved address",
       [ln for ln in fwd[2:] + inp[2:] if "accept" in ln]
       == ["ct state established,related accept"] * 2
-      and all(ln.endswith(("drop", "accept", "reject with tcp reset",
-                           "reject with icmpx type admin-prohibited"))
+      and all(ln.endswith(("drop", "accept", "reject with tcp reset"))
               for ln in fwd[2:] + inp[2:]),
       fwd[2:] + inp[2:])
 NEW = ("ct direction original ct state new update @opened4 { ip saddr limit rate over "
-       "25/second burst 100 packets } reject with icmpx type admin-prohibited")
+       "25/second burst 100 packets } drop")
 SENT = ("ct direction original update @sent4 { ip saddr limit rate over 5 mbytes/second "
         "burst 25 mbytes } drop")
-check("what a sold server starts itself is limited, per server: new connections (refused "
-      "at once past it) and what it sends on them; answers to its players are not counted, "
+check("what a sold server starts itself is limited, per server: new connections and what "
+      "it sends on them, dropped past the limit; answers to its players are not counted, "
       "and the limit comes before anything is let through",
       fwd[2:4] == [NEW, SENT] and fwd[4] == "ct state established,related accept"
       and re.search(r"set opened4 \{[^}]*flags dynamic,timeout", inet)

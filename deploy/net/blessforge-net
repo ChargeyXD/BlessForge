@@ -23,10 +23,12 @@
 #     much and as fast as it likes;
 #   * reach the internet, within a limit on what it starts itself: 25 new
 #     connections a second (100 at once), and 5 MB a second sent on the
-#     connections it opened (25 MB at once). Past the first, a new
-#     connection is refused at once (so a plugin's retry is quick to see
-#     it); past the second, packets are dropped. A server doing its job
-#     comes nowhere near either; one used to flood somebody does;
+#     connections it opened (25 MB at once). Past either, packets are
+#     dropped: a new connection's first packet is sent again by the
+#     server's own system a second later, so a burst is slowed to the
+#     limit rather than failed (and this machine sends nothing back, which
+#     a flood could make it do). A server doing its job comes nowhere near
+#     either; one used to flood somebody does;
 #   * nothing else: not this machine on any of its addresses, not another
 #     container, not a private, link-local or reserved address (a home
 #     network, a VPN, a cloud provider's metadata service), not IPv6, and
@@ -88,7 +90,7 @@ table inet blessforge_sold {
     chain forward {
         type filter hook forward priority -10; policy accept;
         iifname != "bfs-*" return
-        ct direction original ct state new update @opened4 { ip saddr limit rate over 25/second burst 100 packets } reject with icmpx type admin-prohibited
+        ct direction original ct state new update @opened4 { ip saddr limit rate over 25/second burst 100 packets } drop
         ct direction original update @sent4 { ip saddr limit rate over 5 mbytes/second burst 25 mbytes } drop
         ct state established,related accept
         ip daddr 192.0.2.1 tcp dport 9 reject with tcp reset
