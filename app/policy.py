@@ -116,6 +116,10 @@ RULES: list[Rule] = [
     # documents' current versions, who sells. Nobody signs in there.
     _r("GET", "/api/home", PUBLIC, doors=HOME_ONLY),
     _r("GET", "/api/home/legal/{document}", PUBLIC, doors=HOME_ONLY),
+    # Reporting abuse (app/abuse.py): anybody, with the "are you a person"
+    # check when it is set up, and a few an hour from one network.
+    _r("GET", "/api/home/report", PUBLIC, doors=HOME_ONLY),
+    _r("POST", "/api/home/report", PUBLIC, doors=HOME_ONLY),
     # The dashboard (app/dashboard.py): read only. Any account the address
     # lets in; the route says which sections its role is shown.
     _r("GET", "/api/dash", ANY, doors=DASH_ONLY),
@@ -135,6 +139,16 @@ RULES: list[Rule] = [
     _r("POST", "/api/support/tickets/{number}/reply", ANY, doors=SUPPORT_ONLY),
     _r("POST", "/api/support/tickets/{number}/set", ANY, doors=SUPPORT_ONLY),
     _r("POST", "/api/support/tickets/{number}/ask", ANY, doors=SUPPORT_ONLY),
+    # Reports of abuse: the owner and admins (app/abuse.py says so); the
+    # owner's emergency access, with a fresh code each time.
+    _r("GET", "/api/support/reports", ANY, doors=SUPPORT_ONLY),
+    _r("GET", "/api/support/reports/{number}", ANY, doors=SUPPORT_ONLY),
+    _r("POST", "/api/support/reports/{number}/link", ANY, doors=SUPPORT_ONLY),
+    _r("POST", "/api/support/reports/{number}/decide", ANY, doors=SUPPORT_ONLY),
+    _r("POST", "/api/support/reports/{number}/release", ANY, doors=SUPPORT_ONLY),
+    _r("GET", "/api/support/servers", ANY, doors=SUPPORT_ONLY),
+    _r("POST", "/api/support/emergency", ANY, doors=SUPPORT_ONLY),
+    _r("POST", "/api/support/emergency/end", ANY, doors=SUPPORT_ONLY),
     # What staff see of the server a grant let them into (the guard has
     # found the grant before this is asked).
     _r("GET", "/api/instances/{server_id}/support", "server.view", True,

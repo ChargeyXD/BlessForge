@@ -306,16 +306,23 @@ check("the rules away from the panel are each at one address: config's, the cons
       len(at_config) + len(at_console) + len(at_home) + len(at_dash) + len(at_support)
       == len(not_panel),
       f"{[(r.method, r.pattern.pattern, sorted(r.doors)) for r in not_panel]}")
-check("support's own: the front, the queue, a ticket and what staff do with it, each for "
-      "any account the address lets in (app/support.py says which roles may do what); and "
-      "the card of the server a grant let a request into, behind the grant",
+check("support's own: the front, the queue, a ticket and what staff do with it; reports "
+      "of abuse, finding a server, and the owner's emergency access; each for any account "
+      "the address lets in (app/support.py and app/abuse.py say which roles may do what); "
+      "and the card of the server a grant let a request into, behind the grant",
       sorted((r.method, r.pattern.pattern, r.permission) for r in at_support) == sorted(
           [(m, policy._r(m, p, policy.ANY).pattern.pattern, policy.ANY) for m, p in (
               ("GET", "/api/support"), ("GET", "/api/support/tickets"),
               ("GET", "/api/support/tickets/{number}"),
               ("POST", "/api/support/tickets/{number}/reply"),
               ("POST", "/api/support/tickets/{number}/set"),
-              ("POST", "/api/support/tickets/{number}/ask"))]
+              ("POST", "/api/support/tickets/{number}/ask"),
+              ("GET", "/api/support/reports"), ("GET", "/api/support/reports/{number}"),
+              ("POST", "/api/support/reports/{number}/link"),
+              ("POST", "/api/support/reports/{number}/decide"),
+              ("POST", "/api/support/reports/{number}/release"),
+              ("GET", "/api/support/servers"), ("POST", "/api/support/emergency"),
+              ("POST", "/api/support/emergency/end"))]
           + [("GET", policy._r("GET", "/api/instances/{server_id}/support",
                                policy.ANY).pattern.pattern, "server.view")]),
       f"{[(r.method, r.pattern.pattern, r.permission) for r in at_support]}")
@@ -326,10 +333,13 @@ check("the dashboard's own are reads, every one, for any account the address let
               "/api/dash", "/api/dash/servers", "/api/dash/machines", "/api/dash/revenue",
               "/api/dash/revenue/compare", "/api/dash/orders", "/api/dash/alerts")),
       f"{[(r.method, r.pattern.pattern) for r in at_dash]}")
-check("home's own are two reads open to anybody: what is for sale, and a legal document",
+check("home's own are open to anybody: what is for sale, a legal document, and reporting "
+      "abuse (its form, and sending it)",
       sorted((r.method, r.pattern.pattern, r.permission) for r in at_home) == sorted([
           ("GET", "^/api/home$", policy.PUBLIC),
-          ("GET", "^/api/home/legal/[^/]+$", policy.PUBLIC)]),
+          ("GET", "^/api/home/legal/[^/]+$", policy.PUBLIC),
+          ("GET", "^/api/home/report$", policy.PUBLIC),
+          ("POST", "^/api/home/report$", policy.PUBLIC)]),
       f"{[(r.method, r.pattern.pattern) for r in at_home]}")
 pat = lambda method, path: (method, policy._r(method, path, policy.ANY).pattern.pattern)  # noqa: E731
 CONFIG = [pat(m, p) for m, p in (
@@ -537,10 +547,10 @@ check("of a server's routes, only the eight the console shares are loaded there:
 check("first-run setup is not reachable from the public process",
       "/api/auth/setup" not in api(public))
 check("what is left there is signing in, a customer's account and own things, those "
-      "eight, liveness, the status page, the home page's two and the notice address",
+      "eight, liveness, the status page, the home page's own and the notice address",
       all(p.startswith(("/api/auth/", "/api/account/", "/api/console/", "/api/healthz",
                         "/api/status", "/api/home/legal/"))
-          or p in OPENED + ["/api/hooks/stripe/{mode}", "/api/home"]
+          or p in OPENED + ["/api/hooks/stripe/{mode}", "/api/home", "/api/home/report"]
           for p in api(public)),
       ", ".join(api(public)))
 check("the private process keeps the panel whole",

@@ -1310,7 +1310,8 @@ class Notice(Base):
     (app/abuse.py). `number` is what the person who reported it is told.
     `server_id` is the sold server staff found it to be about, once they
     have; `decision`: no_action, warned or held, with the `statement` of
-    reasons that was sent."""
+    reasons that was sent and its `ground` (the law, or the terms).
+    `released_at`: when a hold this decided was lifted."""
     __tablename__ = "notices"
     __table_args__ = (
         CheckConstraint("state IN ('new', 'decided')", name="ck_notices_state"),
@@ -1318,6 +1319,7 @@ class Notice(Base):
                         name="ck_notices_decision"),
         CheckConstraint("(state = 'decided') = (decision IS NOT NULL)",
                         name="ck_notices_decided"),
+        CheckConstraint("ground IN ('', 'law', 'terms')", name="ck_notices_ground"),
         Index("ix_notices_state_created", "state", "created_at"))
     id: Mapped[int] = _pk()
     number: Mapped[str] = mapped_column(String(16), nullable=False, unique=True)
@@ -1331,10 +1333,12 @@ class Notice(Base):
     state: Mapped[str] = mapped_column(String(12), nullable=False, default="new")
     decision: Mapped[str | None] = mapped_column(String(16))
     statement: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    ground: Mapped[str] = mapped_column(String(8), nullable=False, default="")
     decided_by: Mapped[int | None] = mapped_column(
         BigID, ForeignKey("users.id", ondelete="SET NULL"))
     created_at: Mapped[dt.datetime] = _created()
     decided_at: Mapped[dt.datetime | None] = mapped_column(TS)
+    released_at: Mapped[dt.datetime | None] = mapped_column(TS)
 
 
 class FeatureFlag(Base):

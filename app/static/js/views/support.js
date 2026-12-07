@@ -11,6 +11,10 @@
    #/server/<id>         the customer's server, under their grant:
                          its console, its files and its power buttons,
                          as far as the level they chose goes
+   #/reports, #/report/<number>, #/find
+                         reports of abuse and the owner's emergency
+                         access, for the owner and admins
+                         (views/support/abuse.js)
 
    Who sees what is the server's (app/support.py, app/wall.py): a
    server that its customer has not let support into is not there
@@ -63,6 +67,8 @@ export async function supportView(host, { who, signOut }) {
   const [where = '', id = ''] = location.hash.replace(/^#\/?/, '').split('/')
     .map((p) => decodeURIComponent(p || ''));
   const list = where === 'list' && LISTS[id] ? id : (where ? '' : 'waiting');
+  const reportsTab = where === 'reports' ? (id === 'decided' ? 'decided' : 'new')
+    : where === 'report' ? 'new' : where === 'find' ? 'find' : '';
   const body = h('div.cf-main');
   const count = (key) => (key === 'waiting' ? front.counts.open
     : key === 'answered' ? front.counts.answered : null);
@@ -78,12 +84,26 @@ export async function supportView(host, { who, signOut }) {
         ...Object.entries(LISTS).map(([key, label]) => h('a.cfg-tab', {
           href: key === 'waiting' ? '#/' : `#/list/${key}`,
           'aria-current': key === list ? 'page' : null,
-        }, label, count(key) ? ` (${count(key)})` : '')))),
+        }, label, count(key) ? ` (${count(key)})` : ''))),
+      front.reports ? h('div.cf-nav-group',
+        h('span.cf-nav-title', 'Abuse'),
+        ...[['new', '#/reports', `New reports${front.reports.new
+          ? ` (${front.reports.new})` : ''}`],
+        ['decided', '#/reports/decided', 'Decided'],
+        ['find', '#/find', 'Find a server']].map(([key, href, label]) => h('a.cfg-tab', {
+          href, 'aria-current': key === reportsTab ? 'page' : null,
+        }, label))) : null),
     body));
   const ctx = { front, repaint, leaving: (fn) => { leave = fn; } };
   try {
     if (where === 'ticket' && id) await ticketView(body, id, ctx);
     else if (where === 'server' && id) await serverView(body, id, ctx);
+    else if (front.reports && ['reports', 'report', 'find'].includes(where)) {
+      const abuse = await import('./support/abuse.js');
+      if (where === 'report' && id) await abuse.reportView(body, id);
+      else if (where === 'find') await abuse.findView(body, !!front.me.owner);
+      else await abuse.reportsView(body, id === 'decided');
+    }
     else await listView(body, list || 'waiting', ctx);
   } catch (e) {
     if (e?.status === 401) { location.reload(); return; }

@@ -29,6 +29,7 @@ import { session, refreshSession, logout, gateFrame } from '../auth.js';
 import { noticeBanner } from '../notices.js';
 import { paintLate, keptNote, billingView } from './console/billing.js';
 import { rememberPlan, chosenPlan } from './plans.js';
+import { personCheck as askPerson, widgetLoaded } from '../person.js';
 
 let host = null;
 let options = { signup: false, reset: false, turnstile: null, brand: 'BlessForge' };
@@ -140,53 +141,11 @@ const go = (hash) => {
 };
 
 /* --- "are you a person" --------------------------------------
-   Cloudflare's widget, and only when this install has it set up:
-   then, and only at this address, the pages are allowed to load
-   it (app/surfaces.py). A token works once, so every form resets
-   its widget after sending one. */
+   Cloudflare's widget, when this install has it set up (person.js).
+   A token works once, so every form resets its widget after sending
+   one. */
 
-let widgetScript = null;
-
-function loadWidget() {
-  widgetScript ||= new Promise((resolve, reject) => {
-    const tag = document.createElement('script');
-    tag.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
-    tag.async = true;
-    tag.onload = () => resolve(window.turnstile);
-    tag.onerror = () => { widgetScript = null; reject(new Error('not loaded')); };
-    document.head.append(tag);
-  });
-  return widgetScript;
-}
-
-function personCheck() {
-  const box = h('div.person-check');
-  let id = null;
-  let token = '';
-  const theme = document.documentElement.getAttribute('data-theme');
-  loadWidget().then((widget) => {
-    if (!widget) throw new Error('not loaded');
-    id = widget.render(box, {
-      sitekey: options.turnstile,
-      theme: theme === 'dark' || theme === 'light' ? theme : 'auto',
-      size: 'flexible',
-      callback: (value) => { token = value; },
-      'expired-callback': () => { token = ''; },
-      'error-callback': () => { token = ''; },
-    });
-  }).catch(() => {
-    box.textContent = 'The "are you a person" check could not be loaded. Check your '
-      + 'connection, or anything that blocks challenges.cloudflare.com, and reload.';
-  });
-  return {
-    node: box,
-    token: () => token,
-    reset() {
-      token = '';
-      if (id !== null) { try { window.turnstile?.reset(id); } catch { /* gone */ } }
-    },
-  };
-}
+const personCheck = () => askPerson(options.turnstile);
 
 /* --- the gate: signed out ------------------------------------ */
 
@@ -231,7 +190,7 @@ function entered(frame) {
   // The length of the gate's opening; a timer, so a stalled animation
   // cannot strand anybody outside.
   setTimeout(async () => {
-    if (widgetScript) {
+    if (widgetLoaded()) {
       // Cloudflare's script was loaded for the check. The signed-in pages
       // do not need it, so they start from a fresh load without it.
       location.replace(location.pathname);
@@ -720,8 +679,9 @@ function powerButtons(server, after, { all = false } = {}) {
     onclick: async () => { if (await power(server, action)) after(); },
   }, hl(), icon(POWER[action][1], 14), h('span', POWER[action][0]));
   if (server.installing) return [];
-  // A suspended server can be stopped and nothing else (app/billing.py).
-  const may = !server.suspended;
+  // A suspended server can be stopped and nothing else (app/billing.py),
+  // and so can one we have stopped after a report (app/abuse.py).
+  const may = !server.suspended && !server.stopped_by_us;
   return [
     up || !may ? null : press('start_server', 'primary'),
     up ? press('stop_server') : null,
@@ -737,8 +697,24 @@ const suspendedPill = () => pill('suspended', 'bad',
 const keptPill = () => pill('kept', 'warn',
   'Its subscription has ended. Ordering again brings it back.');
 
-const heldPill = (server) => (server.kept_until ? keptPill()
-  : server.suspended ? suspendedPill() : null);
+/* Stopped by us after a report: it cannot be started until we lift it. */
+const stoppedPill = (server) => pill('stopped by us', 'bad', server.stopped_why
+  || 'We stopped it after a report. Open a ticket in Support to ask why.');
+
+const heldPill = (server) => (server.stopped_by_us ? stoppedPill(server)
+  : server.kept_until ? keptPill() : server.suspended ? suspendedPill() : null);
+
+/* Why a server we stopped is stopped, and where to ask about it. */
+function stoppedNote(server) {
+  return h('div.note.bad', { role: 'status' },
+    h('b', `We have stopped ${server.name}`),
+    `It cannot be started until we lift this. Why: ${server.stopped_why || 'see the email '
+      + 'we sent you.'} Its files are kept. If you think this is a mistake, or you have put `
+      + 'it right, tell us in a ticket.',
+    h('div.btnrow.cf-note-act',
+      h('a.btn.sm', { href: `#/support/new/${encodeURIComponent(server.server_id)}` },
+        hl(), icon('chat', 14), h('span', 'Open a ticket'))));
+}
 
 function addressLine(server) {
   if (!server.address) return h('span.muted', `Port ${server.port}`);
@@ -767,6 +743,9 @@ function stateLine(server) {
       + `${new Date(server.kept_until * 1000).toLocaleDateString()}.`;
   }
   if (server.installing) return 'Being made. This takes a minute or two.';
+  if (server.stopped_by_us && server.state !== 'running') {
+    return 'Stopped by us after a report. It cannot be started.';
+  }
   if (server.suspended && server.state !== 'running') {
     return 'Suspended until it is paid for. It cannot be started.';
   }
@@ -1027,8 +1006,9 @@ async function serverView(el, id) {
   // This server's missed payment, if it has one, with "Pay now".
   const late = h('div.con-news.cf-stack');
   // ...or, kept after its subscription ended, until when, and "Order again".
-  const owed = () => (server.kept_until ? mount(late, keptNote(server, go))
-    : paintLate(late, { server: id, after: soon }));
+  const owed = () => (server.stopped_by_us ? mount(late, stoppedNote(server))
+    : server.kept_until ? mount(late, keptNote(server, go))
+      : paintLate(late, { server: id, after: soon }));
   const tiles = h('div.kpis');
   const paneBox = h('div.con-pane');
 
@@ -1067,11 +1047,11 @@ async function serverView(el, id) {
       ]);
       if (gone) return;
       const was = server.state;
-      const held = !!server.suspended;
+      const held = `${!!server.suspended}${!!server.stopped_by_us}`;
       server = fresh;
       paintHead();
       paintTiles(stats);
-      if (held !== !!server.suspended) owed();
+      if (held !== `${!!server.suspended}${!!server.stopped_by_us}`) owed();
       if (was !== server.state) pane?.onRunningChanged(server.state === 'running');
     } catch (e) {
       if (e?.status === 401 || e?.status === 404) { route(); return; }
@@ -1102,8 +1082,9 @@ async function serverView(el, id) {
             hl(), icon('chat', 14), h('span', 'Ask support')),
           h('a.btn.ghost.sm', { href: '#/support/log' },
             hl(), icon('log', 14), h('span', 'What support did'))))),
-    // Starting over needs the room a kept server no longer has.
-    server.kept_until ? null : h('div.panel.con-danger',
+    // Starting over needs the room a kept server no longer has, and is not
+    // for a server we stopped after a report.
+    server.kept_until || server.stopped_by_us ? null : h('div.panel.con-danger',
       h('header', icon('alert', 15), h('h3', 'Start over')),
       h('div.pad',
         h('p.con-line', 'Delete this server and everything in it, and make a new, empty '

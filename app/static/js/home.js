@@ -10,6 +10,8 @@
      #/about          who sells: the business's name, address,
                       email and numbers, as the owner set them
      #/legal/<doc>    the current version of a legal document
+     #/report         reporting abuse: a server breaking the law
+                      or the acceptable use policy (app/abuse.py)
 
    with the owner's announcements on top and the legal links at
    the foot. When ordering is closed the plans say so and Order
@@ -26,8 +28,10 @@
 import { h, hl, mount, api, applyTheme, readTheme } from './core.js';
 import { noticeBanner } from './notices.js';
 import {
-  page, card, sub, note, nothing, facts, state, field, selectInput, price, day,
+  page, card, sub, note, nothing, facts, state, field, selectInput, price, day, textInput,
+  textArea, tick, button, refusal,
 } from './views/config/kit.js';
+import { personCheck } from './person.js';
 import { TERM, sizes, countryName } from './views/plans.js';
 
 const main = document.getElementById('home');
@@ -67,7 +71,8 @@ function frame(where, ...body) {
     h('footer.site-foot',
       h('nav.site-links', { 'aria-label': 'Legal' },
         ...data.legal.map((d) => h('a', { href: `#/legal/${d.document}` }, d.name)),
-        h('a', { href: '#/about' }, 'About us')),
+        h('a', { href: '#/about' }, 'About us'),
+        h('a', { href: '#/report' }, 'Report abuse')),
       h('p', MOJANG)));
 }
 
@@ -166,6 +171,82 @@ async function legalView(name) {
     card({ title: shown.name }, h('pre.cf-document', shown.body))));
 }
 
+/* --- reporting abuse ------------------------------------------------ */
+
+async function reportView() {
+  let form;
+  try {
+    form = await api.get('/api/home/report');
+  } catch {
+    return frame('report', page('Report abuse', null,
+      nothing('The form could not be read just now. Try again in a moment.')));
+  }
+  const kinds = Object.entries(form.categories);
+  const category = selectInput('', [['', 'Pick one'], ...kinds]);
+  const target = textInput('', { max: form.most.target,
+    placeholder: 'The server\'s address, e.g. play.example.org:25565' });
+  const body = textArea('', { rows: 8, max: form.most.body });
+  const name = textInput('', { max: form.most.name });
+  const email = textInput('', { type: 'email', max: 254 });
+  const faith = tick('I believe, in good faith, that what I report here is accurate and '
+    + 'complete.');
+  const person = form.turnstile ? personCheck(form.turnstile) : null;
+  const problem = h('div');
+  const nameless = h('p.cf-hint');
+  const box = h('div');
+  let busy = false;
+  const explain = () => {
+    nameless.textContent = form.nameless.includes(category.value)
+      ? 'For this kind of report your name and address are not needed. If you give an '
+        + 'address, we tell you what we decided.'
+      : 'We need your name and an address, to tell you what we decided. We do not pass '
+        + 'them to the customer.';
+  };
+  category.addEventListener('change', explain);
+  explain();
+
+  const send = async () => {
+    if (busy) return;
+    busy = true;
+    mount(problem);
+    try {
+      const got = await api.post('/api/home/report', {
+        category: category.value, target: target.value, body: body.value,
+        name: name.value, email: email.value, good_faith: faith.input.checked,
+        turnstile: person?.token() || undefined,
+      });
+      mount(box, card({ title: 'Thank you' },
+        note(`We received your report ${got.number} on ${day(got.received)}.`, 'ok'),
+        sub(email.value.trim() ? 'We have sent a receipt to the address you gave, and '
+          + 'will tell you there what we decided.' : 'Keep the number if you want to refer '
+          + 'to this report.')));
+    } catch (e) {
+      person?.reset();
+      mount(problem, refusal(e));
+    } finally { busy = false; }
+  };
+
+  mount(box, card({ title: 'What is wrong' },
+    h('form.cf-form', { onsubmit: (e) => { e.preventDefault(); send(); } },
+      field('What kind of problem', category),
+      field('Where it is', target, 'The address players join, a server\'s name, or a web '
+        + 'address: as exactly as you can, so that we can find it.'),
+      field('What is wrong, and why', body, 'What you saw, when, and why you think it breaks '
+        + 'the law or our acceptable use policy.'),
+      h('div.cf-row', field('Your name', name), field('Your email address', email)),
+      nameless,
+      faith,
+      person?.node || null,
+      problem,
+      h('div.btnrow.cf-form-foot',
+        button('Send the report', send, { kind: 'primary', small: false })))));
+  return frame('report', page('Report abuse',
+    'Tell us about a server we host that breaks the law or our acceptable use policy. '
+      + 'A person reads every report. To ask about your own server, sign in and use '
+      + 'Support instead.',
+    box));
+}
+
 /* --- reading and painting ------------------------------------------ */
 
 async function read(force = false) {
@@ -189,8 +270,10 @@ async function paint() {
   let view;
   if (where === 'about') view = aboutView();
   else if (where === 'legal' && name) view = await legalView(decodeURIComponent(name));
+  else if (where === 'report') view = await reportView();
   else view = plansView();
   document.title = where === 'about' ? `About us · ${data.brand}`
+    : where === 'report' ? `Report abuse · ${data.brand}`
     : where === 'legal' ? `${data.brand}` : `Plans · ${data.brand}`;
   mount(main, view);
 }

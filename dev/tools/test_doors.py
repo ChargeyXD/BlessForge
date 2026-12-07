@@ -243,8 +243,8 @@ async def run():
                   for n in users if n != "owner")
               and ("POST", "/api/auth/logout") in reached_by("owner", "config"))
         check("nobody reaches anything at home but liveness, the status page and the home "
-              "page's own two (what is for sale, a legal document)",
-              all(p in ("/api/healthz", "/api/status", "/api/home")
+              "page's own (what is for sale, a legal document, reporting abuse)",
+              all(p in ("/api/healthz", "/api/status", "/api/home", "/api/home/report")
                   or p.startswith("/api/home/legal/")
                   for n in [None, *users] for _, p in reached_by(n, "home")))
         check("the admin routes are reached at the panel by admins, and nowhere else by anyone",

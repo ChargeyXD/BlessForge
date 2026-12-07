@@ -447,11 +447,12 @@ _CSP = "; ".join([
 
 def _csp(door: str | None) -> str:
     """The pages' policy at this door. One exception to "this address
-    only": with Turnstile set up, the console's pages may load Cloudflare's
-    widget (its script, and the frame it draws itself in), because that is
-    where a customer is asked whether they are a person. No other door
-    asks, so no other door allows it."""
-    if door != CONSOLE:
+    only": with Turnstile set up, the console's and the home page's pages
+    may load Cloudflare's widget (its script, and the frame it draws itself
+    in), because that is where a customer, or anybody reporting abuse
+    (app/abuse.py), is asked whether they are a person. No other door asks,
+    so no other door allows it."""
+    if door not in (CONSOLE, HOME):
         return _CSP
     from app import turnstile
     if not turnstile.enabled():

@@ -67,6 +67,18 @@ FIELDS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     # Support (app/support.py): staff answered a ticket. The message itself
     # is not in the mail: it is read where it is answered.
     "ticket_reply": (("ticket", "signin"), ("brand", "ticket", "topic", "signin")),
+    # Reports of abuse (app/abuse.py). Whoever reported it gets a receipt and
+    # the decision, and nothing they typed: the address they gave could be
+    # anybody's. The customer gets the statement of reasons as staff wrote
+    # it, with its ground; the owner's emergency access says why and until
+    # when.
+    "report_received": (("report",), ("brand", "report", "received")),
+    "report_decided": (("report", "decision"), ("brand", "report", "decision")),
+    "server_held": (("server", "why"), ("brand", "server", "why", "ground", "signin")),
+    "server_warned": (("server", "why"), ("brand", "server", "why", "ground", "signin")),
+    "server_released": (("server",), ("brand", "server", "why", "signin")),
+    "emergency_access": (("server", "why", "until"),
+                         ("brand", "server", "why", "until", "signin")),
     "disputed": ((), ("brand", "order", "plan", "signin")),
     "dispute_won": ((), ("brand", "order", "plan", "signin")),
     "dispute_lost": (("delete",), ("brand", "order", "plan", "delete", "signin")),
@@ -102,6 +114,12 @@ LABELS = {
     "refunded_ended": "A refund was made and the subscription ended with it",
     "withdrawal": "The confirmation that a withdrawal (14-day rule) was received",
     "ticket_reply": "Support answered a customer's ticket",
+    "report_received": "The receipt for a report of abuse made on the home page",
+    "report_decided": "What was decided about a report, to whoever made it",
+    "server_held": "A server was stopped after a report: the statement of reasons",
+    "server_warned": "A customer was warned after a report: the statement of reasons",
+    "server_released": "The stop on a server was lifted",
+    "emergency_access": "The owner opened a customer's server with emergency access",
     "disputed": "A payment was disputed with the bank: the server is stopped",
     "dispute_won": "A disputed payment was decided in your favour: the server is back",
     "dispute_lost": "A disputed payment was decided against you: when the server goes",
@@ -122,7 +140,10 @@ WORDS = {"brand": "the name mail is sent under", "link": "the one-time link",
          "email": "where a withdrawal's confirmation goes",
          "received": "the date and time a withdrawal statement arrived",
          "country": "the country of the billing address a payment came with",
-         "ticket": "the ticket's number", "topic": "the ticket's subject"}
+         "ticket": "the ticket's number", "topic": "the ticket's subject",
+         "report": "the report's number", "decision": "what was decided, in a sentence",
+         "server": "the server's name", "ground": "what it breaks: the law or the policy",
+         "until": "when emergency access ends at the latest"}
 
 _FINISH = ("Open this link to choose your password and finish:\n\n{link}\n\n"
            "It works once, for two days.\n\n"
@@ -351,6 +372,48 @@ BUILTIN: dict[str, dict[str, str]] = {
         "body": ("We have answered your ticket {ticket} ({topic}).\n\n"
                  "Read the answer, and reply if you need to, in Support:\n\n"
                  "{signin}/#/support/{ticket}\n")},
+    "report_received": {
+        "subject": "We received your report {report}",
+        "body": ("We received your report {report} on {received}. We will look into it, and "
+                 "tell you at this address what we decided.\n\n"
+                 "If you did not send a report to {brand}, you can ignore this email.\n")},
+    "report_decided": {
+        "subject": "Our decision on your report {report}",
+        "body": ("We have looked into your report {report}.\n\n{decision}\n\n"
+                 "This was decided by a person, not by automated means. If you disagree, "
+                 "you can send a new report with what we may have missed, or take the matter "
+                 "to the courts.\n")},
+    "server_held": {
+        "subject": "Your {brand} server {server} has been stopped",
+        "body": ("We have stopped your server {server}, and it cannot be started until we "
+                 "lift this. Its files are kept: nothing has been deleted.\n\n"
+                 "Why: {why}\n\n"
+                 "This goes against {ground}. We decided it after a report we received, and "
+                 "it was decided by a person, not by automated means.\n\n"
+                 "If you think this is a mistake, or you have put it right, open a ticket "
+                 "in Support and tell us:\n\n{signin}/#/support/new\n\n"
+                 "You can also take the matter to the courts.\n")},
+    "server_warned": {
+        "subject": "A warning about your {brand} server {server}",
+        "body": ("We received a report about your server {server}, and found that it goes "
+                 "against {ground}:\n\n{why}\n\n"
+                 "Nothing has been stopped. Please put it right: if it carries on, we may "
+                 "have to stop the server. This was decided by a person, not by automated "
+                 "means.\n\n"
+                 "If you think this is a mistake, open a ticket in Support and tell us:\n\n"
+                 "{signin}/#/support/new\n")},
+    "server_released": {
+        "subject": "Your {brand} server {server} can be started again",
+        "body": ("We have lifted the stop on your server {server}: you can start it "
+                 "again.\n\n{why}\n\n{signin}/\n")},
+    "emergency_access": {
+        "subject": "We opened your {brand} server {server}",
+        "body": ("The owner of {brand} has opened your server {server} without a ticket, "
+                 "because something could not wait:\n\n{why}\n\n"
+                 "This lasts until {until} at the latest. Everything done in your server is "
+                 "written down, and you can read it in Support:\n\n"
+                 "{signin}/#/support/log\n\n"
+                 "If you have questions about it, open a ticket.\n")},
     "disputed": {
         "subject": "Your {brand} server is stopped: a payment was disputed",
         "body": ("Your bank has told us that a payment for your server ({plan}, order "

@@ -69,6 +69,12 @@ _EVENTS = ("agent.crash", "agent.crash_loop", "agent.disk_full", "agent.memory_r
 EVENTS_BACK = 7 * DAY
 READING_FRESH = 600                 # a reading older than this is not "now"
 DISK_HIGH = 0.9                     # a server this full of its disk needs a look
+# Busy with nobody on: the CPU near the server's own limit for half an hour
+# and not one player in that time. Mining looks like this; so does a world
+# being generated ahead of time, which is why it is a look and not an alert.
+BUSY_CPU = 90.0
+BUSY_WINDOW = 1800
+BUSY_READINGS = 20                  # of the 30 minute readings, at least
 ALERTS_BACK = 30 * DAY
 ALERTS_SHOWN = 200
 ORDERS_BACK = 90 * DAY
@@ -245,12 +251,18 @@ async def servers(*, now: float | None = None, live: dict[str, dict] | None = No
         rows = [(server, email, plans.get(server.uuid), node) for server, email, node in found]
         readings: dict[str, dict] = {}
         events: dict[str, list[tuple[str, float]]] = {}
+        recent: dict[str, list[tuple[float, int]]] = {}
         if ids:
             for st in (await s.execute(
                     select(ServerStat).where(
                         ServerStat.server_id.in_(ids), ServerStat.res == 1,
-                        ServerStat.at >= _ts(now - READING_FRESH))
+                        ServerStat.at >= _ts(now - max(READING_FRESH, BUSY_WINDOW)))
                     .order_by(ServerStat.at))).scalars().all():
+                if st.up and st.cpu is not None:
+                    recent.setdefault(st.server_id, []).append(
+                        (float(st.cpu), int(st.online or 0)))
+                if (db.epoch(st.at) or 0) < now - READING_FRESH:
+                    continue
                 readings[st.server_id] = {
                     "at": db.epoch(st.at), "up": bool(st.up), "online": st.online,
                     "max_players": st.max_players,
@@ -293,6 +305,11 @@ async def servers(*, now: float | None = None, live: dict[str, dict] | None = No
             why.append("restarted before its memory ran out")
         if answering is False:
             why.append("its machine is not answering")
+        busy = recent.get(server.uuid, [])
+        if len(busy) >= BUSY_READINGS and not any(on for _cpu, on in busy) \
+                and sum(cpu for cpu, _on in busy) / len(busy) >= BUSY_CPU:
+            why.append("busy with nobody on: its CPU near its limit for half an hour, "
+                       "no players (could be mining)")
         counts["all"] += 1
         counts["running"] += state == "running"
         counts["look"] += bool(why)

@@ -739,9 +739,13 @@ async def main_():
         check("...and only then may the console's pages load Cloudflare's widget",
               "script-src 'self' https://challenges.cloudflare.com" in policy_
               and "frame-src https://challenges.cloudflare.com" in policy_, policy_)
+        home = (await http.get("/", headers={"host": HOSTS["home"]})).headers.get(
+            "content-security-policy", "")
+        check("...and the home page's, where abuse is reported",
+              "script-src 'self' https://challenges.cloudflare.com" in home, home)
         elsewhere = [(await http.get("/", headers={"host": HOSTS[d]}))
                      .headers.get("content-security-policy", "")
-                     for d in ("home", "panel", "config", "dash", "support")]
+                     for d in ("panel", "config", "dash", "support")]
         check("...and no other address may",
               all(e and "cloudflare" not in e for e in elsewhere), elsewhere)
         check("an answer from the API stays inert there",

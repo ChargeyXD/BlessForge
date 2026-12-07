@@ -785,6 +785,29 @@ async def home_page_data() -> Response:
     return JSONResponse(await storefront.page(), headers={"Cache-Control": "no-cache"})
 
 
+@app.get("/api/home/report")
+async def home_report_form() -> Response:
+    """What the report form needs: what can be reported, and the "are you a
+    person" check's key when it is set up."""
+    from app import abuse
+    return JSONResponse({**abuse.form(), "turnstile": turnstile.site_key()},
+                        headers={"Cache-Control": "no-cache"})
+
+
+@app.post("/api/home/report")
+async def home_report(request: Request, body: dict = Body(...)) -> Response:
+    """Anybody reports a sold server (app/abuse.py)."""
+    from app import abuse
+    _bounded(body, "category", "target", "body", "name", "email", "good_faith")
+    challenge = await _person(request, body)
+    if challenge is not None:
+        return challenge
+    try:
+        return JSONResponse(await abuse.report(body, ip=_client_ip(request)))
+    except abuse.AbuseError as e:
+        return JSONResponse({"detail": str(e)}, status_code=e.status)
+
+
 @app.get("/api/home/legal/{document}")
 async def home_legal(document: str) -> Response:
     """The current version of a legal document, to read."""
@@ -5312,6 +5335,10 @@ async def _own_servers(user: dict, live: bool = False) -> list[dict]:
             "installing": r.status == "installing",
             # Not being paid for: it cannot be started (app/billing.py).
             "suspended": r.suspended_at is not None,
+            # Stopped by us after a report, and why, as its owner was told
+            # (app/abuse.py): it cannot be started until we lift it.
+            "stopped_by_us": r.held_at is not None,
+            "stopped_why": r.held_why if r.held_at is not None else "",
             # Its subscription is over: it is kept, stopped, until this date,
             # and an order can bring it back.
             "kept_until": db.epoch(r.kept_until) if r.shelved_at is not None else None}
@@ -5417,6 +5444,11 @@ async def console_start_over(server_id: str, request: Request,
         # Starting over deletes the server and builds another: neither is
         # for a server whose payment is missing.
         return _suspended()
+    if mine["stopped_by_us"]:
+        # Nor for one we stopped after a report (app/abuse.py): a new server
+        # in its place would be one that is not stopped, and what the report
+        # was about would be gone.
+        return _suspended(why=await allowances.held_why(server_id))
     if str(body.get("confirm") or "").strip() != mine["name"]:
         raise HTTPException(400, "Type the server's name to confirm.")
     want = _build_request({"name": body.get("name") or mine["name"], **{
@@ -7931,8 +7963,17 @@ async def support_front(request: Request) -> Response:
                 "may_work": support.may_work(user), "counts": counts,
                 "staff": await support.staff_list(), "categories": support.CATEGORIES,
                 "priorities": list(support.PRIORITIES),
-                "levels": support.LEVEL_WORDS, "hours": support.GRANT_HOURS}
+                "levels": support.LEVEL_WORDS, "hours": support.GRANT_HOURS,
+                "reports": await _report_counts(user)}
     return await _supported(front())
+
+
+async def _report_counts(user: dict) -> dict | None:
+    """For the owner and admins, how many reports wait; None for the rest."""
+    from app import abuse
+    if not abuse.may_handle(user):
+        return None
+    return (await abuse.reports(user, "new"))["counts"]
 
 
 @app.get("/api/support/tickets")
@@ -7968,6 +8009,95 @@ async def support_ticket_ask(number: str, request: Request,
     _bounded(body, "level")
     return await _supported(support.ask_access(request.state.user, number,
                                                body.get("level")))
+
+
+async def _handled(call) -> Response:
+    from app import abuse
+    try:
+        return JSONResponse(await call, headers={"Cache-Control": "no-store"})
+    except abuse.AbuseError as e:
+        return JSONResponse({"detail": str(e)}, status_code=e.status)
+
+
+@app.get("/api/support/reports")
+async def support_reports(request: Request, state: str = "new") -> Response:
+    from app import abuse
+    return await _handled(abuse.reports(request.state.user, state))
+
+
+@app.get("/api/support/reports/{number}")
+async def support_report(number: str, request: Request) -> Response:
+    from app import abuse
+    return await _handled(abuse.one(request.state.user, number))
+
+
+@app.post("/api/support/reports/{number}/link")
+async def support_report_link(number: str, request: Request,
+                              body: dict = Body(...)) -> Response:
+    from app import abuse
+    _bounded(body, "server_id")
+    return await _handled(abuse.link(request.state.user, number, body.get("server_id")))
+
+
+@app.post("/api/support/reports/{number}/decide")
+async def support_report_decide(number: str, request: Request,
+                                body: dict = Body(...)) -> Response:
+    from app import abuse
+    _bounded(body, "decision", "ground", "statement")
+    return await _handled(abuse.decide(
+        request.state.user, number, decision=body.get("decision"),
+        ground=body.get("ground"), statement=body.get("statement")))
+
+
+@app.post("/api/support/reports/{number}/release")
+async def support_report_release(number: str, request: Request,
+                                 body: dict = Body(...)) -> Response:
+    from app import abuse
+    _bounded(body, "statement")
+    return await _handled(abuse.release(request.state.user, number, body.get("statement")))
+
+
+@app.get("/api/support/servers")
+async def support_find_servers(request: Request, find: str = "") -> Response:
+    """Sold servers by the port players join on, or part of the name: for
+    reports and the owner's emergency access."""
+    from app import abuse
+
+    async def found() -> dict:
+        return {"servers": await abuse.find(request.state.user, find)}
+    return await _handled(found())
+
+
+@app.post("/api/support/emergency")
+async def support_emergency(request: Request, body: dict = Body(...)) -> Response:
+    """The owner's emergency access to one sold server: a fresh code and a
+    reason every time; the customer is mailed the reason."""
+    from app import abuse
+    _bounded(body, "server_id", "reason", "code")
+    user = request.state.user
+    if not user.get("owner"):
+        return JSONResponse({"detail": "Only the owner has emergency access."},
+                            status_code=403)
+    try:
+        # The reason and the server are checked before the code is spent.
+        abuse._text(body.get("reason"), abuse.REASON_MAX, "the reason",
+                    least=abuse.REASON_MIN)
+        async with db.session() as s:
+            await abuse._sold(s, body.get("server_id"))
+    except abuse.AbuseError as e:
+        return JSONResponse({"detail": str(e)}, status_code=e.status)
+    await _owner_with_code(request, body, "use emergency access", action="support.emergency")
+    return await _handled(abuse.emergency(user, body.get("server_id"), body.get("reason")))
+
+
+@app.post("/api/support/emergency/end")
+async def support_emergency_end(request: Request, body: dict = Body(...)) -> Response:
+    from app import abuse
+    _bounded(body, "server_id")
+
+    async def ended() -> dict:
+        return {"ended": await abuse.end_emergency(request.state.user, body.get("server_id"))}
+    return await _handled(ended())
 
 
 @app.get("/api/instances/{server_id}/support")
