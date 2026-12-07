@@ -271,6 +271,7 @@ class Projects:
             self.ids = {}
 
     def _save(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(".tmp")
         tmp.write_text(json.dumps(self.ids, sort_keys=True))
         os.replace(tmp, self.path)
