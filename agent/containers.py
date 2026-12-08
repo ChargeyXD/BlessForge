@@ -334,7 +334,7 @@ def assert_safe(spec: dict, cfg: AgentConfig, folder: Path) -> None:
             raise UnsafeSpec(f"security option {o}")
     profiles = [o for o in hc.get("SecurityOpt") or [] if o.startswith("seccomp")]
     if profiles != seccomp_options(cfg):
-        raise UnsafeSpec("not BlessForge's seccomp profile")
+        raise UnsafeSpec("not Kitsuden's seccomp profile")
     for mode, label in ((hc.get("NetworkMode"), "network"),
                         (hc.get("PidMode"), "PID namespace"),
                         (hc.get("IpcMode"), "IPC namespace"),
@@ -821,7 +821,7 @@ class DockerRuntime:
                 assert_safe(spec, self.cfg, folder)
 
                 def say(image=spec["Image"]) -> None:
-                    on_output(f"[BlessForge] Preparing {self.java_name(image)} "
+                    on_output(f"[Kitsuden] Preparing {self.java_name(image)} "
                               "(first time only)")
                 await self._ensure_image(c, spec["Image"], say)
                 await self._recreate(c, name, spec, refuse_running=True, announce=say)
@@ -848,7 +848,7 @@ class DockerRuntime:
                 for a in dropped:
                     where = (f"in {a['from']}" if a.get("from")
                              else "in its config file, which it writes on this first start,")
-                    on_output(f"[BlessForge] {a['what']} wants port {taken}/{a['proto']}, "
+                    on_output(f"[Kitsuden] {a['what']} wants port {taken}/{a['proto']}, "
                               "but something else on this machine already has it, so it "
                               f"is not published. Change its port {where} to a free one.")
 
@@ -1086,7 +1086,7 @@ class DockerRuntime:
         if problem:
             raise RuntimeError_(soldnet.NOT_READY, 409, closed_network={
                 "closed": False, "why": f"a Docker network named {name} exists but is not "
-                f"the one BlessForge makes: {problem}. Remove it (docker network rm {name}) "
+                f"the one Kitsuden makes: {problem}. Remove it (docker network rm {name}) "
                 "and it is made again"})
         return found
 

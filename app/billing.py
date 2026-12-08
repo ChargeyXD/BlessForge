@@ -631,7 +631,7 @@ async def _paid_up(mode: str, theirs: dict[str, Any]) -> bool:
 async def _odd(sub_id: int, said: str) -> str:
     """Stripe says something this clock has no rule for (paused, or waiting
     for a first payment). Nothing is changed; the owner is told once."""
-    note = f"Stripe calls it \"{said[:24]}\", which BlessForge has no rule for"
+    note = f"Stripe calls it \"{said[:24]}\", which Kitsuden has no rule for"
     async with db.session() as s:
         sub = await _lock(s, Subscription, sub_id)
         if sub is None or sub.status not in LIVING:
@@ -1561,7 +1561,7 @@ async def _portal(mode: str, *, fresh: bool = False) -> str:
             return known["stripe_id"]
         made = await stripeapi.post(
             mode, "/v1/billing_portal/configurations",
-            {"features": PORTAL_FEATURES, "name": "BlessForge: payment method",
+            {"features": PORTAL_FEATURES, "name": "Kitsuden: payment method",
              "metadata": {"made_by": stripelink.MARK}},
             once=f"bf:{mode}:portal:{secrets.token_hex(8)}")
         if not isinstance(made.get("id"), str):

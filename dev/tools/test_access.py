@@ -72,8 +72,8 @@ def totp_maths():
           access.match_code(secret, code[:3] + " " + code[3:], now) is not None)
     uri = access.otpauth_uri(secret, "sam")
     check("the otpauth link names the issuer and the account",
-          uri.startswith("otpauth://totp/BlessForge%3Asam?secret=" + secret)
-          and "issuer=BlessForge" in uri, uri)
+          uri.startswith("otpauth://totp/Kitsuden%20Hosting%3Asam?secret=" + secret)
+          and "issuer=Kitsuden%20Hosting" in uri, uri)
     plain, hashes = access.new_recovery_codes()
     check("ten recovery codes, stored only as keyed hashes",
           len(plain) == 10 == len(set(hashes)) and all(c not in h for c, h in zip(plain, hashes))

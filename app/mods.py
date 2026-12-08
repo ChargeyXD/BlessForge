@@ -225,7 +225,7 @@ async def accept_blocked(server_id: str, filename: str, data: bytes) -> dict:
     """
     import hashlib
     if not data or len(data) > MAX_BLOCKED_JAR:
-        raise NotBlockedFile("that is not a jar BlessForge can take (empty, or over 256 MB)")
+        raise NotBlockedFile("that is not a jar Kitsuden can take (empty, or over 256 MB)")
     manifest = await engine.read_manifest(server_id)
     waiting = [b for b in manifest.get("blocked_by_author") or [] if b.get("file_name")]
     if not waiting:

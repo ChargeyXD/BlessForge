@@ -212,7 +212,7 @@ class Offsite:
         try:
             async with self.sup._backup_lock(uuid):
                 if srv.running is not None and srv.state == "running":
-                    srv.console.feed("[BlessForge] Backing up off the machine: saving first")
+                    srv.console.feed("[Kitsuden] Backing up off the machine: saving first")
                     saving_off = True
                     await self.sup._flush_saves(srv, lambda line: self._say(record, line))
                 excludes = []
@@ -235,7 +235,7 @@ class Offsite:
             if saving_off and srv.running is not None:
                 try:
                     await srv.running.send("save-on")
-                    srv.console.feed("[BlessForge] Backup off the machine done; saving is "
+                    srv.console.feed("[Kitsuden] Backup off the machine done; saving is "
                                      "back on")
                 except Exception:       # noqa: BLE001
                     pass

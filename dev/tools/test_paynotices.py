@@ -206,7 +206,10 @@ async def main_() -> bool:
     stamp = sig.split(",")[0][2:]
     wrong_secret = fake.signed("test", event, secret="whsec_" + "0" * 32)[1]
     old = fake.signed("test", event, at=time.time() - 301)[1]
-    early = fake.signed("test", event, at=time.time() + 301)[1]
+    # Half a minute past the limit, not one second: the cases below are tried
+    # one after another, and on a slow machine a stamp one second too early
+    # had come inside the five minutes by the time its turn came.
+    early = fake.signed("test", event, at=time.time() + 330)[1]
     cases = {
         "no signature": (body, None),
         "an empty one": (body, ""),
@@ -276,7 +279,7 @@ async def main_() -> bool:
     event, got = await deliver("payout.paid", {"id": "po_1", "object": "payout",
                                                "destination": PRIVATE})
     r = await row(event["id"])
-    check("a kind BlessForge never asked for is noted and put aside at once, and what it "
+    check("a kind Kitsuden never asked for is noted and put aside at once, and what it "
           "said is not kept",
           got["new"] is True and r["state"] == "ignored" and r["payload"] is None
           and r["done"] is not None and "not a kind" in r["note"], r)

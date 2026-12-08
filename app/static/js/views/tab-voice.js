@@ -131,7 +131,7 @@ export async function render(ctx) {
           h('div.btnrow',
             h('button.btn.sm.ghost', { onclick: () => copyText(`${st.port}/udp`, 'The voice port') },
               icon('copy', 12), h('span', 'Copy the port')),
-            !st.configured ? pill('config written by BlessForge before its first start', 'info')
+            !st.configured ? pill('config written by Kitsuden before its first start', 'info')
               : null)),
         mascot('wave', 72, { cls: 'vh-fox' })),
       h('div.voice-grid',

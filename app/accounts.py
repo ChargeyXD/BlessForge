@@ -110,7 +110,7 @@ async def options_now() -> dict[str, Any]:
 
 def brand() -> str:
     who = mail.sender()
-    return (who[0] if who and who[0] else "BlessForge")
+    return (who[0] if who and who[0] else "Kitsuden Hosting")
 
 
 # --- tokens ----------------------------------------------------------------------

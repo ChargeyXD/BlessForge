@@ -1,4 +1,11 @@
-# BlessForge
+# Kitsuden Hosting
+
+> **BlessForge is now Kitsuden Hosting.** The product, every screen and every
+> message carry the new name. What machines match on keeps the old one on
+> purpose: the image (`ghcr.io/chargeyxd/blessforge`), the `BLESSFORGE_*`
+> settings, the database's own name and the labels on game containers. An
+> existing BlessForge install moves over with
+> [one compose file](#moving-from-blessforge-to-kitsuden), by copying.
 
 A Minecraft server panel with a CurseForge-style front end. Search modpacks,
 install one as a real server, then manage the mods, configs, performance and
@@ -1614,6 +1621,56 @@ restic restore latest --tag files --target /restore # the panel's folder
    folder back where it was.
 4. Once the panel runs, Backups shows the storage as it was; nightly copies
    carry on into the same places.
+
+### Moving from BlessForge to Kitsuden
+
+`deploy/kitsuden/docker-compose.yml` is the house panel as its own compose
+project (`kitsuden`, in `/DATA/AppData/kitsuden`). Its first service,
+`import`, runs before anything else starts: if it finds an old BlessForge
+install in `/DATA/AppData/blessforge` it **copies** it across and checks
+every copied file against the original by SHA-256. The old install's folder
+is mounted read-only and is never moved, renamed or deleted.
+
+What comes across: the database (accounts, servers, racks, schedules,
+history), the panel's own data, the node's records and world backups, and
+every server's folder. What does not: caches, the job queue, and the agent's
+token (Kitsuden writes its agent a new one). The old database password and
+CurseForge key are carried into `/DATA/AppData/kitsuden/secrets`, so there
+is nothing to type.
+
+1. **Look first** (changes nothing):
+   `sudo python3 deploy/kitsuden/import_old.py inspect --old /DATA/AppData/blessforge`
+   lists every server, how much there is to copy, and anything in the way.
+2. **Stop the old install**: every server in the old panel, then the panel
+   itself (CasaOS: stop the app; CLI: `docker compose -p blessforge stop`).
+   Stop, not uninstall. The import refuses to copy an install that is still
+   running, and names the containers that are. (`IMPORT_STOP_OLD: "yes"` in
+   the compose file makes it stop them itself; it never removes them.)
+3. **Start Kitsuden**: `docker compose -f deploy/kitsuden/docker-compose.yml up -d`,
+   or import the file in CasaOS. Watch the copy with
+   `docker logs -f kitsuden-import`. The copy is a full second copy, so the
+   machine needs that much free space; the import checks before it copies.
+   Cut short, it carries on where it stopped the next time Kitsuden starts.
+4. **Check**: open `http://<machine>:8710`, sign in with the old account,
+   start the servers and look at them. Servers that started by themselves
+   on the old panel start by themselves here.
+5. **Delete the old install** when you are satisfied, and not before:
+   `sudo python3 deploy/kitsuden/import_old.py verify --old /DATA/AppData/blessforge --new /DATA/AppData/kitsuden`
+   reads the old install once more and confirms that everything it holds
+   was brought over and checked (it says so if the old panel was used again
+   after the import); then uninstall the old app (or
+   `docker compose -p blessforge down`) and remove
+   `/DATA/AppData/blessforge`.
+
+Never run the old panel and Kitsuden at the same time: both would start the
+same servers on the same ports. To go back before deleting anything, stop
+Kitsuden and start the old install again; it was never changed.
+
+The move is run for real on every push by the "Move from BlessForge, live"
+job in `.github/workflows/tests.yml`: an old install built from the last
+commit before the six panels, a server made on it, the import, the same
+account and server in Kitsuden, the server booted from the copied files,
+and the old install compared file by file before and after.
 
 ### Updating from 2.1 (Crafty)
 

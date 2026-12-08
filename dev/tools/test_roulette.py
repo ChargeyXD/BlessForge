@@ -458,7 +458,7 @@ def main():  # noqa: C901 -- a checklist, not a branchy function
     # --- the export round-trips through this app's own importer ----------
     from app import packs
     plan = packs.analyse_archive(z)
-    check("BlessForge can re-import the pack it just wrote",
+    check("Kitsuden can re-import the pack it just wrote",
           plan.source == "manifest" and len(plan.manifest_files) == len(cf),
           f"{plan.loader} {plan.mc_version}, {len(plan.manifest_files)} mods")
 

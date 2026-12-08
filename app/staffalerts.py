@@ -160,7 +160,7 @@ def _link() -> str:
 def compose(lines: list[str], more: int = 0) -> tuple[str, str, str]:
     """(mail subject, mail body, Discord text) for these lines."""
     count = len(lines) + more
-    subject = f"BlessForge: {count} alert{'s' if count != 1 else ''}"
+    subject = f"Kitsuden: {count} alert{'s' if count != 1 else ''}"
     tail = [f"...and {more} more."] if more else []
     link = _link()
     body = "\n".join(["What happened:", ""] + [f"- {x}" for x in lines] + tail
@@ -344,7 +344,7 @@ async def _post(url: str, content: str) -> tuple[bool, float | None, str]:
         async with httpx.AsyncClient(transport=transport, timeout=10,
                                      follow_redirects=False) as client:
             answer = await client.post(url, json={
-                "content": content, "username": "BlessForge",
+                "content": content, "username": "Kitsuden",
                 # Nobody is pinged, whatever a server's name says.
                 "allowed_mentions": {"parse": []}})
     except httpx.HTTPError as e:
@@ -429,7 +429,7 @@ async def test(now: float | None = None) -> dict[str, Any]:
                          409)
     when = dt.datetime.fromtimestamp(now, dt.timezone.utc).strftime("%d %b %H:%M UTC")
     subject, body, chat = compose([f"{when} · Test: alerts reach this place."])
-    subject = "BlessForge: a test alert"
+    subject = "Kitsuden: a test alert"
     async with db.session() as s:
         if conf["email"]:
             try:
@@ -440,7 +440,7 @@ async def test(now: float | None = None) -> dict[str, Any]:
         if conf["discord"]:
             box = await _row(s, OUTBOX_KEY)
             items = list((box.value or {}).get("items") or [])
-            items.append({"text": chat.replace("BlessForge: 1 alert", subject),
+            items.append({"text": chat.replace("Kitsuden: 1 alert", subject),
                           "tries": 0, "next": now, "made": now})
             box.value = {"items": items[-KEPT_OUTBOX:]}
     mail.kick()

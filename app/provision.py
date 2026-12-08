@@ -91,7 +91,7 @@ async def _fetch_loader(job: Job, server_id: str, family: str, mc_version: str,
             "Fetching it here and handing it over instead.", "warn")
 
     rungs.append("relay")
-    job.set_step(f"Fetching {family} through BlessForge", 61)
+    job.set_step(f"Fetching {family} through Kitsuden", 61)
     try:
         payload = await loaders.fetch(src["url"])
     except Exception as e:      # noqa: BLE001 -- reported as the last rung
@@ -107,7 +107,7 @@ def _exhausted_message(family: str, mc: str, src: dict, why: str) -> str:
     return (
         f"The {family} loader for Minecraft {mc} could not be fetched. The "
         f"node could not download it from {src.get('source') or 'its project'}, "
-        f"and neither could BlessForge ({why}). That is almost always the "
+        f"and neither could Kitsuden ({why}). That is almost always the "
         "project's download server being down, and it is usually back within "
         "the hour. The server has been left in place: use Finish setup to "
         "retry the loader rather than reinstalling.")

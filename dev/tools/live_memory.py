@@ -310,7 +310,7 @@ async def main(base: pathlib.Path) -> int:
               lines(a)[-12:])
         check("...the server was stopped the way a person stops it and saved its world: "
               "nothing was killed",
-              said(a, "saved the world") and said(a, "[BlessForge] Stopped (exit code 0)")
+              said(a, "saved the world") and said(a, "[Kitsuden] Stopped (exit code 0)")
               and not events.of("crash", a) and not sup.servers[a].crashes, lines(a)[-12:])
         host, env, _cmd = await given(a)
         again = ((await inspect(a)).get("State") or {}).get("StartedAt")

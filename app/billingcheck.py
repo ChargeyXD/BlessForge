@@ -60,7 +60,7 @@ MODES = stripeapi.MODES
 RULES = {
     1: "No sold server without a paid order or the owner's grant",
     2: "No paid order without its room, or a refund",
-    3: "No payment at Stripe that BlessForge does not know of",
+    3: "No payment at Stripe that Kitsuden does not know of",
     4: "One notice changes things once",
     5: "Test never touches live",
 }

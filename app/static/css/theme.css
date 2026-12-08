@@ -1,197 +1,230 @@
 /* ============================================================
-   BLESSFORGE — pink shrine fox theme
+   KITSUDEN HOSTING — tokens and the parts every page shares
    ------------------------------------------------------------
-   A shrine at night: plum ink, sakura, gold leaf and paper.
-   Tokens, ornament and motion. app.css owns the shell.
+   Loaded first on every page. Three layers follow it:
 
-   The one structural rule everything else rests on: the
-   wiggling polygon is a LAYER INSIDE the card, not a negative
-   z-index sibling of its background. See "THE WIGGLING POLYGON".
+     kitsuden.css   the design kit (classes that start `k-`)
+     app.css        the house panel's shell and screens
+     shrine.css     the other five addresses and the newer screens
+
+   The look is the Kitsuden design kit: a sakura night. Three accents,
+   each with one job:
+
+     sakura   what you press        (buttons, links, focus)
+     mauve    what names a place    (card headers, labels, table heads, bars)
+     gold     what is chosen or on  (tabs, segments, the current page, switches)
+
+   Vermilion is the seal: torii beams, crashes and danger. Jade, amber, sky,
+   wisteria and gold-as-text only ever name a state, beside its word.
+
+   Dark is the designed theme and the default. Light is the same system on
+   paper. `data-theme` on <html> is always the theme being SHOWN ("dark" or
+   "light"); boot.js works "as my device" out before the first paint.
+
+   Every colour, size, radius, shadow and timing a rule uses comes from
+   here. The names without `k-` are the ones the older rules were written
+   against; they are kept as aliases so that those rules took the new look
+   without being rewritten one by one.
    ============================================================ */
 
 :root{
-  --paper:#FBF3F0;
-  --paper-2:#F5E9E5;
-  --paper-3:#EFE0DB;
-  --card:#FFFFFF;
-  --card-2:#FDF8F7;
-  --text:#2E2432;
-  --mid:#6E5C68;
-  --faint:#7C687A;
-  --rule:#E7D8D4;
-  --rule-2:#F0E3DF;
+  /* ---- grounds ---- */
+  --k-ground:#120B0F; --k-ground-2:#170F14;
+  --k-surface:#1D131A; --k-surface-2:#251922; --k-surface-3:#30212B;
+  --k-well:rgb(9 4 7 / .5);            /* a field, a recess                 */
+  --k-well-focus:rgb(9 4 7 / .7);
+  --k-pit:rgb(7 3 5 / .66);            /* the console log, a secret         */
+  --k-pit-text:#DCCBD3;
+  --k-shade:rgb(9 4 7 / .38);          /* a quieter half of a page          */
+  --k-scrim:rgb(9 4 7 / .66);          /* behind a dialog                   */
+  --k-glass:rgb(26 16 22 / .62);       /* a bar that floats over a picture  */
+  --k-shell:rgb(var(--k-tint) / .045);
+  --k-line:rgb(var(--k-tint) / .10); --k-line-2:rgb(var(--k-tint) / .18);
 
-  --slab-bg:#241B28;
-  --slab-fg:#FBF3F0;
-  --slab-rose-fg:#FFFFFF;
-  --band-bg:#241B28;
-  --band-fg:#F6EBEA;
-  --band-mid:#B9A6B4;
-  --band-card:#2E2334;
-  --band-rule:#3B2E42;
+  /* ---- text ---- */
+  --k-text:#F7EDF1; --k-mid:#CDBAC3; --k-faint:#A6929C; --k-ghost:#9A8690;
 
-  --sakura:#E9A0B4;
-  --sakura-soft:#F8DCE3;
-  --sakura-deep:#D9788F;
-  --rose:#B23F5C;
-  --rose-hi:#D4587A;
-  --rose-soft:#F7E2E7;
+  /* ---- sakura: what you press. vermilion: the seal ---- */
+  --k-sakura:#F5B6CC; --k-sakura-hi:#FBCBDB; --k-sakura-deep:#E88FB0;
+  --k-sakura-ink:#2A0E1A; --k-sakura-wash:rgb(var(--k-rose-rgb) / .12);
+  --k-vermilion:#F27A63; --k-vermilion-wash:rgb(var(--k-verm-rgb) / .14);
+  --k-danger-text:#FFD5CC;
 
-  --gold:#C9A227;
-  --gold-ink:#8A6A1F;
-  --gold-soft:#F6EACB;
-  --gold-leaf:linear-gradient(115deg,#8A6A1F 0%,#E8CE72 22%,#FFF6D2 38%,
-    #C9A227 55%,#8A6A1F 78%,#E8CE72 100%);
+  /* ---- states ---- */
+  --k-amber:#F3C283; --k-amber-wash:rgb(243 194 131 / .13);
+  --k-jade:#8ED6B8; --k-jade-wash:rgb(142 214 184 / .12);
+  --k-sky:#A9C6EE; --k-sky-wash:rgb(169 198 238 / .12);
+  --k-wisteria:#CDB2DD; --k-wisteria-wash:rgb(205 178 221 / .13);
+  --k-gold:#E8D08C; --k-gold-wash:rgb(232 208 140 / .12);
 
-  --plum:#6B4E72;
-  --plum-soft:#EDE3F0;
-  --sage:#3F6B4F;
-  --sage-soft:#DEEDE3;
-  --amber-ink:#8A5A12;
-  --amber-soft:#FBEBD2;
-  --danger:#B4232F;
-  --danger-soft:#FBE1E1;
-  --info:#3C5C8A;
-  --info-soft:#DEE8F6;
+  /* ---- mauve: what names a place ---- */
+  --k-slab:#C98FA2; --k-band:#48313F; --k-band-2:#382633; --k-plum:#C9AAD1;
+  --k-band-text:#FCF1F5; --k-band-mid:#DCC3CE;
+  --k-band-line:rgb(var(--k-slab-rgb) / .38);
 
-  --shrine:#B23F5C;
-  --shrine-deep:#8E3049;
-  --shrine-soft:#F3D7DE;
-  --on-shrine:var(--paper);
+  /* ---- gold: what is chosen or on ---- */
+  --k-chosen:#E8C560; --k-chosen-hi:#F3D987; --k-chosen-ink:#2B1E08;
+  --k-chosen-text:#FFF4D2; --k-chosen-wash:rgb(var(--k-chosen-rgb) / .14);
 
-  /* The combined design's objects (design/UI-COMBINED.md). The redesign drew
-     them in torii vermilion and wood; here they are the same pinks as
-     everything else -- aliases only, no new colour. An ema plaque is
-     sakura-washed paper with a deeper sakura edge, and the shimenawa rope is
-     a twisted cord of the three sakura tones. */
-  --ema:linear-gradient(170deg,var(--card) 0%,var(--card-2) 55%,var(--sakura-soft) 100%);
-  --ema-edge:var(--sakura-deep);
-  --ema-ink:var(--text);
-  --rope:repeating-linear-gradient(115deg,var(--sakura-soft) 0 7px,var(--sakura-deep) 7px 12px,
-    var(--rose) 12px 14px);
+  /* ---- colours as channels, for the rules that fade them ---- */
+  --k-tint:255 214 230;      /* the faint sakura light lines are drawn in */
+  --k-rose-rgb:245 182 204;
+  --k-slab-rgb:201 143 162;
+  --k-verm-rgb:242 122 99;
+  --k-chosen-rgb:232 197 96;
+  --k-band-rgb:72 49 63; --k-band-2-rgb:40 26 36;
+  --k-ground-rgb:18 11 15;
+  --k-shadow:4 0 2; --k-shadow-k:1;   /* a shadow, and how strong it is here */
+  --k-hi:255 255 255;                 /* the lit top edge of a surface      */
 
-  /* Woven ground. The asanoha (hemp-leaf) lattice reduced to its three
-     base axes -- 0, 60 and 120 degrees -- which is all that survives at
-     4% alpha anyway. It replaces the gloss that used to sit on cards and
-     panel headers: a sweep of light reads as plastic, a weave reads as
-     paper, and paper is what a shrine is made of. Three cheap repeating
-     gradients, no image, no filter, no animation. */
-  --pattern-ink:rgba(46,36,50,.032);
-  --washi:
-    repeating-linear-gradient(0deg,transparent 0 23px,var(--pattern-ink) 23px 24px),
-    repeating-linear-gradient(60deg,transparent 0 23px,var(--pattern-ink) 23px 24px),
-    repeating-linear-gradient(120deg,transparent 0 23px,var(--pattern-ink) 23px 24px);
+  /* ---- type ---- */
+  --k-font:"Geist","Space Grotesk",system-ui,-apple-system,"Segoe UI",sans-serif;
+  --k-display:"Shippori Mincho","Yu Mincho","Hiragino Mincho ProN",Georgia,serif;
+  --k-mono:"JetBrains Mono",ui-monospace,Menlo,Consolas,monospace;
 
-  /* The scene behind everything. Swapped per theme, and overridable at
-     runtime -- app.js replaces this with a raster if one has been dropped
-     into app/static/img/. See backdrop() there. */
-  --backdrop:url('/assets/backdrop/light');
+  /* ---- shape ---- */
+  --k-r-xl:28px; --k-r-lg:22px; --k-r-md:14px; --k-r-sm:10px; --k-r-xs:7px;
 
-  /* The sakura mon, as a mask. Theme-independent: it is a shape, and
-     whatever uses it supplies its own colour. */
+  /* ---- motion ---- */
+  --k-ease:cubic-bezier(.32,.72,0,1); --k-spring:cubic-bezier(.34,1.56,.64,1);
+  --k-tap:.14s; --k-move:.34s; --k-enter:.72s;
+
+  /* ---- depth ---- */
+  --k-drop-1:0 18px 36px -28px rgb(var(--k-shadow) / calc(.9 * var(--k-shadow-k)));
+  --k-drop-2:0 24px 44px -24px rgb(var(--k-shadow) / calc(.9 * var(--k-shadow-k)));
+  --k-drop-3:0 40px 80px -30px rgb(var(--k-shadow) / calc(.9 * var(--k-shadow-k)));
+  --k-edge:inset 0 0 0 1px var(--k-line),inset 0 1px 0 rgb(var(--k-hi) / .05);
+
+  /* The kumiko lattice a surface is woven from. */
+  --k-weave:
+    repeating-linear-gradient(0deg,rgb(var(--k-tint) / .016) 0 1px,transparent 1px 24px),
+    repeating-linear-gradient(60deg,rgb(var(--k-tint) / .016) 0 1px,transparent 1px 24px),
+    repeating-linear-gradient(120deg,rgb(var(--k-tint) / .016) 0 1px,transparent 1px 24px);
+  /* A place's name sits on this: the mauve band, woven. */
+  --k-band-fill:
+    linear-gradient(90deg,rgb(var(--k-band-rgb) / 0),rgb(var(--k-band-2-rgb) / .55)),
+    repeating-linear-gradient(60deg,rgb(var(--k-rose-rgb) / .07) 0 1px,transparent 1px 13px),
+    repeating-linear-gradient(120deg,rgb(var(--k-rose-rgb) / .07) 0 1px,transparent 1px 13px);
+  --k-chosen-fill:linear-gradient(180deg,var(--k-chosen-hi),var(--k-chosen));
+  --k-rope:repeating-linear-gradient(115deg,#EDBFCE 0 6px,#B97C91 6px 12px);
+
+  /* ============================================================
+     The older names. Aliases only: no colour of their own.
+     ============================================================ */
+  --paper:var(--k-ground); --paper-2:var(--k-ground-2); --paper-3:var(--k-surface-2);
+  --card:var(--k-surface); --card-2:var(--k-surface-2);
+  --text:var(--k-text); --mid:var(--k-mid); --faint:var(--k-faint);
+  --rule:var(--k-line-2); --rule-2:var(--k-line);
+  --edge-ink:var(--k-line-2);            /* what a border is drawn in */
+
+  --slab-bg:var(--k-band); --slab-fg:var(--k-band-text);
+  --slab-rose-fg:var(--k-sakura-ink);
+  --band-bg:var(--k-band); --band-fg:var(--k-band-text); --band-mid:var(--k-band-mid);
+  --band-card:var(--k-surface-2); --band-rule:var(--k-band-line);
+
+  --sakura:var(--k-sakura); --sakura-soft:var(--k-sakura-wash);
+  --sakura-deep:var(--k-sakura-deep);
+  --rose:var(--k-sakura); --rose-hi:var(--k-sakura-hi); --rose-soft:var(--k-sakura-wash);
+
+  --gold:var(--k-chosen); --gold-ink:var(--k-gold); --gold-soft:var(--k-chosen-wash);
+  --gold-leaf:var(--k-chosen-fill);
+
+  --plum:var(--k-plum); --plum-soft:var(--k-wisteria-wash);
+  --sage:var(--k-jade); --sage-soft:var(--k-jade-wash);
+  --amber-ink:var(--k-amber); --amber-soft:var(--k-amber-wash);
+  --danger:var(--k-vermilion); --danger-soft:var(--k-vermilion-wash);
+  --info:var(--k-sky); --info-soft:var(--k-sky-wash);
+
+  --shrine:var(--k-vermilion); --shrine-deep:#C95A45;
+  --shrine-soft:var(--k-vermilion-wash); --on-shrine:var(--k-sakura-ink);
+
+  --ema:var(--k-surface-2);
+  --ema-edge:rgb(var(--k-slab-rgb) / .5);
+  --ema-ink:var(--k-text);
+  --rope:var(--k-rope);
+
+  --pattern-ink:rgb(var(--k-tint) / .016);
+  --washi:var(--k-weave);
+  --backdrop:none;
+
+  /* The sakura mon, as a mask. A shape: whatever uses it supplies a colour. */
   --mon-mask:url('data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="black"><ellipse cx="12" cy="6" rx="3.1" ry="4.6"/><ellipse cx="12" cy="6" rx="3.1" ry="4.6" transform="rotate(72 12 12)"/><ellipse cx="12" cy="6" rx="3.1" ry="4.6" transform="rotate(144 12 12)"/><ellipse cx="12" cy="6" rx="3.1" ry="4.6" transform="rotate(216 12 12)"/><ellipse cx="12" cy="6" rx="3.1" ry="4.6" transform="rotate(288 12 12)"/></g></svg>');
 
-  /* Depth. Two shadows, always: a hard offset one that carries the
-     brutalist edge, and a wide soft one that stops it looking like a
-     sticker. The soft one is what reads as expensive. */
-  --lift-1:3px 3px 0 var(--slab-bg), 0 4px 14px -6px rgba(36,27,40,.32);
-  --lift-2:5px 6px 0 var(--slab-bg), 0 12px 30px -10px rgba(36,27,40,.38);
-  --lift-3:8px 9px 0 var(--slab-bg), 0 22px 48px -14px rgba(36,27,40,.44);
-  --glow-rose:0 0 0 1px var(--rose), 0 0 24px -6px var(--rose);
+  --lift-1:var(--k-drop-1); --lift-2:var(--k-drop-2); --lift-3:var(--k-drop-3);
+  --glow-rose:0 0 0 1px var(--k-sakura),0 0 24px -6px var(--k-sakura);
 
   --sp-1:4px; --sp-2:8px; --sp-3:12px; --sp-4:16px; --sp-5:24px; --sp-6:32px;
 
-  /* Type sizes, by what they are for. The business screens (the `cf-` rules
-     in shrine.css) take every size from here, so their look can change in
-     one place. */
-  --fs-label:10px;     /* a column heading, a group title        */
-  --fs-fine:11.5px;    /* a hint beside a value                  */
-  --fs-note:12.5px;    /* the quiet line under something         */
-  --fs-small:13px;     /* a lead-in, a refusal                   */
-  --fs-text:13.5px;    /* what is read: tables, facts            */
-  --fs-title:22px;     /* a section's heading                    */
+  /* Type sizes, by what they are for. */
+  --fs-label:10.5px;   /* a column heading, a group title        */
+  --fs-fine:12px;      /* a hint beside a value                  */
+  --fs-note:13px;      /* the quiet line under something         */
+  --fs-small:13.5px;   /* a lead-in, a refusal                   */
+  --fs-text:14px;      /* what is read: tables, facts            */
+  --fs-title:30px;     /* a page's heading                       */
   --measure:68ch;      /* how wide a line of prose runs          */
 
-  /* Project Fox's faces first, then the two this image ships. Archivo Black
-     and Plus Jakarta Sans come from Google Fonts on a non-blocking link, so a
-     box with no route out falls back to vendored Space Grotesk and paints
-     immediately rather than waiting out a DNS timeout on a font. */
-  --disp:"Archivo Black","Space Grotesk",Impact,"Arial Black",sans-serif;
-  /* The brush: page titles, server names and section heads only. Everything
-     read closely stays in the body face. */
-  --brush:"Potta One","Archivo Black","Space Grotesk",serif;
-  --num:"Archivo","Space Grotesk","Helvetica Neue",Arial,sans-serif;
-  --body:"Plus Jakarta Sans","Space Grotesk","Segoe UI",system-ui,-apple-system,sans-serif;
-  --mono:"JetBrains Mono",ui-monospace,SFMono-Regular,Consolas,monospace;
+  /* One face for everything read in a panel; the serif is for the wordmark,
+     the home page, the sign-in titles and the seal glyphs only. */
+  --disp:var(--k-font); --brush:var(--k-font); --num:var(--k-font);
+  --body:var(--k-font); --mono:var(--k-mono);
 
-  --skew:-8deg;
-  --edge:2.5px;
+  --skew:0deg;
+  --edge:1px;
   --z-nav:60; --z-drawer:70; --z-modal:100; --z-toast:120;
 
-  /* Motion. Named for what they are for, so a call site reads as intent. */
-  --ease-out:cubic-bezier(.22,1,.36,1);
-  --ease-spring:cubic-bezier(.34,1.56,.64,1);
+  --ease-out:var(--k-ease);
+  --ease-spring:var(--k-spring);
   --ease-in:cubic-bezier(.55,0,1,.45);
-  --t-tap:.11s;      /* the response you feel     */
-  --t-move:.22s;     /* something changing place  */
-  --t-enter:.36s;    /* something arriving        */
+  --t-tap:var(--k-tap);      /* the response you feel     */
+  --t-move:.26s;             /* something changing place  */
+  --t-enter:.5s;             /* something arriving        */
 
-  color-scheme:light dark;
+  color-scheme:dark;
 }
 
-@media (prefers-color-scheme:dark){
-  :root:not([data-theme="light"]){
-    --paper:#15101A; --paper-2:#1C1523; --paper-3:#241B2C; --card:#221A29;
-    --card-2:#281F30;
-    --text:#F2E8EC; --mid:#BFAEBA; --faint:#A492A2;
-    --rule:#3A2D41; --rule-2:#2B2132;
-    --slab-bg:#C98FA2; --slab-fg:#17111A; --slab-rose-fg:#241B28;
-    --band-bg:#1B1421; --band-fg:#F6EBEA; --band-mid:#BFACBA;
-    --band-card:#2A2032; --band-rule:#3E3049;
-    --sakura:#EFAEC0; --sakura-soft:#37232F; --sakura-deep:#F0A0B6;
-    --rose:#F2879F; --rose-hi:#F9A6B9; --rose-soft:#3C232D;
-    --gold:#E8C560; --gold-ink:#F0D584; --gold-soft:#352B17;
-    --gold-leaf:linear-gradient(115deg,#8A6A1F 0%,#E8CE72 22%,#FFF6D2 38%,
-      #C9A227 55%,#8A6A1F 78%,#E8CE72 100%);
-    --plum:#C9AAD1; --plum-soft:#2F2436;
-    --sage:#8FCFA3; --sage-soft:#1F3126;
-    --amber-ink:#EFBB70; --amber-soft:#372815;
-    --danger:#FF8A93; --danger-soft:#3B2126;
-    --info:#9EC1F0; --info-soft:#1F2739;
-    --shrine:#F2879F; --shrine-deep:#D9788F; --shrine-soft:#3C232D;
-    --on-shrine:var(--slab-fg);
-  --pattern-ink:rgba(239,174,192,.042);
-  --backdrop:url('/assets/backdrop/dark');
-    --lift-1:3px 3px 0 var(--slab-bg), 0 4px 16px -6px rgba(0,0,0,.7);
-    --lift-2:5px 6px 0 var(--slab-bg), 0 14px 34px -10px rgba(0,0,0,.75);
-    --lift-3:8px 9px 0 var(--slab-bg), 0 24px 54px -14px rgba(0,0,0,.8);
-  }
-}
-:root[data-theme="dark"]{
-  --paper:#15101A; --paper-2:#1C1523; --paper-3:#241B2C; --card:#221A29;
-  --card-2:#281F30;
-  --text:#F2E8EC; --mid:#BFAEBA; --faint:#A492A2;
-  --rule:#3A2D41; --rule-2:#2B2132;
-  --slab-bg:#C98FA2; --slab-fg:#17111A; --slab-rose-fg:#241B28;
-  --band-bg:#1B1421; --band-fg:#F6EBEA; --band-mid:#BFACBA;
-  --band-card:#2A2032; --band-rule:#3E3049;
-  --sakura:#EFAEC0; --sakura-soft:#37232F; --sakura-deep:#F0A0B6;
-  --rose:#F2879F; --rose-hi:#F9A6B9; --rose-soft:#3C232D;
-  --gold:#E8C560; --gold-ink:#F0D584; --gold-soft:#352B17;
-  --gold-leaf:linear-gradient(115deg,#8A6A1F 0%,#E8CE72 22%,#FFF6D2 38%,
-    #C9A227 55%,#8A6A1F 78%,#E8CE72 100%);
-  --plum:#C9AAD1; --plum-soft:#2F2436;
-  --sage:#8FCFA3; --sage-soft:#1F3126;
-  --amber-ink:#EFBB70; --amber-soft:#372815;
-  --danger:#FF8A93; --danger-soft:#3B2126;
-  --info:#9EC1F0; --info-soft:#1F2739;
-  --shrine:#F2879F; --shrine-deep:#D9788F; --shrine-soft:#3C232D;
-  --on-shrine:var(--slab-fg);
-  --pattern-ink:rgba(239,174,192,.042);
-  --backdrop:url('/assets/backdrop/dark');
-  --lift-1:3px 3px 0 var(--slab-bg), 0 4px 16px -6px rgba(0,0,0,.7);
-  --lift-2:5px 6px 0 var(--slab-bg), 0 14px 34px -10px rgba(0,0,0,.75);
-  --lift-3:8px 9px 0 var(--slab-bg), 0 24px 54px -14px rgba(0,0,0,.8);
+/* ---- the same system on paper ---- */
+:root[data-theme="light"]{
+  --k-ground:#FBF4F6; --k-ground-2:#F6EAEE;
+  --k-surface:#FFFFFF; --k-surface-2:#FCF4F7; --k-surface-3:#F4E3EA;
+  --k-well:rgb(122 62 88 / .045);
+  --k-well-focus:#FFFFFF;
+  --k-pit:#1D131A; --k-pit-text:#DCCBD3;
+  --k-shade:rgb(122 62 88 / .05);
+  --k-scrim:rgb(42 22 32 / .42);
+  --k-glass:rgb(255 250 252 / .78);
+
+  --k-text:#2A1620; --k-mid:#5C4450; --k-faint:#7A626D; --k-ghost:#93808A;
+
+  --k-sakura:#B93D70; --k-sakura-hi:#A2305F; --k-sakura-deep:#A2305F;
+  --k-sakura-ink:#FFFFFF;
+  --k-vermilion:#C2412A; --k-danger-text:#A5311C;
+
+  --k-amber:#8F5B0C; --k-amber-wash:rgb(190 130 30 / .13);
+  --k-jade:#1C7557; --k-jade-wash:rgb(40 150 110 / .12);
+  --k-sky:#2C5C99; --k-sky-wash:rgb(60 120 200 / .11);
+  --k-wisteria:#744F91; --k-wisteria-wash:rgb(130 90 160 / .11);
+  --k-gold:#7D5F12; --k-gold-wash:rgb(200 160 40 / .16);
+
+  --k-slab:#B56C86; --k-band:#F3DDE5; --k-band-2:#EBCFDA; --k-plum:#7B5788;
+  --k-band-text:#35192A; --k-band-mid:#6B4A5A;
+
+  --k-chosen:#E8C560; --k-chosen-hi:#F3D987; --k-chosen-ink:#2B1E08;
+  --k-chosen-text:#4E3A08; --k-chosen-wash:rgb(var(--k-chosen-rgb) / .24);
+
+  --k-tint:92 40 62;
+  --k-rose-rgb:185 61 112;
+  --k-slab-rgb:181 108 134;
+  --k-verm-rgb:194 65 42;
+  --k-chosen-rgb:214 170 50;
+  --k-band-rgb:243 221 229; --k-band-2-rgb:230 200 212;
+  --k-ground-rgb:251 244 246;
+  --k-shadow:80 30 55; --k-shadow-k:.28;
+
+  --k-rope:repeating-linear-gradient(115deg,#EFC3D1 0 6px,#C2869B 6px 12px);
+  --shrine-deep:#9E3220;
+
+  color-scheme:light;
 }
 
 /* ============================================================
@@ -199,70 +232,59 @@
    ============================================================ */
 *,*::before,*::after{box-sizing:border-box}
 html,body{margin:0;padding:0}
-html{-webkit-text-size-adjust:100%}
+html{-webkit-text-size-adjust:100%;background:var(--k-ground)}
 body{
-  background:var(--paper);color:var(--text);
-  font-family:var(--body);font-size:15px;line-height:1.55;
+  position:relative;
+  background:var(--k-ground);color:var(--k-text);
+  font:400 15px/1.55 var(--k-font);
   -webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;
-  min-height:100dvh;overflow-x:hidden;
+  min-height:100dvh;overflow-x:clip;
 }
-/* A wash of colour behind everything, and under it the tree the petals
-   are falling from.
-   ------------------------------------------------------------
-   The scene is the LAST background layer, which puts it at the BOTTOM of
-   the stack, so the three washes tint it into the palette instead of
-   sitting on it. The blur is baked into the SVG rather than applied here
-   with filter:blur() -- a filter on a full-page fixed element is
-   recomposited on every scroll and every theme flip, where a pre-blurred
-   asset is rasterised once.
-
-   z-index 0 here, #petals is 1 and #shell is 2, so the petals fall in
-   front of the tree and behind the interface. */
+/* The ground: three washes of light, and under them a kumiko lattice that
+   shows only where the light falls. Fixed, so a long page scrolls over one
+   sky instead of a repeating one. z-index 0 here, #petals is 1 and the
+   interface is 2. */
 body::before{
   content:"";position:fixed;inset:0;z-index:0;pointer-events:none;
-  background-image:
-    radial-gradient(1100px 620px at 12% -8%, color-mix(in srgb,var(--sakura) 22%,transparent), transparent 62%),
-    radial-gradient(880px 520px at 96% 4%, color-mix(in srgb,var(--plum) 20%,transparent), transparent 58%),
-    radial-gradient(760px 620px at 60% 108%, color-mix(in srgb,var(--gold) 12%,transparent), transparent 60%),
-    /* A sheet of paper laid over the scene. Without it the canopy is an
-       image the interface sits on rather than a ground it sits in, and the
-       eyebrow text ends up on top of blossom. Heaviest through the middle
-       band, where the content actually is. */
-    linear-gradient(to bottom,
-      color-mix(in srgb,var(--paper) 62%,transparent) 0%,
-      color-mix(in srgb,var(--paper) 86%,transparent) 38%,
-      color-mix(in srgb,var(--paper) 86%,transparent) 72%,
-      color-mix(in srgb,var(--paper) 66%,transparent) 100%),
-    var(--backdrop);
-  background-repeat:no-repeat;
-  background-size:auto,auto,auto,auto,cover;
-  background-position:0 0,0 0,0 0,0 0,center bottom;
+  background:
+    radial-gradient(900px 520px at 90% -6%,rgb(var(--k-rose-rgb) / .15),transparent 62%),
+    radial-gradient(760px 620px at -8% 36%,rgb(232 143 176 / .08),transparent 60%),
+    radial-gradient(900px 700px at 72% 108%,rgb(var(--k-verm-rgb) / .05),transparent 60%);
 }
-a{color:var(--rose);text-decoration:none}
-a:hover{text-decoration:underline}
-strong,b{font-weight:700;color:var(--text)}
+body::after{
+  content:"";position:fixed;inset:0;z-index:0;pointer-events:none;
+  background-image:
+    repeating-linear-gradient(60deg,rgb(var(--k-tint) / .04) 0 1px,transparent 1px 30px),
+    repeating-linear-gradient(120deg,rgb(var(--k-tint) / .04) 0 1px,transparent 1px 30px),
+    repeating-linear-gradient(0deg,rgb(var(--k-tint) / .025) 0 1px,transparent 1px 26px);
+  -webkit-mask-image:radial-gradient(1100px 720px at 100% 0%,#000 0%,transparent 72%);
+          mask-image:radial-gradient(1100px 720px at 100% 0%,#000 0%,transparent 72%);
+}
+a{color:var(--k-sakura);text-decoration:none;text-underline-offset:3px}
+a:hover{color:var(--k-sakura-hi);text-decoration:underline}
+strong,b{font-weight:600;color:var(--k-text)}
 button,input,select,textarea{font-family:inherit;font-size:inherit;color:inherit}
 img{max-width:100%}
 [hidden]{display:none!important}
-h1,h2,h3,h4,h5{margin:0;line-height:1.15}
-p{margin:0 0 10px}
+h1,h2,h3,h4,h5{margin:0;line-height:1.2;font-weight:600;letter-spacing:-.012em}
+p{margin:0 0 10px;text-wrap:pretty}
 p:last-child{margin-bottom:0}
-hr{border:0;border-top:var(--edge) solid var(--rule);margin:var(--sp-5) 0}
+hr{border:0;border-top:1px solid var(--k-line);margin:var(--sp-5) 0}
+::selection{background:rgb(var(--k-rose-rgb) / .32)}
 
-/* Focus reads as a paper lantern lighting up, not as a browser outline. */
 :where(a,button,summary,input,select,textarea,[tabindex]):focus-visible{
-  outline:3px solid var(--rose);outline-offset:3px;border-radius:2px;
-  box-shadow:0 0 0 6px color-mix(in srgb,var(--rose) 22%,transparent);
+  outline:2px solid var(--k-sakura);outline-offset:3px;
 }
 
-::-webkit-scrollbar{width:12px;height:12px}
+::-webkit-scrollbar{width:11px;height:11px}
 ::-webkit-scrollbar-track{background:transparent}
 ::-webkit-scrollbar-thumb{
-  background:linear-gradient(var(--sakura-deep),var(--rose));
-  border:3px solid var(--paper);border-radius:99px;
+  background:rgb(var(--k-tint) / .2);
+  border:3px solid transparent;background-clip:padding-box;border-radius:99px;
 }
-::-webkit-scrollbar-thumb:hover{background:var(--rose)}
-*{scrollbar-color:var(--sakura-deep) transparent;scrollbar-width:thin}
+::-webkit-scrollbar-thumb:hover{background:rgb(var(--k-tint) / .34);
+  border:3px solid transparent;background-clip:padding-box}
+*{scrollbar-color:rgb(var(--k-tint) / .22) transparent;scrollbar-width:thin}
 
 .sr-only{
   position:absolute;width:1px;height:1px;padding:0;margin:-1px;
@@ -272,707 +294,414 @@ hr{border:0;border-top:var(--edge) solid var(--rule);margin:var(--sp-5) 0}
 /* ============================================================
    type
    ============================================================ */
-.slab{
-  display:inline-block;background:var(--slab-bg);color:var(--slab-fg);
-  font-family:var(--disp);font-weight:400;text-transform:uppercase;
-  letter-spacing:-.02em;line-height:.94;
-  padding:.1em .26em .16em;transform:skewX(var(--skew));
-  box-shadow:6px 6px 0 var(--sakura);
-}
-.slab > span{display:inline-block;transform:skewX(8deg)}
-.slab.rose{background:var(--rose);color:var(--slab-rose-fg);box-shadow:6px 6px 0 var(--gold)}
+.slab{display:inline-block;font:600 30px/1.15 var(--k-font);letter-spacing:-.022em;
+  color:var(--k-text)}
+.slab > span{display:inline-block}
+.slab.rose{color:var(--k-sakura)}
 
 .eyebrow{
-  font-family:var(--mono);font-size:10.5px;font-weight:600;
-  text-transform:uppercase;letter-spacing:.18em;color:var(--faint);margin:0;
+  font:500 10.5px/1.3 var(--k-mono);text-transform:uppercase;letter-spacing:.18em;
+  color:var(--k-plum);margin:0;
 }
-.eyebrow b{color:var(--rose);font-weight:700}
+.eyebrow b{color:var(--k-sakura);font-weight:500}
 
-.h-disp{font-family:var(--disp);font-weight:400;text-transform:uppercase;
-  letter-spacing:-.025em;line-height:.98}
-/* Archivo Black ships one weight and would be smeared by a synthesised bold,
-   so the display faces ask for 400. Space Grotesk at 400 is a text weight and
-   reads as body copy in a slab — so when Archivo Black did not load, app.js
-   stamps `no-archivo` on <html> and the fallback carries the weight itself.
-   Checked at runtime rather than guessed, because what matters is whether the
-   face arrived. */
-html.no-archivo .slab,
-html.no-archivo .h-disp,
-html.no-archivo .sec-head h2,
-html.no-archivo #topbar .crumbs .t,
-html.no-archivo .inst-head h1,
-html.no-archivo .rail-brand .wm,
-html.no-archivo .panel > header h3,
-html.no-archivo .card > header h3,
-html.no-archivo .modal > header h3,
-html.no-archivo .empty h3{font-weight:700}
-.slab,.h-disp{font-synthesis-weight:none}
-
-.h-num{font-family:var(--num);font-weight:800;letter-spacing:-.02em}
-.mono{font-family:var(--mono);font-size:.86em}
+.h-disp{font:600 20px/1.25 var(--k-font);letter-spacing:-.012em}
+.h-num{font-family:var(--k-font);font-weight:600;letter-spacing:-.025em;
+  font-variant-numeric:tabular-nums}
+.mono{font-family:var(--k-mono);font-size:.9em}
 .tnum{font-variant-numeric:tabular-nums}
-.muted{color:var(--faint)}
-.lede{font-size:16px;color:var(--mid);line-height:1.6;max-width:68ch}
-code,kbd{font-family:var(--mono);font-size:.86em;background:var(--sakura-soft);
-  color:var(--rose);padding:2px 6px;border-radius:3px}
+.muted{color:var(--k-faint)}
+.lede{font-size:16px;color:var(--k-mid);line-height:1.6;max-width:68ch}
+code,kbd{font-family:var(--k-mono);font-size:.88em;background:rgb(var(--k-tint) / .08);
+  color:var(--k-text);padding:2px 6px;border-radius:6px}
 .wrapany{overflow-wrap:anywhere;min-width:0}
 .trunc{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 
-/* Gold leaf, for the few numbers that deserve it. */
-.foil{
-  background:var(--gold-leaf);background-size:220% 100%;
-  -webkit-background-clip:text;background-clip:text;color:transparent;
-  animation:foil 6s linear infinite;
-}
-@keyframes foil{to{background-position:220% 0}}
+/* The few numbers that are what a screen is about. */
+.foil{color:var(--k-chosen)}
+
+/* The old look's hover blob. The element is still made (hl() in core.js is
+   called from a hundred places); it draws nothing. */
 
 /* ============================================================
-   THE WIGGLING POLYGON
-   ------------------------------------------------------------
-   Previously a `z-index:-1` pseudo-element, which paints behind
-   its parent's background only while the parent is NOT a
-   stacking context. That made every transform in the app a trap,
-   and the entrance animation on `.stagger > *` sprang it: an
-   animated `transform` on a card made the card a stacking
-   context, so the blob painted inside it — over the fill, under
-   the text. Exactly the thing it must never do.
-
-   Now the card is a stacking context ON PURPOSE (`isolation`),
-   and it carries three explicit layers:
-
-       .p5-hl   z-index 0   the blob, bleeding past the edge
-       ::after  z-index 1   the card's own fill and border
-       content  z-index 2   everything you read
-
-   The blob is genuinely behind the card rather than behind its
-   text, it cannot be knocked out of order by anything, and
-   transforms are free everywhere — which is what lets the rest
-   of this file move.
-   ============================================================ */
-/* Six shapes, not one.
-   ------------------------------------------------------------
-   A single keyframe set meant every card on the fleet screen
-   wiggled in lockstep, which reads as one animation applied
-   many times rather than many things being alive. The shape is
-   picked from these six by hl() in core.js, and the DURATION,
-   the PHASE and the DIRECTION are randomised per element on top
-   of that -- so the period is continuous, no two blobs share a
-   cycle, and nothing on screen visibly repeats.
-
-   Randomising in JS rather than with :nth-child because
-   nth-child is positional: two cards that happen to be third in
-   their grid would still match each other, and a re-render
-   would reshuffle which card got which motion. */
-@keyframes p5-w1{
-  0%{clip-path:polygon(0% 56%,16% 0%,76% 7%,100% 24%,94% 100%,8% 88%)}
-  33%{clip-path:polygon(0% 62%,12% 6%,84% 0%,100% 34%,88% 100%,2% 94%)}
-  66%{clip-path:polygon(0% 40%,28% 10%,72% 0%,100% 44%,98% 92%,14% 100%)}
-  100%{clip-path:polygon(0% 56%,16% 0%,76% 7%,100% 24%,94% 100%,8% 88%)}
-}
-@keyframes p5-w2{
-  0%{clip-path:polygon(3% 44%,24% 2%,88% 4%,100% 36%,90% 98%,0% 86%)}
-  30%{clip-path:polygon(0% 58%,34% 0%,78% 10%,100% 22%,96% 90%,10% 100%)}
-  70%{clip-path:polygon(6% 36%,18% 8%,92% 0%,100% 48%,84% 100%,4% 92%)}
-  100%{clip-path:polygon(3% 44%,24% 2%,88% 4%,100% 36%,90% 98%,0% 86%)}
-}
-@keyframes p5-w3{
-  0%{clip-path:polygon(0% 34%,30% 6%,70% 0%,100% 30%,92% 94%,6% 100%)}
-  40%{clip-path:polygon(4% 52%,14% 0%,86% 8%,100% 46%,80% 100%,0% 80%)}
-  75%{clip-path:polygon(0% 46%,26% 4%,94% 2%,100% 26%,88% 96%,12% 92%)}
-  100%{clip-path:polygon(0% 34%,30% 6%,70% 0%,100% 30%,92% 94%,6% 100%)}
-}
-@keyframes p5-w4{
-  0%{clip-path:polygon(5% 60%,20% 4%,82% 0%,100% 40%,86% 96%,0% 90%)}
-  28%{clip-path:polygon(0% 38%,36% 8%,74% 6%,100% 28%,98% 86%,8% 100%)}
-  64%{clip-path:polygon(2% 54%,10% 0%,90% 12%,100% 50%,82% 100%,4% 84%)}
-  100%{clip-path:polygon(5% 60%,20% 4%,82% 0%,100% 40%,86% 96%,0% 90%)}
-}
-@keyframes p5-w5{
-  0%{clip-path:polygon(0% 48%,22% 8%,80% 2%,100% 32%,90% 92%,10% 96%)}
-  36%{clip-path:polygon(6% 32%,32% 0%,96% 10%,100% 52%,78% 100%,0% 78%)}
-  72%{clip-path:polygon(2% 64%,16% 2%,72% 4%,100% 38%,94% 98%,6% 88%)}
-  100%{clip-path:polygon(0% 48%,22% 8%,80% 2%,100% 32%,90% 92%,10% 96%)}
-}
-@keyframes p5-w6{
-  0%{clip-path:polygon(4% 42%,28% 0%,92% 6%,100% 44%,84% 94%,0% 82%)}
-  45%{clip-path:polygon(0% 60%,12% 10%,76% 0%,100% 24%,98% 88%,14% 100%)}
-  80%{clip-path:polygon(8% 36%,20% 6%,88% 8%,100% 40%,86% 100%,2% 90%)}
-  100%{clip-path:polygon(4% 42%,28% 0%,92% 6%,100% 44%,84% 94%,0% 82%)}
-}
-/* The inner blob only needs to disagree with the outer one. Four is
-   plenty once the timing is independent. */
-@keyframes p5-i1{
-  0%{clip-path:polygon(4% 40%,30% 4%,88% 0%,100% 40%,84% 96%,0% 84%)}
-  50%{clip-path:polygon(0% 52%,18% 0%,94% 10%,100% 28%,90% 100%,6% 90%)}
-  100%{clip-path:polygon(4% 40%,30% 4%,88% 0%,100% 40%,84% 96%,0% 84%)}
-}
-@keyframes p5-i2{
-  0%{clip-path:polygon(0% 50%,20% 6%,86% 2%,100% 34%,88% 98%,8% 92%)}
-  50%{clip-path:polygon(6% 34%,34% 0%,76% 8%,100% 48%,96% 88%,0% 100%)}
-  100%{clip-path:polygon(0% 50%,20% 6%,86% 2%,100% 34%,88% 98%,8% 92%)}
-}
-@keyframes p5-i3{
-  0%{clip-path:polygon(2% 44%,26% 2%,90% 6%,100% 42%,80% 94%,4% 88%)}
-  50%{clip-path:polygon(0% 58%,14% 8%,82% 0%,100% 30%,94% 100%,10% 84%)}
-  100%{clip-path:polygon(2% 44%,26% 2%,90% 6%,100% 42%,80% 94%,4% 88%)}
-}
-@keyframes p5-i4{
-  0%{clip-path:polygon(6% 38%,22% 0%,96% 8%,100% 36%,86% 100%,0% 86%)}
-  50%{clip-path:polygon(0% 54%,32% 6%,78% 2%,100% 46%,92% 92%,2% 98%)}
-  100%{clip-path:polygon(6% 38%,22% 0%,96% 8%,100% 36%,86% 100%,0% 86%)}
-}
-
-.p5-hl{
-  position:absolute;inset:-15px -17px;z-index:0;
-  background:var(--sakura);opacity:0;pointer-events:none;
-  transition:opacity var(--t-tap) linear;
-}
-/* A second blob a shade deeper, offset and counter-rotating. One blob is a
-   highlight; two reads as a printed misregistration, which is the effect the
-   whole style is borrowed from. */
-.p5-hl::after{
-  content:"";position:absolute;inset:6px 10px;background:var(--rose);
-  opacity:.55;
-}
-
-/* ============================================================
-   card
+   card — a surface with one hairline and a lit top edge
    ============================================================ */
 .card{
-  position:relative;isolation:isolate;background:transparent;border:0;
-  padding:18px;display:flex;flex-direction:column;gap:10px;
-  transition:transform var(--t-move) var(--ease-out),
-             box-shadow var(--t-move) var(--ease-out);
+  position:relative;
+  padding:22px;display:flex;flex-direction:column;gap:10px;
+  border-radius:var(--k-r-lg);
+  background-color:var(--k-surface);background-image:var(--k-weave);
+  box-shadow:var(--k-edge);
+  transition:transform .5s var(--k-ease),box-shadow .5s var(--k-ease);
 }
-.card::after{
-  content:"";position:absolute;inset:0;z-index:1;pointer-events:none;
-  background-color:var(--card);background-image:var(--washi);
-  border:var(--edge) solid var(--slab-bg);
-  box-shadow:var(--lift-1);
-  transition:box-shadow var(--t-move) var(--ease-out),
-             border-color var(--t-move) linear;
-}
-/* `:not(.p5-hl)` rather than a later override: `.card > *` is more specific
-   than `.p5-hl`, so a blanket rule here would win and give the blob
-   `position:relative` — collapsing it to a zero-size element in flow, which
-   looks exactly like the highlight simply not working. */
-.card > *:not(.p5-hl){position:relative;z-index:2}
-
+/* A card that is a button keeps the card's look, not the browser's. */
+button.card{border:0;font:inherit;color:inherit;text-align:left;width:100%}
 .card.hoverable{cursor:pointer}
-.card.hoverable:hover,.card.hoverable:focus-within{transform:translate(-2px,-3px)}
-.card.hoverable:hover::after,.card.hoverable:focus-within::after{
-  box-shadow:var(--lift-3);border-color:var(--rose);
+.card.hoverable:hover,.card.hoverable:focus-within{
+  transform:translateY(-3px);
+  box-shadow:inset 0 0 0 1px rgb(var(--k-rose-rgb) / .34),
+    inset 0 1px 0 rgb(var(--k-hi) / .05),var(--k-drop-2);
 }
-/* Every blob host animates through THIS rule and no other. When the six
-   shape keyframes replaced the single `p5-wiggle-poly`, four rules in
-   app.css kept naming the old one -- and a CSS animation naming a
-   keyframe that does not exist is not an error, it simply does not run.
-   The blobs snapped to a static rectangle at full opacity instead, which
-   is why the instance tabs lost their labels on hover and the rack
-   plaques grew a grey box behind them. Adding a host here is now the only
-   way to give it motion. */
-.card.hoverable:hover > .p5-hl,.card.hoverable:focus-within > .p5-hl,
-.btn:hover > .p5-hl,.loadercard:hover > .p5-hl,
-.tabs button:hover > .p5-hl,
-.ema-plaque:hover > .p5-hl,.ema-plaque:focus-within > .p5-hl{
-  opacity:1;
-  animation-name:var(--p5-a,p5-w1);
-  animation-duration:var(--p5-dur,.7s);
-  animation-delay:var(--p5-delay,0s);
-  animation-direction:var(--p5-dir,normal);
-  animation-timing-function:ease-in-out;
-  animation-iteration-count:infinite;
-}
-.card.hoverable:hover > .p5-hl::after,.card.hoverable:focus-within > .p5-hl::after,
-.btn:hover > .p5-hl::after,.loadercard:hover > .p5-hl::after,
-.tabs button:hover > .p5-hl::after,
-.ema-plaque:hover > .p5-hl::after,.ema-plaque:focus-within > .p5-hl::after{
-  animation-name:var(--p5-b,p5-i1);
-  animation-duration:var(--p5-dur-b,.95s);
-  animation-delay:var(--p5-delay-b,0s);
-  animation-direction:reverse;
-  animation-timing-function:ease-in-out;
-  animation-iteration-count:infinite;
-}
-/* A hairline of gold along the top edge, only while hovered. */
-.card.hoverable:hover::before{
-  content:"";position:absolute;left:-1px;right:-1px;top:-3px;height:3px;
-  z-index:3;background:var(--gold-leaf);background-size:200% 100%;
-  animation:foil 3s linear infinite;
-}
-.card.flat::after{box-shadow:none;border-width:2px}
+.card.flat{box-shadow:inset 0 0 0 1px var(--k-line)}
 
 .card > header{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
-.card > header h3{font-family:var(--disp);font-size:13.5px;text-transform:uppercase;
-  letter-spacing:.02em;margin:0}
-.card .k{font-family:var(--mono);font-size:10px;font-weight:700;
-  text-transform:uppercase;letter-spacing:.14em;color:var(--rose)}
-
-/* --- readability over the blob -------------------------------
-   The blob is a saturated sakura/rose and the card text is
-   plum-on-cream in light mode and cream-on-plum in dark. Over the
-   blob only the BLEED shows, so the text never sits on it — but
-   the border does, and so does anything the card lets overflow.
-   These keep the contrast honest in both themes rather than
-   trusting that the fill always covers.                          */
-.card.hoverable:hover .muted,
-.card.hoverable:hover .mono.muted{color:var(--mid)}
-.card.hoverable:hover .card-sub{color:var(--text)}
+.card > header h3{font:600 15.5px/1.3 var(--k-font);letter-spacing:-.005em;margin:0}
+.card .k{font:500 10.5px/1 var(--k-mono);text-transform:uppercase;letter-spacing:.16em;
+  color:var(--k-plum)}
 
 /* ============================================================
-   panel
+   panel — a card whose header names the place
    ============================================================ */
 .panel{
-  position:relative;border:var(--edge) solid var(--slab-bg);
-  background-color:var(--card);background-image:var(--washi);
-  box-shadow:var(--lift-1);
+  position:relative;
+  border-radius:var(--k-r-lg);
+  background-color:var(--k-surface);background-image:var(--k-weave);
+  box-shadow:var(--k-edge);
 }
 .panel > header{
-  padding:12px 16px;background:var(--slab-bg);color:var(--slab-fg);
-  display:flex;align-items:center;gap:12px;flex-wrap:wrap;position:relative;
-  overflow:hidden;
+  display:flex;align-items:center;gap:10px;flex-wrap:wrap;position:relative;
+  min-height:58px;padding:10px 20px;
+  border-radius:var(--k-r-lg) var(--k-r-lg) 0 0;
+  border-bottom:1px solid var(--k-band-line);
+  background-color:var(--k-band);background-image:var(--k-band-fill);
+  color:var(--k-band-text);
 }
-/* Panel headers used to carry a sweeping highlight on a 7s loop. On a
-   page with eight panels that is eight lights crossing the screen
-   forever, and it was the loudest thing in the room. A woven ground does
-   the same job -- stops the header reading as a spreadsheet row -- and
-   does it without moving. */
-.panel > header::after{
-  content:"";position:absolute;inset:0;pointer-events:none;opacity:.5;
-  background-image:
-    repeating-linear-gradient(60deg,transparent 0 13px,
-      color-mix(in srgb,var(--sakura) 22%,transparent) 13px 14px),
-    repeating-linear-gradient(120deg,transparent 0 13px,
-      color-mix(in srgb,var(--sakura) 22%,transparent) 13px 14px);
-}
-.panel > header h3{font-family:var(--disp);font-size:13px;text-transform:uppercase;
-  letter-spacing:.02em;margin:0;position:relative;z-index:1}
-.panel > header svg{position:relative;z-index:1}
-.panel > header .sp{margin-left:auto;font-family:var(--mono);font-size:10px;
-  letter-spacing:.1em;text-transform:uppercase;opacity:.8;position:relative;z-index:1}
-.panel .pad{padding:16px}
+.panel > header h3{font:600 15.5px/1.3 var(--k-font);letter-spacing:-.005em;margin:0;
+  color:var(--k-band-text)}
+.panel > header svg{color:var(--k-band-mid)}
+.panel > header .sp{margin-left:auto;font:500 11.5px/1 var(--k-mono);
+  color:var(--k-band-mid)}
+.panel .pad{padding:20px}
+.panel > :last-child{border-radius:0 0 var(--k-r-lg) var(--k-r-lg)}
+.panel > header:only-child{border-radius:var(--k-r-lg);border-bottom:0}
 
 /* ============================================================
-   buttons
+   buttons — pills. One primary on a screen; the rest are quiet.
    ============================================================ */
 .btn{
-  position:relative;isolation:isolate;
-  display:inline-flex;align-items:center;justify-content:center;gap:8px;
-  cursor:pointer;font-family:var(--num);font-weight:800;font-size:14px;
-  padding:11px 18px;min-height:44px;border:0;background:transparent;
-  color:var(--text);text-decoration:none;white-space:nowrap;
-  transition:transform .3s var(--ease-spring),
-             color var(--t-tap) linear;
+  position:relative;
+  display:inline-flex;align-items:center;justify-content:center;gap:9px;
+  min-height:44px;padding:0 20px;border:0;border-radius:999px;
+  font:600 14.5px/1 var(--k-font);letter-spacing:.005em;white-space:nowrap;
+  text-decoration:none;cursor:pointer;overflow:hidden;
+  color:var(--k-text);background:rgb(var(--k-tint) / .07);
+  box-shadow:inset 0 0 0 1px var(--k-line-2),inset 0 1px 0 rgb(var(--k-hi) / .06);
+  transition:transform var(--k-move) var(--k-ease),background var(--k-move) var(--k-ease),
+    box-shadow var(--k-move) var(--k-ease),color var(--k-tap) var(--k-ease);
 }
-.btn::after{
-  content:"";position:absolute;inset:0;z-index:1;pointer-events:none;
-  background:var(--card);border:var(--edge) solid var(--slab-bg);
-  box-shadow:var(--lift-1);
-  transition:box-shadow var(--t-move) var(--ease-out),
-             background var(--t-tap) linear, border-color var(--t-tap) linear;
-}
-.btn > *:not(.p5-hl){position:relative;z-index:2}
-.btn > .p5-hl{inset:-9px -10px}
+a.btn,a.btn:hover{color:var(--k-text);text-decoration:none}
 .btn svg{width:16px;height:16px;flex:none}
+.btn:hover{background:rgb(var(--k-tint) / .13);transform:translateY(-1px)}
+.btn:active{transform:scale(.97)}
 
-.btn:hover{transform:translate(-1px,-2px)}
-.btn:hover::after{box-shadow:var(--lift-2)}
-.btn:active{
-  transform:translate(1px,2px) scale(.972);
-  transition:transform .055s cubic-bezier(.3,0,.7,1);
+.btn.primary,a.btn.primary{
+  color:var(--k-sakura-ink);background:var(--k-sakura);
+  box-shadow:inset 0 1px 0 rgb(var(--k-hi) / .55),0 14px 30px -18px rgb(var(--k-rose-rgb) / .6);
 }
-.btn:active::after{box-shadow:1px 1px 0 var(--slab-bg)}
-/* A hovered button, and its bleed, sit above their unhovered siblings --
-   otherwise a later sibling in the row paints over the one you are
-   actually pointing at. */
-.btn:hover,.btn:active{z-index:1}
+.btn.primary:hover{background:var(--k-sakura-hi)}
+/* Gold marks something as the chosen way forward (finish a half-built
+   server, take the recommended fix). */
+.btn.gold,a.btn.gold{color:var(--k-chosen-ink);background:var(--k-chosen-fill);
+  box-shadow:inset 0 1px 0 rgb(var(--k-hi) / .55)}
+.btn.gold:hover{filter:brightness(1.05)}
+.btn.danger,a.btn.danger{color:var(--k-danger-text);background:var(--k-vermilion-wash);
+  box-shadow:inset 0 0 0 1px rgb(var(--k-verm-rgb) / .5)}
+.btn.danger:hover{background:rgb(var(--k-verm-rgb) / .24)}
+.btn.ghost,a.btn.ghost{background:transparent;box-shadow:none;color:var(--k-mid)}
+.btn.ghost:hover{background:rgb(var(--k-tint) / .07);color:var(--k-text)}
 
-.btn.primary{color:var(--slab-rose-fg)}
-.btn.primary::after{background:linear-gradient(150deg,var(--rose-hi),var(--rose));
-  box-shadow:3px 3px 0 var(--gold), 0 8px 22px -8px color-mix(in srgb,var(--rose) 70%,transparent)}
-.btn.primary:hover::after{box-shadow:5px 6px 0 var(--gold),
-  0 16px 34px -10px color-mix(in srgb,var(--rose) 78%,transparent)}
-.btn.primary > .p5-hl{background:var(--gold)}
-.btn.primary > .p5-hl::after{background:#FFF6D2;opacity:.7}
-
-.btn.gold{color:#241B28}
-.btn.gold::after{background:var(--gold-leaf);background-size:200% 100%;
-  animation:foil 5s linear infinite}
-.btn.danger{color:var(--danger)}
-.btn.danger::after{background:var(--danger-soft);border-color:var(--danger);
-  box-shadow:3px 3px 0 var(--danger)}
-.btn.danger:hover::after{box-shadow:5px 6px 0 var(--danger)}
-.btn.danger > .p5-hl{background:var(--danger)}
-.btn.ghost::after{background:transparent;border-color:var(--rule);box-shadow:none}
-.btn.ghost:hover::after{background:var(--sakura-soft);border-color:var(--sakura-deep);
-  box-shadow:var(--lift-1)}
-
-.btn.sm{padding:7px 12px;min-height:36px;font-size:13px}
-.btn.xs{padding:4px 9px;min-height:30px;font-size:12px}
-.btn.xs::after{border-width:2px}
-.btn.icon{padding:0;width:44px;min-height:44px}
-.btn.icon.sm{width:36px;min-height:36px}
-.btn.icon.xs{width:30px;min-height:30px}
+.btn.sm{min-height:36px;padding:0 15px;font-size:13.5px;gap:8px}
+.btn.xs{min-height:30px;padding:0 12px;font-size:12.5px;gap:6px}
+.btn.xs svg{width:14px;height:14px}
+.btn.icon{padding:0;width:44px}
+.btn.icon.sm{width:36px}
+.btn.icon.xs{width:30px}
 .btn.block{width:100%}
 
-/* Disabled is drawn with colour, never opacity: an opacity below 1 would make
-   the button a stacking context and it is already one by design, but more
-   importantly a translucent control over a patterned ground is unreadable. */
-.btn[disabled],.btn[aria-disabled="true"]{
-  cursor:not-allowed;color:var(--faint);transform:none;
-}
-.btn[disabled]::after,.btn[aria-disabled="true"]::after{
-  background:var(--paper-2);border-color:var(--rule);box-shadow:none;
-}
-.btn[disabled] > .p5-hl,.btn[aria-disabled="true"] > .p5-hl{display:none}
-.btn[disabled] svg{color:var(--faint)}
+.btn[disabled],.btn[aria-disabled="true"]{opacity:.42;cursor:not-allowed;
+  pointer-events:none;transform:none}
 
+/* Working: a light crosses the button, and it cannot be pressed twice. */
 .btn.busy{pointer-events:none}
-.btn.busy::before{
-  content:"";position:absolute;z-index:3;right:12px;top:50%;margin-top:-7px;
-  width:14px;height:14px;border:2px solid currentColor;border-top-color:transparent;
-  border-radius:50%;animation:spin .7s linear infinite;
+.btn.busy::after{
+  content:"";position:absolute;inset:0;
+  background:linear-gradient(100deg,transparent 35%,rgb(var(--k-hi) / .38) 50%,transparent 65%)
+    0 0/250% 100%;
+  animation:k-shimmer 1.3s cubic-bezier(.4,0,.2,1) infinite;
 }
+@keyframes k-shimmer{from{background-position:100% 0}to{background-position:-100% 0}}
 @keyframes spin{to{transform:rotate(360deg)}}
-/* 14px, not 10px: wider than the 10px the hover blob bleeds sideways,
-   so a hovered button can never paint over the button beside it. */
-.btnrow{display:flex;gap:14px;flex-wrap:wrap;align-items:center}
+.btnrow{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
 
 /* ============================================================
    pills, chips
    ============================================================ */
 .pill{
-  display:inline-flex;align-items:center;gap:6px;
-  padding:4px 12px;font-family:var(--mono);font-size:10px;
-  font-weight:700;letter-spacing:.11em;text-transform:uppercase;
-  background:var(--rose);color:var(--slab-rose-fg);
-  clip-path:polygon(9% 0,100% 0,91% 100%,0 100%);white-space:nowrap;
+  display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 10px;
+  border-radius:999px;white-space:nowrap;
+  font:500 12px/1 var(--k-font);letter-spacing:.015em;
+  color:var(--tone,var(--k-sakura));background:var(--wash,var(--k-sakura-wash));
 }
-.pill.ghost{background:var(--sakura-soft);color:var(--rose)}
-.pill.ok{background:var(--sage-soft);color:var(--sage)}
-.pill.warn{background:var(--amber-soft);color:var(--amber-ink)}
-.pill.bad{background:var(--danger-soft);color:var(--danger)}
-.pill.info{background:var(--info-soft);color:var(--info)}
-.pill.gold{background:var(--gold-soft);color:var(--gold-ink)}
-.pill.plum{background:var(--plum-soft);color:var(--plum)}
-.pill.dead{background:var(--rule-2);color:var(--faint)}
+.pill.ghost{--tone:var(--k-mid);--wash:transparent;box-shadow:inset 0 0 0 1px var(--k-line-2)}
+.pill.ok{--tone:var(--k-jade);--wash:var(--k-jade-wash)}
+.pill.warn{--tone:var(--k-amber);--wash:var(--k-amber-wash)}
+.pill.bad{--tone:var(--k-vermilion);--wash:var(--k-vermilion-wash)}
+.pill.info{--tone:var(--k-sky);--wash:var(--k-sky-wash)}
+.pill.gold{--tone:var(--k-gold);--wash:var(--k-gold-wash)}
+.pill.plum{--tone:var(--k-wisteria);--wash:var(--k-wisteria-wash)}
+.pill.dead{--tone:var(--k-faint);--wash:rgb(var(--k-tint) / .07)}
 
-/* Side tags — which half of the game a mod actually runs on. Deliberately
-   the loudest chips in the list, because it is the question the Mods tab
-   exists to answer. */
-.pill.side-server{background:var(--sage);color:#0E1A12}
-.pill.side-client{background:var(--danger);color:#fff}
-.pill.side-both{background:var(--plum);color:#fff}
-.pill.side-unknown{background:var(--rule-2);color:var(--faint)}
-:root[data-theme="dark"] .pill.side-client{color:#2A1013}
-:root[data-theme="dark"] .pill.side-both{color:#1E1424}
-@media (prefers-color-scheme:dark){
-  :root:not([data-theme="light"]) .pill.side-client{color:#2A1013}
-  :root:not([data-theme="light"]) .pill.side-both{color:#1E1424}
-}
+/* Which half of the game a mod runs on: the question the Mods tab exists
+   to answer, so each side keeps a tone of its own. */
+.pill.side-server{--tone:var(--k-jade);--wash:var(--k-jade-wash)}
+.pill.side-client{--tone:var(--k-amber);--wash:var(--k-amber-wash)}
+.pill.side-both{--tone:var(--k-mid);--wash:rgb(var(--k-tint) / .07)}
+.pill.side-unknown{--tone:var(--k-faint);--wash:transparent;
+  box-shadow:inset 0 0 0 1px var(--k-line-2)}
 
 .chip{
   display:inline-flex;align-items:center;gap:6px;max-width:100%;
-  padding:5px 11px;border:2px solid var(--rule);background:var(--paper-2);
-  font-family:var(--mono);font-size:11px;color:var(--mid);cursor:pointer;
-  transition:border-color var(--t-tap),background var(--t-tap),
-             color var(--t-tap),transform var(--t-tap) var(--ease-spring);
+  min-height:30px;padding:0 12px;border:0;border-radius:999px;
+  background:rgb(var(--k-slab-rgb) / .13);
+  font:500 12.5px/1 var(--k-font);color:var(--k-mid);cursor:pointer;
+  transition:background var(--k-move) var(--k-ease),color var(--k-move) var(--k-ease),
+    transform var(--k-move) var(--k-ease);
 }
-.chip:hover{border-color:var(--sakura-deep);color:var(--text);transform:translateY(-1px)}
-.chip[aria-pressed="true"]{background:var(--rose);border-color:var(--rose);
-  color:var(--slab-rose-fg)}
+.chip:hover{background:rgb(var(--k-slab-rgb) / .24);color:var(--k-text)}
+.chip:active{transform:scale(.97)}
+.chip[aria-pressed="true"]{background:var(--k-chosen-fill);color:var(--k-chosen-ink);
+  font-weight:600}
 .chiprow{display:flex;flex-wrap:wrap;gap:8px;min-width:0}
 
 .dot{width:8px;height:8px;border-radius:50%;background:currentColor;flex:none}
-.dot.live{animation:beat 2s ease-in-out infinite}
-@keyframes beat{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.35;transform:scale(.7)}}
+.dot.live{animation:beat 2.8s var(--k-ease) infinite}
+@keyframes beat{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.5;transform:scale(.82)}}
 
 /* ============================================================
    forms
    ============================================================ */
-.field{display:flex;flex-direction:column;gap:6px;margin-bottom:16px;min-width:0}
-.field > label{font-family:var(--mono);font-size:10px;letter-spacing:.13em;
-  text-transform:uppercase;color:var(--faint);font-weight:700}
-.field > label .req{color:var(--rose)}
-.inp,.field input:not([type=checkbox]):not([type=radio]),
+.field{display:flex;flex-direction:column;gap:8px;margin-bottom:16px;min-width:0}
+.field > label{font:500 13px/1.2 var(--k-font);color:var(--k-mid)}
+.field > label .req{color:var(--k-sakura)}
+.inp,.field input:not([type=checkbox]):not([type=radio]):not([type=range]),
 .field select,.field textarea{
-  font-family:var(--body);font-size:15px;padding:10px 12px;min-height:44px;
-  border:var(--edge) solid var(--rule);background:var(--paper);color:var(--text);
-  width:100%;transition:border-color var(--t-tap),background var(--t-tap),
-    box-shadow var(--t-tap);
+  width:100%;min-height:46px;padding:0 14px;border:0;border-radius:var(--k-r-md);
+  background:var(--k-well);color:var(--k-text);
+  font:400 15px/1.3 var(--k-font);
+  box-shadow:inset 0 0 0 1px var(--k-line-2);
+  transition:box-shadow var(--k-move) var(--k-ease),background var(--k-move) var(--k-ease);
 }
-.inp:hover,.field input:hover,.field select:hover{border-color:var(--sakura-deep)}
-.inp:focus,.field input:focus,.field select:focus,.field textarea:focus{
-  border-color:var(--rose);outline:none;background:var(--card);
-  box-shadow:0 0 0 4px color-mix(in srgb,var(--rose) 16%,transparent);
+.inp::placeholder,.field input::placeholder,.field textarea::placeholder{color:var(--k-ghost)}
+.inp:hover,.field input:hover,.field select:hover,.field textarea:hover{
+  box-shadow:inset 0 0 0 1px rgb(var(--k-rose-rgb) / .42)}
+.inp:focus,.field input:not([type=checkbox]):not([type=radio]):not([type=range]):focus,
+.field select:focus,.field textarea:focus{
+  outline:0;background:var(--k-well-focus);
+  box-shadow:inset 0 0 0 1.5px var(--k-sakura),0 0 0 4px rgb(var(--k-rose-rgb) / .14);
 }
-.field textarea{min-height:110px;font-family:var(--mono);font-size:13px;resize:vertical}
-.field .help{font-size:12.5px;color:var(--faint);line-height:1.45}
-.field .err{font-size:12.5px;color:var(--danger);font-weight:700}
-.field.bad .inp,.field.bad input,.field.bad select{border-color:var(--danger)}
+textarea.inp,.field textarea{padding:12px 14px;min-height:112px;line-height:1.5;resize:vertical}
+select.inp,.field select{
+  appearance:none;-webkit-appearance:none;padding-right:38px;
+  background-image:linear-gradient(45deg,transparent 50%,var(--k-mid) 50%),
+    linear-gradient(135deg,var(--k-mid) 50%,transparent 50%);
+  background-size:6px 6px,6px 6px;
+  background-position:calc(100% - 21px) 20px,calc(100% - 15px) 20px;
+  background-repeat:no-repeat;
+}
+select.inp option,.field select option{background:var(--k-surface-2);color:var(--k-text)}
+.field .help{font-size:13px;color:var(--k-faint);line-height:1.45}
+.field .err{font-size:13px;color:var(--k-vermilion)}
+.field.bad .inp,.field.bad input,.field.bad select,.field.bad textarea{
+  box-shadow:inset 0 0 0 1.5px var(--k-vermilion)}
 
-.switch{display:inline-flex;align-items:center;gap:10px;cursor:pointer;
-  min-height:36px;font-size:13.5px}
+.switch{display:inline-flex;align-items:center;gap:12px;cursor:pointer;
+  min-height:36px;font-size:14.5px}
 .switch input{position:absolute;opacity:0;width:1px;height:1px}
 .switch .track{
-  width:46px;height:25px;border:2px solid var(--slab-bg);background:var(--paper-2);
-  position:relative;flex:none;border-radius:99px;
-  transition:background var(--t-move),border-color var(--t-move);
+  position:relative;flex:none;width:52px;height:32px;border-radius:999px;
+  background:rgb(var(--k-tint) / .12);box-shadow:inset 0 0 0 1px var(--k-line-2);
+  transition:background var(--k-move) var(--k-ease);
 }
 .switch .track::after{
-  content:"";position:absolute;top:2px;left:2px;width:17px;height:17px;
-  background:var(--slab-bg);border-radius:50%;
-  transition:transform var(--t-move) var(--ease-spring),background var(--t-move);
+  content:"";position:absolute;top:4px;left:4px;width:24px;height:24px;border-radius:50%;
+  background:var(--k-mid);
+  transition:transform .46s var(--k-spring),background var(--k-move) var(--k-ease);
 }
-.switch input:checked + .track{background:var(--rose);border-color:var(--rose)}
-.switch input:checked + .track::after{transform:translateX(21px);
-  background:var(--slab-rose-fg)}
-.switch input:focus-visible + .track{outline:3px solid var(--rose);outline-offset:3px}
+.switch input:checked + .track{background:var(--k-chosen);box-shadow:none}
+.switch input:checked + .track::after{transform:translateX(20px);background:var(--k-chosen-ink)}
+.switch input:focus-visible + .track{outline:2px solid var(--k-sakura);outline-offset:3px}
+.switch input:disabled + .track{opacity:.45}
 
-.seg{display:inline-flex;border:var(--edge) solid var(--slab-bg);background:var(--card);
-  position:relative;overflow:hidden}
+/* A choice among a few: the chosen one is gold. */
+.seg{display:inline-flex;position:relative;max-width:100%;padding:4px;gap:0;
+  border-radius:999px;background:rgb(var(--k-band-rgb) / .62);
+  box-shadow:inset 0 0 0 1px rgb(var(--k-slab-rgb) / .3);
+  /* More choices than the screen is wide: the pill scrolls, the page does not. */
+  overflow-x:auto;scrollbar-width:none}
+.seg::-webkit-scrollbar{display:none}
+.seg button{flex:none}
 .seg button{
-  appearance:none;border:0;background:none;cursor:pointer;min-height:40px;
-  padding:8px 14px;font-family:var(--num);font-weight:700;font-size:13px;
-  color:var(--mid);white-space:nowrap;position:relative;
-  transition:color var(--t-tap) linear;
+  appearance:none;border:0;background:none;cursor:pointer;position:relative;
+  display:inline-flex;align-items:center;justify-content:center;gap:7px;
+  min-height:36px;padding:0 16px;border-radius:999px;
+  font:500 13.5px/1 var(--k-font);color:var(--k-mid);white-space:nowrap;
+  transition:color var(--k-move) var(--k-ease),background var(--k-move) var(--k-ease);
 }
-.seg button + button{border-left:2px solid var(--slab-bg)}
-.seg button[aria-pressed="true"]{background:var(--slab-bg);color:var(--slab-fg)}
-.seg button:hover:not([aria-pressed="true"]){background:var(--sakura-soft);color:var(--text)}
+.seg button:hover:not([aria-pressed="true"]){color:var(--k-text)}
+.seg button[aria-pressed="true"]{background:var(--k-chosen-fill);color:var(--k-chosen-ink);
+  font-weight:600;box-shadow:inset 0 1px 0 rgb(var(--k-hi) / .55)}
 
 input[type=checkbox],input[type=radio]{
-  width:18px;height:18px;accent-color:var(--rose);cursor:pointer;flex:none;
+  width:18px;height:18px;accent-color:var(--k-chosen);cursor:pointer;flex:none;
 }
-input[type=range]{accent-color:var(--rose);width:100%;height:32px;cursor:pointer}
+input[type=range]{accent-color:var(--k-sakura);width:100%;height:32px;cursor:pointer}
 
 /* ============================================================
    tables
    ============================================================ */
-.tablewrap{overflow-x:auto;border:var(--edge) solid var(--slab-bg);background:var(--card)}
-table.tbl{width:100%;border-collapse:collapse;font-size:13.5px;min-width:520px}
+.tablewrap{overflow-x:auto;border-radius:var(--k-r-lg);background:var(--k-surface);
+  box-shadow:var(--k-edge)}
+table.tbl{width:100%;border-collapse:collapse;font-size:14px;min-width:520px}
 table.tbl th{
-  text-align:left;font-family:var(--mono);font-size:10px;letter-spacing:.12em;
-  text-transform:uppercase;color:var(--slab-fg);background:var(--slab-bg);
-  padding:10px 12px;font-weight:700;white-space:nowrap;position:sticky;top:0;z-index:1;
+  text-align:left;padding:12px 16px;border-bottom:1px solid var(--k-line);white-space:nowrap;
+  font:500 10.5px/1 var(--k-mono);letter-spacing:.16em;text-transform:uppercase;
+  color:var(--k-plum);background:var(--k-surface);position:sticky;top:0;z-index:1;
 }
-table.tbl td{padding:9px 12px;border-bottom:1.5px solid var(--rule-2);vertical-align:middle}
-table.tbl tbody tr:hover{background:var(--sakura-soft)}
+table.tbl td{padding:14px 16px;border-bottom:1px solid var(--k-line);vertical-align:middle}
+table.tbl tbody tr:last-child td{border-bottom:0}
+table.tbl tbody tr{transition:background var(--k-move) var(--k-ease)}
+table.tbl tbody tr:hover{background:rgb(var(--k-tint) / .035)}
 table.tbl td.num{text-align:right;font-variant-numeric:tabular-nums;
-  font-family:var(--mono);font-size:12.5px}
+  font-family:var(--k-mono);font-size:13px}
 
 /* ============================================================
    feedback
    ============================================================ */
 .note{
-  position:relative;border-left:5px solid var(--rose);background:var(--rose-soft);
-  color:var(--text);padding:12px 15px;font-size:13.5px;line-height:1.5;
+  position:relative;padding:14px 16px;border-radius:16px;
+  font-size:14.5px;line-height:1.5;color:var(--k-text);
+  --tone:var(--k-sakura);
+  background:var(--wash,var(--k-sakura-wash));
+  box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--tone) 32%,transparent);
 }
-.note b{display:block;font-family:var(--num);font-weight:800;margin-bottom:2px}
-.note.warn{border-left-color:var(--amber-ink);background:var(--amber-soft);color:var(--amber-ink)}
-.note.bad{border-left-color:var(--danger);background:var(--danger-soft);color:var(--danger)}
-.note.ok{border-left-color:var(--sage);background:var(--sage-soft);color:var(--sage)}
-.note.info{border-left-color:var(--info);background:var(--info-soft);color:var(--info)}
+.note b{display:block;font-weight:600;margin-bottom:2px;color:color-mix(in srgb,var(--tone) 55%,var(--k-text))}
+.note.warn{--tone:var(--k-amber);--wash:var(--k-amber-wash)}
+.note.bad{--tone:var(--k-vermilion);--wash:var(--k-vermilion-wash)}
+.note.ok{--tone:var(--k-jade);--wash:var(--k-jade-wash)}
+.note.info{--tone:var(--k-sky);--wash:var(--k-sky-wash)}
 
-.bar{height:10px;background:var(--rule-2);border:2px solid var(--slab-bg);
-  overflow:hidden;position:relative}
-.bar > i{display:block;height:100%;background:linear-gradient(90deg,var(--rose-hi),var(--rose));
-  transition:width .5s var(--ease-out);position:relative}
-/* Barber-pole, so a bar that is waiting still looks like it is working. */
+.bar{height:6px;border-radius:3px;background:rgb(var(--k-tint) / .1);overflow:hidden;
+  position:relative}
+.bar > i{display:block;height:100%;border-radius:3px;background:var(--k-sakura);
+  transition:width .8s var(--k-ease);position:relative}
 .bar > i::after{
   content:"";position:absolute;inset:0;
-  background:repeating-linear-gradient(115deg,transparent 0 8px,
-    rgba(255,255,255,.13) 8px 16px);
-  animation:stripe 1.1s linear infinite;
+  background:linear-gradient(100deg,transparent 30%,rgb(var(--k-hi) / .5) 50%,transparent 70%)
+    0 0/250% 100%;
+  animation:k-shimmer 1.6s cubic-bezier(.4,0,.2,1) infinite;
 }
 @keyframes stripe{to{background-position:36px 0}}
-.bar.ok > i{background:linear-gradient(90deg,var(--sage),color-mix(in srgb,var(--sage) 70%,#fff))}
-.bar.warn > i{background:linear-gradient(90deg,var(--gold),var(--gold-ink))}
-.bar.bad > i{background:linear-gradient(90deg,var(--danger),#ff5f6d)}
-.bar.thin{height:6px;border-width:0;background:var(--rule)}
-.bar.thin > i::after{display:none}
+.bar.ok > i{background:var(--k-jade)}
+.bar.warn > i{background:var(--k-amber)}
+.bar.bad > i{background:var(--k-vermilion)}
+.bar.thin{height:4px}
+.bar.thin > i::after,.bar.ok > i::after,.bar.warn > i::after,.bar.bad > i::after{display:none}
 
-.kpis{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(150px,1fr))}
+.kpis{display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(min(200px,100%),1fr))}
 .kpi{
-  position:relative;border:var(--edge) solid var(--slab-bg);padding:13px 15px;
-  background-color:var(--card);background-image:var(--washi);
-  box-shadow:var(--lift-1);overflow:hidden;
-  transition:transform var(--t-move) var(--ease-out),box-shadow var(--t-move);
+  position:relative;display:flex;flex-direction:column;gap:8px;padding:20px 22px;
+  border-radius:var(--k-r-lg);overflow:hidden;
+  background-color:var(--k-surface);background-image:var(--k-weave);
+  box-shadow:var(--k-edge);
 }
-.kpi:hover{transform:translateY(-2px);box-shadow:var(--lift-2)}
-.kpi::before{
-  content:"";position:absolute;right:-24px;top:-24px;width:80px;height:80px;
-  border-radius:50%;pointer-events:none;
-  background:radial-gradient(circle,
-    color-mix(in srgb,var(--sakura) 20%,transparent) 0%,transparent 70%);
-}
-.kpi .lbl{font-family:var(--mono);font-size:9.5px;letter-spacing:.13em;
-  text-transform:uppercase;color:var(--faint);position:relative}
-.kpi .v{font-family:var(--num);font-weight:800;font-size:25px;letter-spacing:-.03em;
-  font-variant-numeric:tabular-nums;margin-top:3px;line-height:1.05;position:relative}
-.kpi .sub{font-family:var(--mono);font-size:11px;margin-top:3px;color:var(--faint);
-  position:relative}
-.kpi .v.ok{color:var(--sage)}.kpi .v.bad{color:var(--danger)}
-.kpi .v.warn{color:var(--amber-ink)}.kpi .v.rose{color:var(--rose)}
-.kpi .v.gold{color:var(--gold-ink)}
+.kpi .lbl{font:500 10.5px/1 var(--k-mono);letter-spacing:.18em;
+  text-transform:uppercase;color:var(--k-plum)}
+.kpi .v{font:600 32px/1 var(--k-font);letter-spacing:-.03em;
+  font-variant-numeric:tabular-nums}
+.kpi .sub{font-size:13px;color:var(--k-faint)}
+.kpi .v.ok{color:var(--k-jade)}.kpi .v.bad{color:var(--k-vermilion)}
+.kpi .v.warn{color:var(--k-amber)}.kpi .v.rose{color:var(--k-sakura)}
+.kpi .v.gold{color:var(--k-gold)}
 
 /* ============================================================
-   SHRINE ORNAMENT
+   shrine parts the older screens still name
    ============================================================ */
-.torii{display:flex;justify-content:center;padding:8px 0;color:var(--shrine);opacity:.85}
+.torii{display:flex;justify-content:center;padding:8px 0;color:var(--k-vermilion);opacity:.7}
 .torii svg{width:104px;height:auto}
 
 .mon::before{
-  content:"";display:block;width:22px;height:22px;margin-bottom:8px;
-  background:no-repeat center/contain
-    url('data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="%23B23F5C"><ellipse cx="12" cy="6" rx="3.1" ry="4.6"/><ellipse cx="12" cy="6" rx="3.1" ry="4.6" transform="rotate(72 12 12)"/><ellipse cx="12" cy="6" rx="3.1" ry="4.6" transform="rotate(144 12 12)"/><ellipse cx="12" cy="6" rx="3.1" ry="4.6" transform="rotate(216 12 12)"/><ellipse cx="12" cy="6" rx="3.1" ry="4.6" transform="rotate(288 12 12)"/></g></svg>');
-  animation:monTurn 22s linear infinite;
-}
-@keyframes monTurn{to{transform:rotate(360deg)}}
-:root[data-theme="dark"] .mon::before{filter:brightness(1.55) saturate(.9)}
-@media (prefers-color-scheme:dark){
-  :root:not([data-theme="light"]) .mon::before{filter:brightness(1.55) saturate(.9)}
+  content:"";display:block;width:18px;height:18px;margin-bottom:8px;
+  background:var(--k-sakura);-webkit-mask:var(--mon-mask) center/contain no-repeat;
+          mask:var(--mon-mask) center/contain no-repeat;
 }
 
 .shimenawa{
-  position:absolute;top:0;left:0;right:0;height:24px;z-index:3;pointer-events:none;
-  background:repeating-linear-gradient(115deg,var(--shrine) 0 7px,var(--shrine-deep) 7px 14px)
-    0 0/100% 8px no-repeat;
-}
-.shimenawa::after{
-  content:"";position:absolute;top:8px;left:0;right:0;height:16px;
-  background:repeating-linear-gradient(90deg,transparent 0 46px,var(--paper) 46px 58px,transparent 58px 104px);
-  -webkit-mask-image:linear-gradient(#000 0 60%,transparent);
-          mask-image:linear-gradient(#000 0 60%,transparent);
-  opacity:.9;
+  position:absolute;top:0;left:0;right:0;height:7px;z-index:3;pointer-events:none;
+  border-radius:4px;background:var(--k-rope);
 }
 
-.lantern{
-  width:34px;flex:none;transform-origin:50% 0;animation:sway 6s ease-in-out infinite;
-  pointer-events:none;
-}
-.lantern.l2{animation-duration:7.4s;animation-delay:-2s}
-@keyframes sway{0%,100%{transform:rotate(-2.6deg)}50%{transform:rotate(2.6deg)}}
-.lantern .cord{width:2px;height:12px;background:var(--band-rule);margin:0 auto}
+.lantern{width:30px;flex:none;transform-origin:50% 0;pointer-events:none}
+.lantern .cord{width:1.5px;height:12px;background:rgb(237 191 206 / .6);margin:0 auto}
 .lantern .body{
-  height:38px;border:2px solid var(--slab-bg);border-radius:44% 44% 40% 40%/22%;
-  background:linear-gradient(var(--shrine) 0 6px,var(--paper) 6px calc(100% - 6px),
-    var(--shrine) calc(100% - 6px) 100%);
-  position:relative;box-shadow:0 0 14px -2px color-mix(in srgb,var(--gold) 60%,transparent);
+  height:36px;border-radius:45%/36%;position:relative;
+  background:radial-gradient(ellipse at 50% 55%,#FFF3DC 0%,var(--k-sakura) 58%,
+    color-mix(in srgb,var(--k-sakura) 62%,#5E2016) 100%);
+  box-shadow:0 0 14px -2px rgb(var(--k-rose-rgb) / .6),inset 0 0 0 1px rgb(255 240 214 / .35);
 }
-.lantern .body::after{
-  content:"";position:absolute;inset:8px 0;
-  background:repeating-linear-gradient(90deg,transparent 0 7px,rgba(36,27,40,.13) 7px 8px);
-}
-.lantern .glyph{position:absolute;inset:0;display:grid;place-items:center;
-  font-family:var(--disp);font-size:12px;color:var(--shrine);line-height:1}
+.lantern .glyph{display:none}
 
 .ema{
-  background:var(--gold);color:#241B28;border:2px solid var(--slab-bg);
+  background:var(--k-surface-2);color:var(--k-text);
   clip-path:polygon(50% 0,100% 22%,100% 100%,0 100%,0 22%);
-  padding:12px 11px 8px;box-shadow:3px 3px 0 var(--slab-bg);
-  animation:emaSway 5.4s ease-in-out infinite;transform-origin:50% 0;
-  font-family:var(--num);font-weight:800;font-size:10px;letter-spacing:.04em;
-  text-align:center;
+  padding:12px 11px 8px;font:600 10.5px/1.2 var(--k-font);text-align:center;
 }
-@keyframes emaSway{0%,100%{transform:rotate(-4deg)}50%{transform:rotate(2deg)}}
 
-.grain{
-  position:fixed;inset:-40%;pointer-events:none;z-index:0;opacity:.34;
-  background-image:radial-gradient(var(--sakura) 1px,transparent 1.4px);
-  background-size:15px 15px;
-  -webkit-mask-image:radial-gradient(ellipse at 50% 12%,#000 0%,transparent 62%);
-          mask-image:radial-gradient(ellipse at 50% 12%,#000 0%,transparent 62%);
-  animation:drift 34s linear infinite;
-}
-@keyframes drift{to{transform:translate3d(15px,15px,0)}}
-#petals{position:fixed;inset:0;pointer-events:none;z-index:1;opacity:.55}
+.grain{display:none}
+#petals{position:fixed;inset:0;pointer-events:none;z-index:1;opacity:.5}
 
-.fox{display:block;transform-origin:50% 90%;animation:foxBob 5.2s ease-in-out infinite;
-  filter:drop-shadow(0 12px 20px rgba(36,27,40,.28))}
-@keyframes foxBob{0%,100%{transform:translateY(0) rotate(0deg)}
-  50%{transform:translateY(-8px) rotate(-.7deg)}}
-.fox-halo{
-  position:absolute;inset:0;margin:auto;width:78%;aspect-ratio:1;border-radius:50%;
-  background:radial-gradient(circle,var(--sakura-soft) 0%,transparent 68%);
-  animation:halo 7s ease-in-out infinite;pointer-events:none;
-}
-@keyframes halo{0%,100%{transform:scale(1);opacity:.95}50%{transform:scale(1.1);opacity:.55}}
+.fox{display:block}
+.fox-halo{display:none}
 
-.band{background:var(--band-bg);color:var(--band-fg);position:relative;overflow:hidden}
-.band::after{
-  content:"";position:absolute;inset:0;pointer-events:none;opacity:.08;
-  background-image:radial-gradient(var(--sakura) 1px,transparent 1.5px);
-  background-size:11px 11px;
-}
-.band .muted,.band .lede{color:var(--band-mid)}
+.band{background-color:var(--k-band);background-image:var(--k-band-fill);
+  color:var(--k-band-text);position:relative}
+.band .muted,.band .lede{color:var(--k-band-mid)}
 
 /* ============================================================
    motion
    ============================================================ */
 @keyframes rise{from{transform:translateY(14px)}to{transform:none}}
-@keyframes slam{0%{transform:translateX(26px) skewX(-5deg)}
-  100%{transform:none}}
+@keyframes slam{from{transform:translateY(10px)}to{transform:none}}
 @keyframes fade{from{opacity:0}to{opacity:1}}
-/* Scale, never opacity -- see the note above `inkIn`. `.modal` uses this
-   and is the worst possible place to hide behind a stalled timeline:
-   every confirmation in the app is a modal. */
-@keyframes pop{from{transform:scale(.94)}to{transform:none}}
-/* Entrance motion never animates opacity from 0.
-   ------------------------------------------------------------
-   `fill: both` holds the FROM state until the animation runs,
-   and an animation only runs while the document timeline is
-   advancing. Fade from zero and any stall — a tab that has not
-   been painted, a throttled background, a compositor that has
-   not caught up — leaves the page blank rather than merely
-   still. Translating from below costs nothing if it never
-   plays: the content is simply where it belongs, ten pixels
-   early. It also reads better. A fade is the house style of
-   every template; a weighted slide is not. */
+@keyframes pop{from{transform:translateY(14px) scale(.96)}to{transform:none}}
+/* Entrance motion never animates opacity from 0: an animation only runs
+   while the document timeline is advancing, and a stalled one would leave
+   a page blank instead of merely still. */
 @keyframes inkIn{
-  from{transform:translateY(11px) scale(.992)}
+  from{transform:translateY(12px) scale(.992)}
   to{transform:none}
 }
 
-html.js-motion .anim-rise{animation:rise var(--t-enter) var(--ease-out) both}
-html.js-motion .anim-slam{animation:slam var(--t-enter) var(--ease-out) both}
+html.js-motion .anim-rise{animation:rise var(--t-enter) var(--k-ease) both}
+html.js-motion .anim-slam{animation:slam var(--t-enter) var(--k-ease) both}
 html.js-motion .anim-fade{animation:fade var(--t-move) ease both}
-html.js-motion .anim-pop{animation:pop .26s var(--ease-spring) both}
-html.js-motion .anim-ink{animation:inkIn .32s var(--ease-out) both}
+html.js-motion .anim-pop{animation:pop .5s var(--k-ease) both}
+html.js-motion .anim-ink{animation:inkIn .5s var(--k-ease) both}
 
-/* Staggered entrance.
-   ------------------------------------------------------------
-   Gated on `html.js-motion`, which app.js stamps on once. That
-   gate is not decoration: these keyframes start at opacity 0
-   with `fill: both`, so anything relying on them is INVISIBLE
-   until the animation actually runs — and an animation only runs
-   when the document timeline is advancing. A tab that is never
-   painted, a browser that throttles, a script that died before
-   boot: any of those and the page is blank rather than merely
-   unanimated. With the gate, the failure mode is "no animation",
-   which is the correct one.
-
-   Delays are short on purpose. The previous set ran to 460ms,
-   and a list that takes half a second to finish arriving reads
-   as a slow app even when every byte was already there. */
-html.js-motion .stagger > *{animation:inkIn .28s var(--ease-out) both}
+html.js-motion .stagger > *{animation:inkIn .46s var(--k-ease) both}
 html.js-motion .stagger > *:nth-child(1){animation-delay:0s}
-html.js-motion .stagger > *:nth-child(2){animation-delay:.03s}
-html.js-motion .stagger > *:nth-child(3){animation-delay:.06s}
-html.js-motion .stagger > *:nth-child(4){animation-delay:.09s}
-html.js-motion .stagger > *:nth-child(5){animation-delay:.11s}
-html.js-motion .stagger > *:nth-child(6){animation-delay:.13s}
-html.js-motion .stagger > *:nth-child(7){animation-delay:.15s}
-html.js-motion .stagger > *:nth-child(n+8){animation-delay:.17s}
+html.js-motion .stagger > *:nth-child(2){animation-delay:.04s}
+html.js-motion .stagger > *:nth-child(3){animation-delay:.08s}
+html.js-motion .stagger > *:nth-child(4){animation-delay:.12s}
+html.js-motion .stagger > *:nth-child(5){animation-delay:.15s}
+html.js-motion .stagger > *:nth-child(6){animation-delay:.18s}
+html.js-motion .stagger > *:nth-child(7){animation-delay:.2s}
+html.js-motion .stagger > *:nth-child(n+8){animation-delay:.22s}
 
-/* Route changes: the new screen washes in like ink on paper. */
-html.js-motion #main.routing{animation:inkIn .24s var(--ease-out) both}
+/* A new screen arrives from just below. */
+html.js-motion #main.routing{animation:inkIn .46s var(--k-ease) both}
 
-/* Flipping the theme changes every colour token at once, and half the app
-   has a `transition: color` on it for hover. Without this, a theme switch
-   animates every label from its old palette to its new one — a second of
-   grey mush where the text is genuinely unreadable, in both directions.
-   app.js stamps this class for one frame around the switch. */
+/* Flipping the theme changes every token at once; without this a switch
+   animates every label from one palette to the other. */
 html.theme-switching *,
 html.theme-switching *::before,
 html.theme-switching *::after{
@@ -984,6 +713,6 @@ html.theme-switching *::after{
     animation-duration:.01ms!important;animation-iteration-count:1!important;
     transition-duration:.01ms!important;scroll-behavior:auto!important;
   }
-  #petals,.grain{display:none}
+  #petals{display:none}
   .card.hoverable:hover{transform:none}
 }

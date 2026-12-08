@@ -211,7 +211,7 @@ class Engine:
             return httpx.Response(200, json={"StatusCode": 0})
         if what == "/logs":
             return httpx.Response(200, content=frame(
-                "[BlessForge] Java: openjdk version \"21\"\n" + self.says + "\n"))
+                "[Kitsuden] Java: openjdk version \"21\"\n" + self.says + "\n"))
         if what == "/kill":
             box["running"] = False
             return httpx.Response(204)
@@ -286,7 +286,7 @@ class CannedRuntime:
             await self.gate.wait()
         if isinstance(self.says, Exception):
             raise self.says
-        return ["[BlessForge] Java: 21", self.says]
+        return ["[Kitsuden] Java: 21", self.says]
 
     async def start(self, server, folder, on_output, on_exit):
         # What the real runtime does first, for a sold server.
@@ -415,7 +415,7 @@ def test_pieces():
           raised == len(bad_args), raised)
 
     check("the answer is the last line that is whole, whatever else was printed",
-          soldnet.read_probe(["[BlessForge] Java: 21", WALL]) == {
+          soldnet.read_probe(["[Kitsuden] Java: 21", WALL]) == {
               "canary": "refused", "control": "timeout", "host": "timeout",
               "peer": "timeout"}
           and soldnet.read_probe(["bfprobe canary=open control=open host=open peer=open",
@@ -892,7 +892,7 @@ async def test_runtime():
         got = await rt.soldnet.state()
         check("somebody else's network under the name: refused, not used, not removed, "
               "not remade",
-              got["closed"] is False and "not the one BlessForge makes" in got["why"]
+              got["closed"] is False and "not the one Kitsuden makes" in got["why"]
               and not eng.created and not eng.did("POST", "/networks")
               and not eng.did("DELETE", "/networks"), got)
 
@@ -943,7 +943,7 @@ async def own_networks():
         check("a network under a server's name that is not as made: the server is not "
               "started, and the network is neither used nor removed",
               err is not None and err.status == 409
-              and "not the one BlessForge makes" in err.extra["closed_network"]["why"]
+              and "not the one Kitsuden makes" in err.extra["closed_network"]["why"]
               and name in eng.networks, err and err.extra)
         eng.networks[name]["IPAM"] = {"Config": [{"Subnet": "192.168.1.0/29",
                                                   "Gateway": "192.168.1.1"}]}

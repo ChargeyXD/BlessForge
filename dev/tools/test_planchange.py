@@ -489,7 +489,7 @@ async def main_() -> bool:
           (await change_of(q["number"])).state == "paying")
     since = len(events)
     await tell(fake.pays("test", b.invoice_id))
-    check("paid on Stripe's page: Stripe applies the change, and so does BlessForge",
+    check("paid on Stripe's page: Stripe applies the change, and so does Kitsuden",
           (await change_of(q["number"])).state == "done" and price_now(ben) == 600
           and (await room_(ben)).memory_mb == 2 * GB
           and (await srv_(ben)).limits["memory_mb"] == 2 * GB

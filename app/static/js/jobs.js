@@ -46,7 +46,7 @@
    ============================================================ */
 
 import {
-  h, clear, icon, api, toast, toastError, duration,
+  h, clear, icon, api, toast, toastError, duration, mascot, MASCOT_ART,
 } from './core.js';
 
 /* --- state --------------------------------------------------- */
@@ -80,8 +80,8 @@ const LOG_IN_DOM = 90;
    answer to "is this still going", and the charm that carries it rides the
    rope at the job's own percent, so the art is also the position. */
 
-const ART_CARRY = '/assets/mascot/sprint.gif';   // something is being hauled
-const ART_WORK = '/assets/mascot/mine.gif';       // something is being worked on
+const ART_CARRY = 'sprint';   // something is being hauled
+const ART_WORK = 'mine';       // something is being worked on
 
 const CARRYING = /upload|download|fetch|batch|pack file|push|pull|carr/i;
 
@@ -726,7 +726,7 @@ function buildCard(rec) {
   }, v.iconStop, v.iconDone);
 
   // --- the road
-  v.art = h('img.jb-art.jb-hid', { alt: '', width: 26, height: 26 });
+  v.art = mascot(ART_WORK, 26, { cls: 'jb-art.jb-hid' });
   v.charm = h('span.jb-charm', v.art, h('i.jb-bead'));
   v.fill = h('i.jb-rope-done');
   v.knots = phases.slice(1).map((p) => h('b.jb-knot', {
@@ -842,12 +842,17 @@ function patchCard(v, rec) {
   setText(v.step, rec.status === 'error' ? (rec.error || 'It failed.')
     : rec.status === 'cancelled' ? 'Stopped.' : rec.step);
 
-  const src = artFor(rec);
-  if (src) {
-    // Only when it actually changes: assigning the same src to an <img>
-    // restarts the GIF, and a mascot that restarts twice a second is the
-    // stutter wearing a costume.
-    if (v.artSrc !== src) { v.art.src = src; v.artSrc = src; }
+  // The pose the charm wears. Until the new mascot is drawn the slot stays
+  // out of sight on the rope (the bead alone marks the place); with art, the
+  // picture changes only when the pose does, because assigning the same src
+  // to an <img> restarts the animation.
+  const pose = artFor(rec);
+  if (pose && MASCOT_ART) {
+    if (v.artSrc !== pose) {
+      v.art.dataset.mascot = pose;
+      if (v.art.tagName === 'IMG') v.art.src = `/assets/mascot/${pose}.gif`;
+      v.artSrc = pose;
+    }
     setHid(v.art, false);
   } else {
     setHid(v.art, true);

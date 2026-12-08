@@ -1,0 +1,390 @@
+# Kitsuden Hosting -- the house panel on one machine, installable as-is, and
+# the way off an old BlessForge install.
+#
+#   CasaOS:  App Store -> Custom Install -> Import -> paste this file
+#   CLI:     docker compose -f deploy/kitsuden/docker-compose.yml up -d
+#
+# It is its own compose project (`kitsuden`) with its own folder
+# (/DATA/AppData/kitsuden) and its own containers, so it never shares a
+# file, a database or a container with an old BlessForge install on the
+# same machine.
+#
+# ---------------------------------------------------------------------------
+# COMING FROM BLESSFORGE
+# The `import` service below runs before anything else starts. If it finds
+# an old install in /DATA/AppData/blessforge it COPIES it here: the database
+# (accounts, servers, racks, schedules, history), the panel's own data, the
+# node's records and world backups, and every server's folder. Every copied
+# file is checked against the original by SHA-256, and a server only appears
+# here once its whole folder has been copied and checked.
+#
+#   1. Stop every server in the old panel, then stop the old panel
+#      (CasaOS: stop the BlessForge app; CLI: docker compose -p blessforge stop).
+#      Stop, not uninstall. The import refuses to copy an install that is
+#      still running, and says which containers are.
+#   2. Start this file. Watch the copy:  docker logs -f kitsuden-import
+#   3. Open http://<this machine>:8710 and sign in with your old account.
+#      Start your servers and look at them.
+#   4. Only then delete the old install. Nothing here needs it any more.
+#
+# The old install is only ever read: its folder is mounted read-only, and
+# nothing in it is moved, renamed or deleted. Until you delete it, the copy
+# is a full second copy, so the machine needs that much free space; the
+# import checks before it copies anything.
+#
+# Never run the old panel and this one at the same time: both would start
+# the same servers on the same ports.
+#
+# With no old install there, the import does nothing and this is a new
+# install.
+# ---------------------------------------------------------------------------
+# PASSWORDS: there are none to type. The import step writes the database
+# password to /DATA/AppData/kitsuden/secrets (the old install's password
+# when it brings one over, a random one for a new install), and the
+# services read it from there.
+#
+# THE CURSEFORGE KEY is brought over from the old install the same way
+# (secrets/curseforge-key), and that file wins over the settings below. For
+# a new install, or to change the key later, pass your own key base64
+# encoded as CURSEFORGE_API_KEY_B64 (echo -n '<key>' | base64 -w0) and
+# delete that file. Never put a real key in this file: it is in a public
+# repository.
+# ---------------------------------------------------------------------------
+# NAMES: the product is Kitsuden Hosting. The image, the BLESSFORGE_*
+# settings, the database's own name and the labels on game containers keep
+# their old names on purpose: they are matched by machines, not read by
+# people, and renaming them is a migration of its own.
+
+name: kitsuden
+
+services:
+  # One-shot: brings an old BlessForge install over, or does nothing. Every
+  # other service waits for it to finish, and none starts if it stops with a
+  # problem (docker logs kitsuden-import says which, and what to do).
+  import:
+    image: ghcr.io/chargeyxd/blessforge:latest
+    container_name: kitsuden-import
+    restart: "no"
+    # Root, because it copies files that belong to three different users
+    # (the app's, Postgres's, the game servers') and keeps each one's owner.
+    # It needs no network at all, so it has none.
+    user: "0:0"
+    network_mode: none
+    entrypoint: ["python", "-I", "/app/deploy/kitsuden/import_old.py"]
+    command: ["auto"]
+    environment:
+      IMPORT_OLD: "/old"
+      IMPORT_NEW: "/new"
+      # What this machine itself calls those two folders (the left-hand side
+      # of the two mounts below). Keep them the same as the mounts.
+      IMPORT_OLD_HOST: "/DATA/AppData/blessforge"
+      IMPORT_NEW_HOST: "/DATA/AppData/kitsuden"
+      # "yes": if the old install is still running, stop its containers
+      # (game servers first, with two minutes each to save) instead of
+      # refusing. They are stopped, never removed.
+      IMPORT_STOP_OLD: "no"
+      # "full" checks every copied file by SHA-256. "size" only compares
+      # sizes: faster on a very large install, and weaker.
+      IMPORT_VERIFY: "full"
+      # "yes" leaves the old world backups behind (they can be large).
+      IMPORT_SKIP_BACKUPS: "no"
+      # Only if the old containers are gone and their folder is all that is
+      # left: the POSTGRES_PASSWORD the old install used.
+      IMPORT_OLD_DB_PASSWORD: ""
+    volumes:
+      # The old install, READ-ONLY. If the old install lives somewhere else,
+      # change the left-hand side here and IMPORT_OLD_HOST above.
+      # Once the old install is deleted this line can go; left in, Docker
+      # keeps an empty folder there and the import keeps doing nothing.
+      - /DATA/AppData/blessforge:/old:ro
+      - /DATA/AppData/kitsuden:/new
+      # How it sees whether the old install is stopped, and reads the
+      # settings it was started with. Without this line it judges from the
+      # files alone and needs IMPORT_OLD_DB_PASSWORD.
+      - /var/run/docker.sock:/var/run/docker.sock
+
+  kitsuden:
+    image: ghcr.io/chargeyxd/blessforge:latest
+    container_name: kitsuden
+    restart: unless-stopped
+    # A ceiling, not a target: installs stream to disk, so the panel settles
+    # near 60 MB. The RAM it does not use is RAM a Minecraft server can have.
+    mem_limit: 1g
+    # Named on every service: CasaOS's import gives a service with no
+    # `networks:` Docker's default bridge, where the others do not resolve.
+    networks:
+      - kitsuden
+    depends_on:
+      import:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    # Reach services on the host: an Ollama for the AI assistant.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - target: 8710
+        published: "8710"
+        protocol: tcp
+    environment:
+      # ---- The engine ----------------------------------------------------
+      # The `agent` service below is this machine's own node agent, and the
+      # panel registers it by itself on its first start. After an import the
+      # node is already in the database: the panel only writes it a new
+      # token and the new place its servers live.
+      ENGINE: "agent"
+      LOCAL_AGENT_URL: "http://agent:8443"
+      LOCAL_AGENT_CONFIG: "/node/agent.toml"
+      LOCAL_PANEL_URL: "http://kitsuden:8710"
+      # Where game servers live. The SAME path on the host and in the
+      # agent's container: the agent mounts each server's folder into its
+      # game container by this path.
+      LOCAL_SERVERS_ROOT: "/DATA/AppData/kitsuden/servers"
+
+      # ---- The database --------------------------------------------------
+      # The password is read from the file the import step wrote.
+      DATABASE_URL: "postgresql+asyncpg://blessforge@postgres:5432/blessforge"
+      POSTGRES_PASSWORD_FILE: "/run/kitsuden-secrets/db-password"
+
+      # ---- The job queue --------------------------------------------------
+      REDIS_URL: "redis://redis:6379/0"
+
+      # ---- Mod sources --------------------------------------------------
+      CURSEFORGE_API_KEY_FILE: "/run/kitsuden-secrets/curseforge-key"
+      CURSEFORGE_API_KEY_B64: ""
+      MODRINTH_ENABLED: "true"
+
+      # ---- AI troubleshooting assistant (optional, off by default) -------
+      # An Ollama YOU run. Blank turns the assistant off.
+      OLLAMA_URL: ""
+      OLLAMA_API_KEY: ""
+      # host.docker.internal, NOT localhost: inside a container localhost is
+      # the container itself.
+      OLLAMA_LOCAL_URL: "http://host.docker.internal:11434"
+      AI_MODEL: "qwen3:4b-instruct"
+      AI_ENABLED: "true"
+      AI_TIMEOUT: "300"
+
+      # ---- Game ports ---------------------------------------------------
+      # The range your router (or a tunnel) forwards to this machine.
+      # Imported servers keep the ports they had.
+      GAME_PORT_RANGE: "25500-25600"
+
+      # ---- Behaviour ----------------------------------------------------
+      DOWNLOAD_CONCURRENCY: "8"
+      SERVER_READY_TIMEOUT: "900"
+      TZ: "UTC"
+    volumes:
+      # The panel's own folder: its state, uploads, exports, the undo
+      # history and a download cache. Spelled out, not a named volume: a
+      # named volume leaves the host path blank in CasaOS's dialog.
+      - /DATA/AppData/kitsuden/data:/data
+      # Where the panel writes the bundled agent's config, and the agent
+      # reads it. Holds the agent's token.
+      - /DATA/AppData/kitsuden/node:/node
+      - /DATA/AppData/kitsuden/secrets:/run/kitsuden-secrets:ro
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8710/api/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    x-casaos:
+      envs:
+        - container: CURSEFORGE_API_KEY_B64
+          description:
+            en_us: "CurseForge API key, base64 encoded: echo -n '<key>' | base64 -w0. Not needed after an import: the old key comes along."
+        - container: GAME_PORT_RANGE
+          description:
+            en_us: "The game ports your router forwards to this machine"
+        - container: OLLAMA_URL
+          description:
+            en_us: "Ollama endpoint for the AI assistant (blank to disable)"
+        - container: AI_MODEL
+          description:
+            en_us: "Model to use, e.g. qwen3:4b-instruct"
+      ports:
+        - container: "8710"
+          description:
+            en_us: "Kitsuden house panel"
+      volumes:
+        - container: /data
+          host: /DATA/AppData/kitsuden/data
+          mode: rw
+          description:
+            en_us: "Kitsuden's own folder. Leave it where it is."
+
+  # The job worker: the same image, running the queue instead of the web app.
+  worker:
+    image: ghcr.io/chargeyxd/blessforge:latest
+    container_name: kitsuden-worker
+    restart: unless-stopped
+    command: ["arq", "app.worker.WorkerSettings"]
+    mem_limit: 1g
+    networks:
+      - kitsuden
+    depends_on:
+      # After the panel: on its first start it writes the node's settings,
+      # and the worker reads them.
+      kitsuden:
+        condition: service_healthy
+      import:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      ENGINE: "agent"
+      DATABASE_URL: "postgresql+asyncpg://blessforge@postgres:5432/blessforge"
+      POSTGRES_PASSWORD_FILE: "/run/kitsuden-secrets/db-password"
+      REDIS_URL: "redis://redis:6379/0"
+      CURSEFORGE_API_KEY_FILE: "/run/kitsuden-secrets/curseforge-key"
+      CURSEFORGE_API_KEY_B64: ""
+      MODRINTH_ENABLED: "true"
+      OLLAMA_URL: ""
+      WORKER_CONCURRENCY: "3"
+      TZ: "UTC"
+    volumes:
+      - /DATA/AppData/kitsuden/data:/data
+      - /DATA/AppData/kitsuden/secrets:/run/kitsuden-secrets:ro
+    # Reads arq's liveness key, which the worker refreshes every 60 s.
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os, sys, redis; sys.exit(0 if redis.Redis.from_url(os.environ['REDIS_URL'], socket_timeout=3).exists('arq:queue:health-check') else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+      start_interval: 5s
+
+  # This machine's node agent: it starts and stops the game servers, each in
+  # its own locked-down container. It is the one long-running container
+  # given the Docker socket, and it runs as uid 1000 with only the socket's
+  # group. Each server's ports are published when that server starts, so
+  # there is no `ports:` range here.
+  agent:
+    image: ghcr.io/chargeyxd/blessforge:latest
+    container_name: kitsuden-agent
+    restart: unless-stopped
+    command: ["python", "-m", "agent"]
+    mem_limit: 256m
+    networks:
+      - kitsuden
+    depends_on:
+      import:
+        condition: service_completed_successfully
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      BLESSFORGE_AGENT_CONFIG: "/node/agent.toml"
+      BLESSFORGE_AGENT_WAIT: "1"
+      LOCAL_SERVERS_ROOT: "/DATA/AppData/kitsuden/servers"
+      TZ: "UTC"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      # The same path on both sides -- see LOCAL_SERVERS_ROOT above.
+      - /DATA/AppData/kitsuden/servers:/DATA/AppData/kitsuden/servers
+      - /DATA/AppData/kitsuden/agent:/var/lib/blessforge-agent
+      - /DATA/AppData/kitsuden/node:/node:ro
+      # Read-only: how the agent sees whether this machine's kernel is
+      # holding the two RAM pools apart (deploy/pools/install.sh).
+      - /sys/fs/cgroup:/host/sys/fs/cgroup:ro
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8443/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 120s
+      start_interval: 5s
+
+  redis:
+    image: redis:7-alpine
+    container_name: kitsuden-redis
+    restart: unless-stopped
+    mem_limit: 128m
+    networks:
+      - kitsuden
+    command: ["redis-server", "--appendonly", "yes", "--save", "60", "1"]
+    volumes:
+      - /DATA/AppData/kitsuden/redis:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+
+  # Postgres 16, the same major version the old install ran: an imported
+  # database is the old one's own folder, copied, and only the version that
+  # wrote it can open it. Do not change the tag without a dump and restore.
+  postgres:
+    image: postgres:16-alpine
+    container_name: kitsuden-postgres
+    restart: unless-stopped
+    mem_limit: 512m
+    networks:
+      - kitsuden
+    depends_on:
+      import:
+        condition: service_completed_successfully
+    environment:
+      POSTGRES_USER: "blessforge"
+      # Only read when the database is first created. An imported database
+      # keeps the password it came with, which is the one in this file.
+      POSTGRES_PASSWORD_FILE: "/run/kitsuden-secrets/db-password.pg"
+      POSTGRES_DB: "blessforge"
+    volumes:
+      - /DATA/AppData/kitsuden/postgres:/var/lib/postgresql/data
+      - /DATA/AppData/kitsuden/secrets:/run/kitsuden-secrets:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U blessforge -d blessforge"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
+
+# One network for the whole app, with its range written out. A machine that
+# already runs many compose projects has no address pools left to hand out
+# ("all predefined address pools have been fully subnetted"), and a network
+# that names its own range does not need one. If this range is taken on your
+# machine, change both lines to any free private /24.
+networks:
+  kitsuden:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 10.212.71.0/24
+          gateway: 10.212.71.1
+
+x-casaos:
+  architectures:
+    - amd64
+    - arm64
+  main: kitsuden
+  author: ChargeyXD
+  category: Games
+  description:
+    en_us: >-
+      Kitsuden Hosting's house panel: run Minecraft servers on your own
+      machine, install modpacks as real servers, and manage mods, configs,
+      players, worlds and backups. Brings an old BlessForge install over by
+      itself on its first start.
+  developer: ChargeyXD
+  icon: https://raw.githubusercontent.com/ChargeyXD/BlessForge/main/app/static/icon.png
+  index: /
+  port_map: "8710"
+  scheme: http
+  store_app_id: kitsuden
+  tagline:
+    en_us: Minecraft servers on your own machine, made manageable
+  title:
+    custom: ""
+    en_us: Kitsuden Hosting
+  tips:
+    before_install:
+      en_us: >-
+        Coming from BlessForge? Stop every server in the old panel and stop
+        the old BlessForge app first (stop, not uninstall). Kitsuden then
+        copies everything over on its first start and checks every file;
+        the old install is not changed. Never run both at once.

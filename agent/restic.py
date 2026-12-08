@@ -86,7 +86,7 @@ class Where:
 
     def __post_init__(self) -> None:
         if not shape_ok(self.repository):
-            raise ResticError("the storage's address is not one BlessForge writes to: "
+            raise ResticError("the storage's address is not one Kitsuden writes to: "
                               "s3:https://<endpoint>/<bucket>, or a folder's full path",
                               status=400)
         if len(self.password or "") < 16:

@@ -482,7 +482,7 @@ async def main():
         # --- edit a file through the panel; it lands on the node --------------------------------
         r = await c.post(f"/api/instances/{sid}/files/write",
                          json={"path": "server.properties",
-                               "content": "motd=Edited through BlessForge\n"})
+                               "content": "motd=Edited through Kitsuden\n"})
         check("a file edited in the panel is written on the node",
               r.status_code == 200 and (await eng.read_file(sid, "server.properties"))
               .startswith("motd=Edited"), r.text[:200])

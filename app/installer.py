@@ -364,7 +364,7 @@ def _load_upload_plan(job: Job, upload_id: str
                 "This export lists its mods as CurseForge project ids, so a "
                 "CurseForge API key is required to fetch them. Set one at the "
                 "config address (Keys), or CURSEFORGE_API_KEY_B64 and restart "
-                "BlessForge."
+                "Kitsuden."
             )
     else:
         job.log_line(

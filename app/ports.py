@@ -373,7 +373,7 @@ async def suggest(server_id: str, key: str) -> int:
     """The next free port for one of this server's add-ons, from its default up."""
     addon = BY_KEY.get(key)
     if addon is None:
-        raise PortError(f"{key!r} is not an add-on BlessForge knows the port of.")
+        raise PortError(f"{key!r} is not an add-on Kitsuden knows the port of.")
     now = await status(server_id)
     held = await taken(server_id)
     avoid = {a["port"] for a in now["addons"] if a["key"] != key and a["port"]}
@@ -389,7 +389,7 @@ async def set_port(server_id: str, key: str, port: Any = None, *,
     """Move one add-on's port: to `port`, or (auto) to the next free one."""
     addon = BY_KEY.get(key)
     if addon is None:
-        raise PortError(f"{key!r} is not an add-on BlessForge knows the port of.")
+        raise PortError(f"{key!r} is not an add-on Kitsuden knows the port of.")
     if auto:
         port = await suggest(server_id, key)
     try:

@@ -7,7 +7,7 @@
    every API token anyone has made, the connections, the
    assistant, upkeep, and the ledger of everything done.
 
-   A torii entrance flanked by two kitsune seals, and a list of
+   A torii entrance, and a list of
    sections with their kanji. The server refuses every call
    behind this screen to a non-admin regardless of what it shows.
    ============================================================ */
@@ -43,15 +43,13 @@ export async function render({ params }) {
   const body = h('div.gate-body');
   mount(node,
     h('header.gate-head',
-      h('span.gate-guard.l', { 'aria-hidden': 'true' }, '狐'),
       h('div.gate-arch',
         h('span.ga-kasagi', { 'aria-hidden': 'true' }), h('span.ga-nuki', { 'aria-hidden': 'true' }),
         h('div.ga-words',
           h('p.eyebrow', 'Admins only'),
           h('h1.brush', 'The Gate'),
           h('p.lede', 'The whole shrine: who may enter, the machines, what the public '
-            + 'sees, and the ledger.'))),
-      h('span.gate-guard.r', { 'aria-hidden': 'true' }, '狐')),
+            + 'sees, and the ledger.')))),
     h('div.gate-layout',
       h('nav.gate-nav', { 'aria-label': 'Gate sections' },
         ...SECTIONS.map((s) => h('a.gate-link', {
@@ -259,7 +257,7 @@ function shownOnce(made) {
     body: h('div',
       h('div.note.warn', h('b', 'Shown once'),
         'This holds the node\'s secret token. Save it as the agent\'s config file on that '
-        + 'machine now; BlessForge keeps only an encrypted copy and will not show it again.'),
+        + 'machine now; Kitsuden keeps only an encrypted copy and will not show it again.'),
       h('pre.token-once.mono', made.config),
       h('div.btnrow', { style: { margin: '10px 0' } },
         h('button.btn.sm', { onclick: () => copyText(made.config, 'The agent config') }, hl(),

@@ -854,7 +854,7 @@ async def _note_refund(mode: str, theirs: dict[str, Any]) -> str:
     invoice_id = await _invoice_of(mode, payment)
     found = await _ours_by_invoice(mode, invoice_id)
     if found is None:
-        raise paynotices.NotOurs("a refund of a payment BlessForge did not take")
+        raise paynotices.NotOurs("a refund of a payment Kitsuden did not take")
     sub_id, cust_id = found
     async with db.session() as s:
         waiting = (await s.execute(select(Refund.id).where(
@@ -879,7 +879,7 @@ async def _note_refund(mode: str, theirs: dict[str, Any]) -> str:
                          state="failed" if status in ("failed", "canceled") else "done",
                          attempts=0, note="", stripe_refund_id=refund_id[:64],
                          stripe_status=status, ends=False, done_at=_utcnow(),
-                         detail="made outside BlessForge, in Stripe"))
+                         detail="made outside Kitsuden, in Stripe"))
     except IntegrityError:
         # The refund's other notice (charge.refunded beside refund.created)
         # recorded it at the same moment.
@@ -891,9 +891,9 @@ async def _note_refund(mode: str, theirs: dict[str, Any]) -> str:
         log.info("an invoice could not be read again: %s", e.kind)
     await auth.audit(actor="stripe", action="billing.refund",
                      detail=f"order {number}: {money(amount, currency)} was refunded in "
-                            "Stripe, outside BlessForge. Nothing else was changed.",
+                            "Stripe, outside Kitsuden. Nothing else was changed.",
                      door=surfaces.CONSOLE)
-    return f"order {number}: a refund made outside BlessForge was recorded"
+    return f"order {number}: a refund made outside Kitsuden was recorded"
 
 
 @paynotices.on("refund.created", "refund.updated", "refund.failed")
@@ -924,7 +924,7 @@ async def _charge_refunded(notice: paynotices.Notice) -> str:
         except _NotYet as e:
             raise RuntimeError(str(e)) from None
     if not ours:
-        raise paynotices.NotOurs("a charge BlessForge did not take")
+        raise paynotices.NotOurs("a charge Kitsuden did not take")
     return "; ".join(said)[:300]
 
 
@@ -937,7 +937,7 @@ async def _credit_note_notice(notice: paynotices.Notice) -> str:
     invoice_id = billing._id_of(note.get("invoice"))
     found = await _ours_by_invoice(notice.mode, invoice_id)
     if found is None:
-        raise paynotices.NotOurs("a credit note for an invoice BlessForge did not make")
+        raise paynotices.NotOurs("a credit note for an invoice Kitsuden did not make")
     invoice = await stripeapi.get(notice.mode, f"/v1/invoices/{stripeapi.ident(invoice_id)}")
     await billing._copy(notice.mode, invoice, found[0], found[1])
     return "its invoice's copy was brought up to date"
@@ -964,7 +964,7 @@ async def _record(mode: str, kind: str, theirs: dict[str, Any], *, status: str,
     invoice_id = await _invoice_of(mode, payment)
     found = await _ours_by_invoice(mode, invoice_id)
     if found is None:
-        raise paynotices.NotOurs("a payment BlessForge did not take")
+        raise paynotices.NotOurs("a payment Kitsuden did not take")
     sub_id, cust_id = found
     stripe_id = billing._id_of(theirs.get("id"))[:64]
     details = theirs.get("evidence_details") if isinstance(
@@ -1190,7 +1190,7 @@ async def _fraud_notice(notice: paynotices.Notice) -> str:
     invoice_id = await _invoice_of(notice.mode, payment)
     found = await _ours_by_invoice(notice.mode, invoice_id)
     if found is None:
-        raise paynotices.NotOurs("a payment BlessForge did not take")
+        raise paynotices.NotOurs("a payment Kitsuden did not take")
     async with db.session() as s:
         copy = (await s.execute(select(InvoiceCopy).where(
             InvoiceCopy.mode == notice.mode,

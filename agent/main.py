@@ -138,7 +138,7 @@ def create_app(cfg: AgentConfig | None = None) -> FastAPI:
             await events.flush()
             await clients.close_all()
 
-    app = FastAPI(title="BlessForge agent", version=VERSION, lifespan=lifespan)
+    app = FastAPI(title="Kitsuden agent", version=VERSION, lifespan=lifespan)
 
     @app.middleware("http")
     async def node_token(request: Request, call_next):

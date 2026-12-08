@@ -413,7 +413,7 @@ class SoldNet:
         problem = network_problem(found)
         if problem:
             return False, (f"a Docker network named {NETWORK} exists but is not the "
-                           f"one BlessForge makes: {problem}. Remove it "
+                           f"one Kitsuden makes: {problem}. Remove it "
                            f"(docker network rm {NETWORK}) and it is made again")
         gateway = gateway_of(found)
         folder = Path(self.cfg.servers_root) / PROBE_FOLDER

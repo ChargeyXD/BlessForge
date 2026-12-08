@@ -22,7 +22,7 @@
    ============================================================ */
 
 import {
-  h, hl, mount, icon, api, toast, toastError, modal, field, pill, ago, confirmDialog,
+  h, hl, mount, icon, api, toast, toastError, modal, field, pill, ago, confirmDialog, brand,
 } from '../../core.js';
 
 export const plural = (n, word, many) => `${n} ${n === 1 ? word : (many || `${word}s`)}`;
@@ -454,3 +454,47 @@ export function sure({ title, message, button: confirmLabel = 'Remove', danger =
 }
 
 export { h, hl, mount, icon, api, toast, toastError, field, pill, ago, modal };
+
+
+/* The frame of a business address: the rail that names its sections, the
+   bar across the top that says who is signed in, and the page under it.
+   Config, the dashboard and support are all this, so they cannot drift.
+
+   `groups` is [[title, [{ href, label, on, count, hot }]]]; `top` is
+   whatever the address adds to the bar (config's lock). The body is
+   returned, for the section to fill. */
+export function deskShell(host, { door, title, groups, top = null, who, signOut }) {
+  const body = h('div.cf-main');
+  const rail = h('nav.k-side.desk-rail', { 'aria-label': 'Sections' },
+    h('a.desk-brand', { href: '#/' }, brand(door)),
+    ...groups.filter(Boolean).flatMap(([name, items]) => [
+      h('div.k-nav-title', name),
+      ...items.map((it) => h(`a.k-nav-item${it.on ? '.is-on' : ''}`, {
+        href: it.href, 'aria-current': it.on ? 'page' : null,
+      }, h('span', it.label),
+      it.count ? h(`span.k-count${it.hot ? '.is-hot' : ''}`, String(it.count)) : null)),
+    ]));
+  const toggle = h('button.btn.icon.sm.ghost.desk-toggle', {
+    type: 'button', 'aria-label': 'Sections', 'aria-expanded': 'false',
+    onclick: () => {
+      const open = shell.classList.toggle('rail-open');
+      toggle.setAttribute('aria-expanded', String(open));
+    },
+  }, icon('menu', 18));
+  const shell = h('div.k-shell.desk',
+    rail,
+    h('div.k-main',
+      h('header.k-top.desk-top',
+        toggle,
+        h('h1.desk-title', title),
+        h('div.desk-side',
+          top,
+          h('span.desk-who', 'Signed in as ', h('b', who)),
+          h('button.btn.sm', { onclick: signOut }, h('span', 'Sign out')))),
+      h('div.k-body.desk-body', body)));
+  rail.addEventListener('click', (e) => {
+    if (e.target.closest('a')) shell.classList.remove('rail-open');
+  });
+  mount(host, shell);
+  return body;
+}

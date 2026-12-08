@@ -175,7 +175,7 @@ async def main_():
     config.CUSTOMER_SIGNUP = True
     check("...even with the switch on", accounts.signup_open() is False
           and accounts.options() == {"signup": False, "reset": False, "turnstile": None,
-                                     "brand": "BlessForge"})
+                                     "brand": "Kitsuden Hosting"})
     r = await raised(accounts.request_signup("new@example.com", ip="198.51.100.1"))
     check("asking for an account is refused, and nothing is written",
           r and r[0] == 503 and not await rows(AccountToken) and not await rows(OutboundMail), r)

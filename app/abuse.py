@@ -334,7 +334,7 @@ async def decide(user: dict, no: Any, *, decision: Any, ground: Any = "", statem
                 mails.append((customer.email, kind, {
                     "server": server.name, "why": words, "ground": GROUNDS[ground]}))
             support._logline(
-                s, customer_id=server.owner_id, server=server, actor="BlessForge",
+                s, customer_id=server.owner_id, server=server, actor="Kitsuden",
                 stamp=stamp,
                 words=(f"We stopped this server after a report: {words}" if decision == "held"
                        else f"We warned you about this server after a report: {words}")[:600])
@@ -374,7 +374,7 @@ async def release(user: dict, no: Any, statement: Any, now: float | None = None)
         server.held_at, server.held_why = None, ""
         n.released_at = db.from_epoch(stamp)
         customer = await s.get(User, server.owner_id)
-        support._logline(s, customer_id=server.owner_id, server=server, actor="BlessForge",
+        support._logline(s, customer_id=server.owner_id, server=server, actor="Kitsuden",
                          stamp=stamp,
                          words=f"We lifted the stop on this server: {words}"[:600])
         sent = False
@@ -463,6 +463,6 @@ async def end_emergency(user: dict, server_id: Any, now: float | None = None) ->
         for g in live:
             g.ended_at, g.ended_why = db.from_epoch(stamp), "ended"
             support._logline(s, customer_id=server.owner_id, server=server, grant_id=g.id,
-                             actor="BlessForge", stamp=stamp,
+                             actor="Kitsuden", stamp=stamp,
                              words="The owner's emergency access ended.")
     return len(live)

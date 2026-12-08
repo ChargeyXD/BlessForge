@@ -652,13 +652,13 @@ async def main_() -> bool:
     await tell(fake.dashboard_refund("test", mia["invoice"], 50))
     rows_ = await refunds_of(mia["id"])
     check("a refund made in Stripe's dashboard is recorded once, as made outside "
-          "BlessForge, and nothing else changes",
+          "Kitsuden, and nothing else changes",
           len(rows_) == 1 and rows_[0].reason == "outside" and rows_[0].amount_minor == 50
           and rows_[0].state == "done" and rows_[0].started_by is None
           and (await sub_(mia)).status == "active",
           [(r.reason, r.amount_minor) for r in rows_])
     check("...it is said in the owner's log, not as an alarm",
-          any(mia["number"] in a and "outside BlessForge" in a
+          any(mia["number"] in a and "outside Kitsuden" in a
               for a in await audits("billing.refund", ok=True)))
     check("...and it counts against what is left",
           (await refunds.money_of(mia["id"]))["invoices"][0]["left_minor"] == 250)

@@ -298,7 +298,7 @@ async def prune(now: float | None = None) -> int:
         return int(result.rowcount or 0)
 
 
-async def send_test(to: str, *, brand: str = "BlessForge") -> str:
+async def send_test(to: str, *, brand: str = "Kitsuden Hosting") -> str:
     """Send one plain test mail NOW, not through the outbox, and say how it
     went: "" if the server took it, else why not (the kind of error and the
     server's code, never its text). For the owner setting mail up."""

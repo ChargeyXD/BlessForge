@@ -150,10 +150,10 @@ async def main_() -> bool:
           len(made) == 1 and made[0]["url"] == stripelink.hook_url("test")
           and done["endpoint"] == {"ok": True, "did": "registered", "id": made[0]["id"],
                                    "url": made[0]["url"]}, done["endpoint"])
-    check("...with exactly the kinds BlessForge acts on, in the API version it reads",
+    check("...with exactly the kinds Kitsuden acts on, in the API version it reads",
           sorted(made[0]["enabled_events"]) == sorted(kinds)
           and made[0]["api_version"] == stripeapi.VERSION, made[0]["api_version"])
-    check("...marked as BlessForge's own, so it can be told from anybody else's",
+    check("...marked as Kitsuden's own, so it can be told from anybody else's",
           made[0]["metadata"] == {"made_by": stripelink.MARK})
     signing = fake.worlds["test"].secrets[made[0]["id"]]
     check("the signing secret Stripe answered with is in the sealed store",

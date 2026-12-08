@@ -156,7 +156,7 @@ async def main():
     finally:
         engine.node_host_ports = real_ports
     check("the new-server form is told which ports other apps hold, as ranges, and not "
-          "BlessForge's own servers", runs == [
+          "Kitsuden's own servers", runs == [
               {"from": 8123, "to": 8123, "by": "big-bear-crafty"},
               {"from": 25500, "to": 25600, "by": "big-bear-crafty"}], runs)
     for bad in ("../etc/passwd", "/etc/passwd", "a/../../b", "x\x00y", "C:/Windows"):
@@ -248,7 +248,7 @@ async def main():
         relay = await engine.create_server(name="Relay", port=25581, memory_mb=3072)
         job = Job("t", "relay")
         r = await provision.install_loader(job, relay, family="fabric", mc_version="1.21.1")
-        check("relay: when the node cannot download, BlessForge fetches and uploads",
+        check("relay: when the node cannot download, Kitsuden fetches and uploads",
               r["source"] == "relay" and r["repairs"] == ["relay"]
               and await engine.download_file(relay, jar) == good)
         check("relay: and the log says which rung it took",

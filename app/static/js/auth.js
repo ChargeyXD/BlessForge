@@ -11,7 +11,9 @@
    action is a decoration over an open door.
    ============================================================ */
 
-import { h, hl, icon, api, mount, clear, toast, toastError, mascot } from './core.js';
+import {
+  h, hl, icon, api, mount, clear, toast, toastError, mascot, brand, toriiArt, petalsArt,
+} from './core.js';
 
 export const session = {
   authenticated: false,
@@ -87,41 +89,48 @@ export async function logout() {
   location.reload();
 }
 
-/* --- the shrine gate -----------------------------------------
-   The login screen is a torii with a shimenawa across it: the
-   rope is drawn shut, and it opens when you are let through.
-   It is the first thing anybody sees of this app, so it carries
-   the theme rather than being a centred box on a grey field.  */
+/* --- the gate -------------------------------------------------
+   The sign-in is the first thing anybody sees of an address, so it
+   is a page and not a box: the torii and the falling petals on one
+   side, the form on the other. Every address uses the same one. */
 
-/* The gate itself, without a form: the sky, the torii, the fox and the
-   name over the door. The panel's sign-in fills it below; the console's
-   own screens (views/console.js) fill it with theirs. `fill` may be called
-   again to put another form on the same card. */
-export function gateFrame({ mode = 'login', name = 'BlessForge' } = {}) {
-  const node = h('div#gate', { 'data-mode': mode });
-  const fox = mascot('wave', 84, { cls: 'gate-fox' });
-  const look = (which) => { fox.src = `/assets/mascot/${which}.gif`; };
+const DOOR_NAMES = {
+  panel: 'House panel', console: 'Console', config: 'Config',
+  dash: 'Dashboard', support: 'Support',
+};
+
+/* The gate itself, without a form. The panel's sign-in fills it below; the
+   console's own screens (views/console.js) fill it with theirs. `fill` may
+   be called again to put another form in the same place.
+   `name` is the brand over the door; `door` the word under it. */
+export function gateFrame({ mode = 'login', name = 'Kitsuden Hosting', door = '',
+  title = 'Sign in' } = {}) {
+  const node = h('div#gate.k-gate', { 'data-mode': mode });
+  const fox = mascot('wave', 64, { cls: 'gate-fox' });
+  const look = (which) => { fox.dataset.mascot = which; };
+  const head = h('h1.k-display.gate-title', title);
   const sub = h('p.gate-sub');
   const said = h('div.gate-said');
   const slot = h('div.gate-slot');
   const foot = h('p.gate-foot');
   mount(node,
-    h('div.gate-sky', { 'aria-hidden': 'true' }),
-    h('div.gate-card',
-      h('div.gate-torii', { 'aria-hidden': 'true' },
-        h('span.g-kasagi'), h('span.g-nuki'),
-        h('span.g-post.l'), h('span.g-post.r'),
-        h('span.g-rope'),
-        h('span.g-shide.a'), h('span.g-shide.b'), h('span.g-shide.c')),
-      h('div.gate-mark', { 'aria-hidden': 'true' }, fox),
-      h('h1.gate-name', name),
-      sub, said, slot, foot));
+    h('div.k-gate-art',
+      petalsArt(),
+      toriiArt('k-torii gate-torii'),
+      h('div.gate-art-words',
+        brand(door || DOOR_NAMES[session.door] || '', { full: name }),
+        h('p.k-display.gate-art-line', 'Past this gate, your servers are waiting.'))),
+    h('div.k-gate-form',
+      h('div.k-gate-card.gate-box',
+        h('div.gate-head', fox, h('div.gate-head-words', head, sub)),
+        said, slot, foot)));
   return {
     node, slot, look,
     /* Something everyone at this door is told before they sign in:
        maintenance, an announcement. Nothing, and the space closes. */
     say(notice) { mount(said, notice || null); },
-    fill({ line, form, footer } = {}) {
+    fill({ title: t, line, form, footer } = {}) {
+      if (t !== undefined) head.textContent = t;
       if (line !== undefined) mount(sub, line);
       if (form !== undefined) mount(slot, form);
       if (footer !== undefined) mount(foot, ...[].concat(footer ?? []));
@@ -171,7 +180,7 @@ export function loginScreen({ onSignedIn, mustChangeFor = null, setup = false } 
 
   const submit = h('button.btn.primary.block', { type: 'submit' },
     hl(), h('span', changing ? 'Set it and continue'
-      : setup ? 'Create the owner account' : 'Enter'));
+      : setup ? 'Create the owner account' : 'Sign in'));
 
   /* The mascot at the gate says what is happening without a word: waving
      while it waits, running while the password is checked, hurt when it
@@ -186,7 +195,7 @@ export function loginScreen({ onSignedIn, mustChangeFor = null, setup = false } 
   };
 
   const enter = (data) => {
-    node.classList.add('opening');
+    node.classList.add('opening', 'is-opening');
     look('celebrate');
     // Let the rope finish parting before the app replaces the screen.
     // 520ms is the length of the animation; if the timeline is stalled
@@ -292,7 +301,7 @@ export function loginScreen({ onSignedIn, mustChangeFor = null, setup = false } 
       await api.post('/api/auth/password', {
         current: pass.value, password: next.value,
       });
-      node.classList.add('opening');
+      node.classList.add('opening', 'is-opening');
       look('celebrate');
       setTimeout(() => onSignedIn?.(null), 520);
     } catch (ex) {
@@ -349,16 +358,18 @@ export function loginScreen({ onSignedIn, mustChangeFor = null, setup = false } 
   frame.fill({
     line: changing
       ? `Set a password for ${mustChangeFor}. This one cannot be skipped.`
-      : setup ? 'A new install. Make the owner account.' : 'Shrine of servers',
+      : setup ? 'A new install. Make the owner account.'
+        : 'Every server, and the tools that run them, are behind this gate.',
+    title: changing ? 'Set a password' : setup ? 'Set up' : 'Sign in',
     form,
     footer: changing
       ? ['At least 10 characters. It cannot be the default.']
       : setup ? [
-        'The setup code was printed in the server log when BlessForge started. ',
+        'The setup code was printed in the server log when the panel started. ',
         h('br'),
         'The password needs at least 10 characters.']
         : [
-          'No account? There is no sign-up — an admin makes accounts. ',
+          'No account? There is no sign-up here: an admin makes accounts. ',
           h('br'),
           'Forgotten it? An admin can set you a new one.'],
   });

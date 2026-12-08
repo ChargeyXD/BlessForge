@@ -185,8 +185,8 @@ def host_specs() -> dict:
         "disk_free_gb": round(disk_free / 1024**3, 1),
         "source": source,
         "note": (
-            "Measured inside this container. If BlessForge and the node run "
-            "on different machines, these are BlessForge's numbers -- set "
+            "Measured inside this container. If Kitsuden and the node run "
+            "on different machines, these are Kitsuden's numbers -- set "
             "HOST_RAM_GB to describe the node instead."
         ) if source != "cgroup" else None,
         "app_limit_gb": round(app_limit_bytes / (1024 ** 3), 1)
@@ -348,7 +348,7 @@ def recommend_memory(
             "basis": "the configured default, because this host's memory "
                      "could not be read",
             "warnings": [
-                "BlessForge could not measure how much memory this machine "
+                "Kitsuden could not measure how much memory this machine "
                 f"has, so it is proposing the default {heap:g} GB rather than "
                 "guessing. Set HOST_RAM_GB (and HOST_CPU_COUNT) to describe "
                 "the node the servers run on, and this becomes a real "

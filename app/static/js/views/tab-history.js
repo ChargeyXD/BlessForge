@@ -46,7 +46,7 @@ export async function render(ctx) {
     const s = data.summary || {};
     if (!pts.length) {
       mount(body, empty('idle', 'No history yet',
-        'A reading is taken once a minute while BlessForge is running, for every '
+        'A reading is taken once a minute while Kitsuden is running, for every '
         + 'server it can see. Come back in a few minutes and the first line is here.'));
       return;
     }
@@ -81,7 +81,7 @@ export async function render(ctx) {
         })),
       h('p.muted.hnote', mascot('nod', 28),
         `One point every ${data.step} minute${data.step === 1 ? '' : 's'}. Gaps are `
-        + 'minutes with no reading -- BlessForge or the node was not answering -- not zeros.'),
+        + 'minutes with no reading -- Kitsuden or the node was not answering -- not zeros.'),
     );
   }
 

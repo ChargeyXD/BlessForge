@@ -356,7 +356,7 @@ async def decide(server_id: str, text: str, *, mc: str, loader: str, disk: Disk,
         if dependent:
             plan({"do": "disable", "file": dependent, "last_resort": True,
                   "why": f"it requires {dep}, which cannot be obtained -- not published "
-                         f"for {loader} {mc} anywhere BlessForge may download from (its "
+                         f"for {loader} {mc} anywhere Kitsuden may download from (its "
                          "author may block third-party downloads). Upload that jar to "
                          "the mods folder to bring this mod back."})
         else:
@@ -542,13 +542,13 @@ async def _fit_memory(server_id: str, mod_count: int,
                         f"The heap stays {current} MB; the container is now {grown} MB"}], []
     if heap.set_by_user(server):
         return [], [why_not + f". The {current} MB heap was set by a person, so "
-                    "BlessForge leaves it as it is"]
+                    "Kitsuden leaves it as it is"]
     fit = specs.heap_for_container_mb(limit, mod_count) if limit else None
     if not fit or fit >= current or ("fit_heap", str(fit)) in tried:
         return [], [why_not]
     return [{"do": "fit_heap", "heap_mb": fit, "file": None, "project_id": str(fit),
              "why": f"the kernel killed it for its {limit} MB memory limit, which is all "
-                    f"this machine can give. BlessForge chose the {current} MB heap "
+                    f"this machine can give. Kitsuden chose the {current} MB heap "
                     f"itself, so it is lowered to {fit} MB to fit; set a heap in Tune "
                     "and it is never lowered again"}], []
 
@@ -594,7 +594,7 @@ async def boot_and_repair(job: Job, server_id: str, *, rounds: int = MAX_ROUNDS,
         if not actions:
             return _result("failed", n, done, last,
                            "; ".join(unresolved[:4]) or
-                           "the boot failed for a reason BlessForge cannot fix by itself "
+                           "the boot failed for a reason Kitsuden cannot fix by itself "
                            "-- the Diagnose tab has the log")
         for action in actions:
             tried.add((action["do"], _jar_key(action.get("file"))
@@ -635,7 +635,7 @@ async def fix_dependency(job: Job, server_id: str, mod_id: str,
     """Diagnose's "fix this missing library": enable it, or install a build."""
     renderer = clientscan.never_on_server(mod_id)
     if renderer:
-        raise ValueError(f"{renderer} only runs on a client, so BlessForge never puts it "
+        raise ValueError(f"{renderer} only runs on a client, so Kitsuden never puts it "
                          f"on a server. {required_by or 'The mod that needs it'} is a "
                          "client mod too: disable it instead.")
     manifest = await engine.read_manifest(server_id)
@@ -653,7 +653,7 @@ async def fix_dependency(job: Job, server_id: str, mod_id: str,
         if not action:
             raise RuntimeError(
                 f"No build of {mod_id} for {loader} {mc} could be found on CurseForge or "
-                "Modrinth that BlessForge may download. If its author blocks third-party "
+                "Modrinth that Kitsuden may download. If its author blocks third-party "
                 "downloads, get it from its project page and upload it to mods/.")
         action["why"] = f"{required_by or 'a mod'} needs {mod_id}"
     ok = await apply(job, server_id, action, mc=mc)

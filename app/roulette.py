@@ -610,7 +610,7 @@ def summarise(hand: list[dict], c: dict, host: dict | None = None) -> dict:
                 f"{len(chaos)} rolled mod{'s are' if len(chaos) > 1 else ' is'} "
                 f"unmaintained at intensity {c['intensity']}",
                 f"Estimated heap of {heap_need} GB against a {ceiling} GB ceiling here",
-                "BlessForge will still install it, then hand you the crash review",
+                "Kitsuden will still install it, then hand you the crash review",
             ],
         }
     elif heap_need > ceiling:
@@ -1382,7 +1382,7 @@ def build_export(hand: list[dict], c: dict, name: str,
         "manifestVersion": 1,
         "name": name,
         "version": "1.0.0",
-        "author": "BlessForge Mod Roulette",
+        "author": "Kitsuden Mod Roulette",
         "files": [
             {"projectID": int(m["project_id"]), "fileID": int(m["file_id"]),
              "required": True}
@@ -1399,7 +1399,7 @@ def build_export(hand: list[dict], c: dict, name: str,
     adopted = [m for m in hand if m.get("adopted_for")]
     readme = (
         f"{name}\n{'=' * len(name)}\n\n"
-        f"Rolled by BlessForge Mod Roulette.\n\n"
+        f"Rolled by Kitsuden Mod Roulette.\n\n"
         f"  roll         {c.get('roll_id', '?')}\n"
         f"  minecraft    {c['minecraft']}\n"
         f"  loader       {c['loader']}\n"
@@ -1409,7 +1409,7 @@ def build_export(hand: list[dict], c: dict, name: str,
            if adopted else "")
         + f"  intensity    {INTENSITY_LABELS[c['intensity'] - 1]}\n\n"
         "There is no seed and this hand will not come round again. Import\n"
-        "this zip through BlessForge's Discover screen to install it, or\n"
+        "this zip through Kitsuden's Discover screen to install it, or\n"
         "through the CurseForge app to play it.\n"
     )
 
@@ -1501,7 +1501,7 @@ async def install_roll(
     else:
         job.log_line(
             f"No {c['loader']} build listed for {c['minecraft']}; the export "
-            "will name the loader without a version, which BlessForge can "
+            "will name the loader without a version, which Kitsuden can "
             "import but the CurseForge app cannot.", "warn")
     archive = build_export(full, c, pack_name, bundled, loader_id)
 

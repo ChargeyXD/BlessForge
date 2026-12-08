@@ -40,8 +40,8 @@ function card(title, line, ...more) {
 
 async function paint() {
   await refreshSession();
-  const [title, line] = DOORS[session.door] || ['BlessForge', 'There is nothing at this address.'];
-  document.title = `${title} · BlessForge`;
+  const [title, line] = DOORS[session.door] || ['Kitsuden', 'There is nothing at this address.'];
+  document.title = `${title} · Kitsuden`;
 
   if (!DOORS[session.door]) {
     mount(main, card(title, line));
@@ -68,7 +68,7 @@ async function paint() {
     // The business addresses do nothing for an account without two-factor
     // sign-in except let it be set up, so that is the whole page until it is.
     const { twoFactorSetup } = await import('./twofactor.js');
-    const frame = gateFrame({ mode: 'change', name: title });
+    const frame = gateFrame({ mode: 'change', title: 'One more step' });
     frame.fill({
       line: `Signed in as ${who}. This address opens once two-factor sign-in is on.`,
       form: twoFactorSetup({
