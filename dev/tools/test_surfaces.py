@@ -418,6 +418,12 @@ OWN = [pat(m, p) for m, p in (
     ("POST", "/api/console/allowances/{allowance_id}/server"),
     ("GET", "/api/console/servers/{server_id}"),
     ("POST", "/api/console/servers/{server_id}/start-over"),
+    # The server page's own: its name, what happened to it, resetting part
+    # of the world and running another version in place.
+    ("POST", "/api/console/servers/{server_id}/name"),
+    ("GET", "/api/console/servers/{server_id}/activity"),
+    ("POST", "/api/console/servers/{server_id}/worlds/reset"),
+    ("POST", "/api/console/servers/{server_id}/version"),
     ("GET", "/api/console/jobs"), ("GET", "/api/console/jobs/{job_id}"),
     # Ordering (app/orders.py): the shop, a quote, "Pay", and an order of
     # the caller's own by its number.
@@ -455,21 +461,80 @@ OWN = [pat(m, p) for m, p in (
     ("GET", "/api/console/support-log"))]
 signed_in = [r for r in at_console if r.permission != policy.PUBLIC]
 check("...and, signed in, a customer's own things, their orders, what they owe and their "
-      "tickets: thirty-seven routes that ask only for a session",
+      "tickets: forty-one routes that ask only for a session",
       sorted((r.method, r.pattern.pattern) for r in signed_in) == sorted(OWN)
       and all(r.permission == policy.ANY for r in signed_in),
       f"{[(r.method, r.pattern.pattern, r.permission) for r in signed_in]}")
-SHARED = [pat(m, f"/api/instances/{{server_id}}/{tail}") for m, tail in (
+# A server's own routes the console shares with the panel. The first group
+# is at support too, under a grant (app/support.py); the second is the
+# customer's and the house's only. Each was read for what it says about the
+# machine and other servers before it was added (app/selfserve.py), so a
+# route joins one of these lists on purpose, never by accident.
+WITH_SUPPORT = [pat(m, f"/api/instances/{{server_id}}/{tail}") for m, tail in (
     ("POST", "action/{action}"), ("GET", "stats"), ("GET", "console"),
     ("GET", "console/socket"), ("GET", "console/stream"), ("GET", "console/ws"),
-    ("GET", "logs"), ("POST", "command"))]
+    ("GET", "logs"), ("POST", "command"),
+    ("GET", "files"), ("GET", "files/read"), ("GET", "files/download"),
+    ("GET", "files/search"), ("GET", "files/usage"), ("POST", "files/write"),
+    ("POST", "files/create"), ("POST", "files/delete"), ("POST", "files/rename"),
+    ("POST", "files/extract"), ("POST", "files/upload-stream"), ("POST", "files/move"),
+    ("POST", "files/compress"),
+    ("GET", "configs"), ("GET", "configs/read"), ("POST", "configs/write"),
+    ("GET", "properties"), ("POST", "properties"),
+    ("GET", "players"), ("POST", "players/action"), ("POST", "players/bulk"),
+    ("POST", "players/note"), ("POST", "players/whitelist-mode"))]
+CUSTOMER_TOO = [pat(m, f"/api/instances/{{server_id}}/{tail}") for m, tail in (
+    ("GET", "jar"), ("POST", "jar/update"), ("GET", "worlds"),
+    ("GET", "mods"), ("GET", "mods/updates"), ("GET", "mods/installed"),
+    ("GET", "mods/dependencies"), ("POST", "mods/icons"), ("POST", "mods/identify"),
+    ("POST", "mods/resolve"), ("POST", "mods/add"), ("POST", "mods/toggle"),
+    ("POST", "mods/bulk-toggle"), ("POST", "mods/delete"), ("POST", "plugins/add"),
+    ("POST", "plugins/resolve"), ("GET", "plugins/audit"),
+    ("GET", "schedules"), ("POST", "schedules"), ("POST", "schedules/preset"),
+    ("PATCH", "schedules/{schedule_id}"), ("DELETE", "schedules/{schedule_id}"),
+    ("POST", "schedules/{schedule_id}/run"),
+    ("GET", "worldbackups"), ("POST", "worldbackups"), ("GET", "worldbackups/settings"),
+    ("POST", "worldbackups/settings"), ("POST", "worldbackups/{snapshot_id}/restore"),
+    ("DELETE", "worldbackups/{snapshot_id}"),
+    ("GET", "worldbackups/{snapshot_id}/download"))]
+SHARED = WITH_SUPPORT + CUSTOMER_TOO
+# Not about one server: searching the mod and plugin catalogues, a player's
+# name, when a cron line runs next. Counted per account (app/selfserve.py).
+CATALOGUE = [pat("GET", p) for p in (
+    "/api/browse/mods", "/api/browse/plugins", "/api/mods/{source}/{project_id}/versions",
+    "/api/mods/{source}/{project_id}/detail", "/api/plugins/{project_id}/versions",
+    "/api/plugins/meta", "/api/plugins/starter", "/api/players/lookup",
+    "/api/schedules/preview")]
 shared = [r for r in policy.RULES if "console" in r.doors and "panel" in r.doors
           and policy.server_id_of(r.pattern.pattern.replace("[^/]+", "s", 1).lstrip("^"))]
-check("eight of a server's own routes are at the console as well as the panel: power, "
-      "numbers, console, logs, a command (and the same eight at support, under a grant)",
+check("a server's own routes at the console as well as the panel are the ones listed: "
+      "power, numbers, console, files, settings and players (also at support, under a "
+      "grant), then mods and plugins, the jar, the world, schedules and backups",
       sorted((r.method, r.pattern.pattern) for r in shared) == sorted(SHARED)
-      and all(r.doors == frozenset({"panel", "console", "support"}) for r in shared),
+      and all(r.doors == frozenset({"panel", "console", "support"})
+              for r in shared if (r.method, r.pattern.pattern) in WITH_SUPPORT)
+      and all(r.doors == frozenset({"panel", "console"})
+              for r in shared if (r.method, r.pattern.pattern) in CUSTOMER_TOO),
       f"{[(r.method, r.pattern.pattern, sorted(r.doors)) for r in shared]}")
+catalogue = [r for r in policy.RULES if r.doors == frozenset({"panel", "console"})
+             and (r.method, r.pattern.pattern) not in SHARED]
+check("...and the catalogue, player look-ups and the cron preview: for any signed-in "
+      "account, about no server",
+      sorted((r.method, r.pattern.pattern) for r in catalogue) == sorted(CATALOGUE)
+      and all(r.permission == policy.ANY and not r.scoped for r in catalogue),
+      f"{[(r.method, r.pattern.pattern) for r in catalogue]}")
+check("...but not a link straight to the machine, the upload that spools to disk, the "
+      "house's world reset, the mod whitelist, the client scan or the old backups",
+      all(policy.required(m, p, "console")[0] == policy.DENY for m, p in (
+          ("POST", "/api/instances/s/files/transfer"), ("POST", "/api/instances/s/files/upload"),
+          ("POST", "/api/instances/s/worlds/reset"), ("GET", "/api/whitelist"),
+          ("POST", "/api/whitelist"), ("POST", "/api/instances/s/client-scan"),
+          ("POST", "/api/instances/s/mods/blocked"), ("GET", "/api/instances/s/backups"),
+          ("POST", "/api/instances/s/backups"), ("POST", "/api/instances/s/memory"),
+          ("POST", "/api/instances/s/port"), ("POST", "/api/instances/s/switch-pack-version"),
+          ("GET", "/api/instances/s/voicechat"), ("GET", "/api/instances"),
+          ("POST", "/api/provision/server"), ("POST", "/api/install/modpack"),
+          ("GET", "/api/browse/modpacks"), ("POST", "/api/roulette/roll"))))
 from app import auth as _auth  # noqa: E402
 check("...each about one server, and behind a permission a customer can hold",
       all(r.scoped and r.permission in _auth.CUSTOMER_PERMISSIONS for r in shared),
@@ -485,10 +550,10 @@ check("...so the split cannot be read or set from the panel, the console or home
           for d in ("panel", "console", "home", "dash", "support")))
 console_rules = [r for r in policy.RULES if "console" in r.doors]
 check("everything the console can call is signing in, a customer's account and own "
-      "things, those eight, liveness, or the notice address",
+      "things, the server routes listed, the catalogue, liveness, or the notice address",
       all(r.pattern.pattern.startswith(("^/api/auth/", "^/api/account/", "^/api/console/",
                                         "^/api/healthz"))
-          or (r.method, r.pattern.pattern) in SHARED + [("POST", NOTICE)]
+          or (r.method, r.pattern.pattern) in SHARED + CATALOGUE + [("POST", NOTICE)]
           for r in console_rules),
       f"{len(console_rules)} rules at the console")
 check("...and the notice address is the console's only: a POST, there, and nothing at "
@@ -542,18 +607,35 @@ check("no node, agent, fleet, install, upload, job or export route is loaded the
       ", ".join(api(public))[:300])
 OPENED = sorted({f"/api/instances/{{server_id}}/{tail}" for tail in (
     "action/{action}", "stats", "console", "console/socket", "console/stream",
-    "console/ws", "logs", "command")})
-check("of a server's routes, only the eight the console shares are loaded there: no "
-      "list of servers, no files, no delete",
+    "console/ws", "logs", "command", "files", "files/read", "files/download",
+    "files/search", "files/usage", "files/write", "files/create", "files/delete",
+    "files/rename", "files/extract", "files/upload-stream", "files/move", "files/compress",
+    "configs", "configs/read", "configs/write", "properties", "players", "players/action",
+    "players/bulk", "players/note", "players/whitelist-mode", "jar", "jar/update", "worlds",
+    "mods", "mods/updates", "mods/installed", "mods/dependencies", "mods/icons",
+    "mods/identify", "mods/resolve", "mods/add", "mods/toggle", "mods/bulk-toggle",
+    "mods/delete", "plugins/add", "plugins/resolve", "plugins/audit", "schedules",
+    "schedules/preset", "schedules/{schedule_id}", "schedules/{schedule_id}/run",
+    "worldbackups", "worldbackups/settings", "worldbackups/{snapshot_id}",
+    "worldbackups/{snapshot_id}/restore", "worldbackups/{snapshot_id}/download")})
+CATALOGUE_PATHS = ["/api/browse/mods", "/api/browse/plugins",
+                   "/api/mods/{source}/{project_id}/versions",
+                   "/api/mods/{source}/{project_id}/detail",
+                   "/api/plugins/{project_id}/versions", "/api/plugins/meta",
+                   "/api/plugins/starter", "/api/players/lookup", "/api/schedules/preview"]
+check("of a server's routes, only the ones the console shares are loaded there: no "
+      "list of servers, no delete, no resize, no machine link",
       sorted({p for p in api(public) if p.startswith("/api/instances")}) == OPENED,
       ", ".join(p for p in api(public) if p.startswith("/api/instances")))
 check("first-run setup is not reachable from the public process",
       "/api/auth/setup" not in api(public))
-check("what is left there is signing in, a customer's account and own things, those "
-      "eight, liveness, the status page, the home page's own and the notice address",
+check("what is left there is signing in, a customer's account and own things, the "
+      "server routes it shares, the catalogue, liveness, the status page, the home "
+      "page's own and the notice address",
       all(p.startswith(("/api/auth/", "/api/account/", "/api/console/", "/api/healthz",
                         "/api/status", "/api/home/legal/"))
-          or p in OPENED + ["/api/hooks/stripe/{mode}", "/api/home", "/api/home/report"]
+          or p in OPENED + CATALOGUE_PATHS + ["/api/hooks/stripe/{mode}", "/api/home",
+                                              "/api/home/report"]
           for p in api(public)),
       ", ".join(api(public)))
 check("every route in each process is one the pruning can read: none is hidden inside "

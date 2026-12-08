@@ -416,10 +416,15 @@ async function csrfToken() {
   return csrf;
 }
 
-async function request(method, path, { body, form, signal, raw } = {}, again = false) {
+async function request(method, path, { body, form, blob, signal, raw } = {}, again = false) {
   const opts = { method, signal, headers: {} };
   if (form) {
     opts.body = form;
+  } else if (blob) {
+    // A file as the request's own body, not a form: the console's upload,
+    // which the server passes on to the machine as it arrives.
+    opts.headers['Content-Type'] = 'application/octet-stream';
+    opts.body = blob;
   } else if (body !== undefined) {
     opts.headers['Content-Type'] = 'application/json';
     opts.body = JSON.stringify(body);
@@ -458,7 +463,7 @@ async function request(method, path, { body, form, signal, raw } = {}, again = f
       // The session changed under this tab (signed in again in another
       // one). Ask for the token that goes with it and send the request once more.
       csrf = null;
-      return request(method, path, { body, form, signal, raw }, true);
+      return request(method, path, { body, form, blob, signal, raw }, true);
     }
     const detail = data && (data.detail || data.error || data.message);
     throw new ApiError(
@@ -475,6 +480,7 @@ export const api = {
   patch: (p, body, o) => request('PATCH', p, { ...o, body: body ?? {} }),
   del: (p, o) => request('DELETE', p, o),
   upload: (p, form, o) => request('POST', p, { ...o, form }),
+  send: (p, blob, o) => request('POST', p, { ...o, blob }),
   raw: (p, o) => request('GET', p, { ...o, raw: true }),
 };
 

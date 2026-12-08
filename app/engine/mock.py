@@ -513,6 +513,13 @@ class MockEngine:
                           src: Any) -> None:
         self._put(server_id, location, filename, Path(src).read_bytes())
 
+    async def upload_stream(self, server_id: str, location: str, filename: str,
+                            chunks: Any) -> None:
+        data = bytearray()
+        async for chunk in chunks:
+            data += chunk
+        self._put(server_id, location, filename, bytes(data))
+
     async def extract(self, server_id: str, rel_zip_path: str) -> None:
         parent_parts = _clean(rel_zip_path)[:-1]
         data = (await self.download_file(server_id, rel_zip_path))

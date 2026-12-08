@@ -97,6 +97,13 @@ async def start_over(job: Job, server_id: str, **params) -> dict:
     return await _with_voice(job, (result or {}).get("server_id"), result)
 
 
+@task("change_version")
+async def change_version(job: Job, server_id: str, **params) -> dict:
+    """A customer's server, another loader or Minecraft version in place."""
+    from app import provision
+    return await provision.change_version(job, server_id, **params)
+
+
 @task("reinstall_loader")
 async def reinstall_loader(job: Job, server_id: str) -> dict:
     from app import provision

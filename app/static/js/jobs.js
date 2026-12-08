@@ -230,6 +230,7 @@ export function follow(jobId, { title, onEnd, onFrame, quiet, kind } = {}) {
    dropped connection made a twenty-minute install look like it had just
    started with nothing to show for itself. */
 function openStream(record) {
+  if (askedAt) return openPoll(record);
   const es = new EventSource(`/api/jobs/${record.id}/events`);
   record.source = es;
 
@@ -273,6 +274,48 @@ function openStream(record) {
       });
   };
   return es;
+}
+
+/* The console has no stream of a job: a customer's job is asked about one
+   question at a time, and answers without its log (app/main.py
+   `_customer_job`). There, a job is asked about every second and a half
+   until it ends. */
+let askedAt = null;
+
+export function followJobsAt(base) { askedAt = base; }
+
+const POLL_MS = 1500;
+
+function openPoll(record) {
+  let stopped = false;
+  record.source = { close: () => { stopped = true; } };
+  const ask = () => {
+    if (stopped || !live.has(record.id)) return;
+    api.get(`${askedAt}/${encodeURIComponent(record.id)}`).then((snap) => {
+      if (stopped) return;
+      const status = snap.status === 'failed' ? 'error'
+        : snap.status === 'pending' ? 'running' : snap.status;
+      const frame = { ...snap, status };
+      applyFrame(record, frame);
+      render();
+      paintTray();
+      record.handlers.onFrame.forEach((fn) => {
+        try { fn(frame, record); } catch { /* a view that has gone */ }
+      });
+      if (['done', 'error', 'cancelled'].includes(status)) finish(record, frame);
+      else setTimeout(ask, POLL_MS);
+    }).catch((e) => {
+      if (stopped) return;
+      if (e?.status === 404 || e?.status === 401) {
+        finish(record, { status: 'error', error: 'This could not be followed any more. '
+          + 'Reload the page to see how it ended.' });
+        return;
+      }
+      setTimeout(ask, POLL_MS * 3);
+    });
+  };
+  setTimeout(ask, POLL_MS / 2);
+  return record.source;
 }
 
 function applyFrame(record, frame) {

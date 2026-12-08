@@ -37,9 +37,16 @@ export async function render(ctx) {
   const host = h('div');
   mount(node, worldHost, host);
   let data = null;
-  const canMake = may('backups.make', ctx.id);
-  const canRestore = may('backups.restore', ctx.id);
-  const canReset = may('server.delete', ctx.id);
+  const can = (p) => (ctx.may ? ctx.may(p) : may(p, ctx.id));
+  const canMake = can('backups.make');
+  const canRestore = can('backups.restore');
+  // At the console a customer resets their own world through the console's
+  // own route (it needs no permission to delete a server).
+  const canReset = ctx.customer ? can('backups.restore') : may('server.delete', ctx.id);
+  const resetPath = ctx.customer
+    ? `/api/console/servers/${encodeURIComponent(ctx.id)}/worlds/reset`
+    : `/api/instances/${ctx.id}/worlds/reset`;
+  const schedulesLink = ctx.link ? ctx.link('schedules') : `#/i/${ctx.id}/schedules`;
 
   /* --- the world -------------------------------------------- */
   let world = null;
@@ -61,6 +68,9 @@ export async function render(ctx) {
   }
 
   const whole = () => picked.has('overworld') || picked.has('all');
+  // How many backups the plan keeps (a sold server's), or undefined.
+  const slots = () => data?.settings?.slots;
+  const noSlots = () => slots() === 0;
 
   function paintWorld() {
     const parts = world.parts || [];
@@ -78,7 +88,8 @@ export async function render(ctx) {
           'aria-label': 'Seed', oninput: (e) => { seedText = e.target.value; },
           style: { maxWidth: '280px', marginTop: '8px' },
         }) : null),
-      toggle('Back the world up first', backupFirst, (v) => { backupFirst = v; },
+      noSlots() ? h('p.muted', 'Your plan keeps no backups, so none is taken first.')
+        : toggle('Back the world up first', backupFirst, (v) => { backupFirst = v; },
         { help: 'Strongly advised. The backup is kept with the others below, so a '
           + 'reset can be undone with Restore.' }),
       h('div.btnrow', { style: { marginTop: '10px' } },
@@ -147,16 +158,16 @@ export async function render(ctx) {
         + ' the next time the server starts.'
         + (whole() ? ' Every player starts again from nothing: inventories, '
           + 'advancements and homes are part of the Overworld.' : ''),
-      detail: backupFirst ? 'A backup is taken first, and kept with the others.'
+      detail: backupFirst && !noSlots() ? 'A backup is taken first, and kept with the others.'
         : 'No backup is taken. There is no undo.',
       confirmLabel: 'Start it over', danger: true, art: 'vanish',
-      requireText: backupFirst ? undefined : 'RESET',
+      requireText: backupFirst && !noSlots() ? undefined : 'RESET',
     });
     if (!ok) return;
-    const body = { parts: [...picked], backup: backupFirst };
+    const body = { parts: [...picked], backup: backupFirst && !noSlots() };
     if (whole() && seedMode === 'new') body.new_seed = true;
     if (whole() && seedMode === 'set') body.seed = seedText.trim();
-    run(`/api/instances/${ctx.id}/worlds/reset`, body, {
+    run(resetPath, body, {
       title: `Start ${what} over on ${ctx.name}`,
       onEnd: (rec) => {
         if (rec.status !== 'done') return;
@@ -192,13 +203,19 @@ export async function render(ctx) {
           ? `${snaps.length} kept · ${data.store_human || '—'} on disk, unchanged files stored once`
           : 'none yet'),
         h('div.grow'),
-        h('button.btn.sm.primary', { onclick: take, disabled: !canMake },
+        h('button.btn.sm.primary', { onclick: take, disabled: !canMake || noSlots() },
           hl(), icon('save', 13), h('span', 'Back up now')),
         h('button.btn.icon.sm.ghost', { 'aria-label': 'Reload', onclick: () => load() },
           icon('refresh', 14))),
 
       (data.running || []).length ? h('div.note.info',
         h('b', 'A backup is being taken'), 'It shows here when it finishes.') : null,
+      slots() === undefined ? null : h(`div.note${noSlots() ? '.warn' : ''}.wb-slots`,
+        noSlots() ? h('b', 'Your plan keeps no backups')
+          : h('b', `Your plan keeps up to ${slots()} backups`),
+        noSlots() ? 'Download the world from Files to keep a copy of your own.'
+          : 'When there are more, the oldest goes. Restoring keeps the backup you restore '
+            + 'and the copy taken just before it.'),
 
       h('div.wb-grid',
         h('div',
@@ -207,9 +224,9 @@ export async function render(ctx) {
               'Take one now, or let a schedule take them for you -- Schedules has a '
               + '"back up every few hours" preset. One is also taken by itself before '
               + 'anything risky, like switching the pack version.',
-              h('button.btn.primary', { onclick: take, disabled: !canMake }, hl(),
+              h('button.btn.primary', { onclick: take, disabled: !canMake || noSlots() }, hl(),
                 h('span', 'Back up now')),
-              h('a.btn', { href: `#/i/${ctx.id}/schedules` }, hl(), h('span', 'Schedule them')))
+              h('a.btn', { href: schedulesLink }, hl(), h('span', 'Schedule them')))
             : h('ol.rope-line', ...snaps.map((s, i) => tag(s, i === 0)))),
         settingsCard(st)));
   }
@@ -245,13 +262,13 @@ export async function render(ctx) {
   }
 
   function settingsCard(st) {
-    const keep = h('input.inp', { type: 'number', min: 1, max: 500, value: st.keep ?? 8,
-      'aria-label': 'Backups to keep' });
+    const keep = h('input.inp', { type: 'number', min: 1, max: st.slots || 500,
+      value: st.keep ?? 8, 'aria-label': 'Backups to keep' });
     const exclude = h('input.inp', { type: 'text', value: (st.exclude || []).join(', '),
       placeholder: 'dynmap, bluemap/web', 'aria-label': 'Folders to leave out' });
     let compress = !!st.compress;
     let beforeRisky = st.before_risky !== false;
-    const save = h('button.btn.sm', { disabled: !canMake, onclick: async () => {
+    const save = h('button.btn.sm', { disabled: !canMake || st.slots === 0, onclick: async () => {
       save.classList.add('busy');
       try {
         await api.post(`/api/instances/${ctx.id}/worldbackups/settings`, {
@@ -265,7 +282,9 @@ export async function render(ctx) {
     return h('aside.panel.wb-settings',
       h('header', icon('gear', 15), h('h3', 'How backups are kept')),
       h('div.pad',
-        field('Keep the newest', keep, 'Older ones go when a new one is taken.'),
+        field('Keep the newest', keep, st.slots
+          ? `Up to ${st.slots} on your plan. Older ones go when a new one is taken.`
+          : 'Older ones go when a new one is taken.'),
         field('Leave out these folders', exclude,
           'Comma-separated, inside the server folder. Logs, crash reports and caches '
           + 'are always left out.'),

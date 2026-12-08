@@ -4,8 +4,10 @@
    Everything a customer sees is here: asking for an account, the
    page an emailed link opens, signing in, and then their servers
    and nothing else. It talks to /api/account/*, /api/console/*,
-   the sign-in routes, and the eight per-server routes the console
-   door opens (power, live numbers, the console itself). Billing
+   the sign-in routes, and the per-server routes the console door
+   opens (power, live numbers, the console itself, and the server's
+   tools in views/console/server.js: files, settings, players, mods
+   and plugins, the world and its backups, schedules). Billing
    (views/console/billing.js), ordering (views/console/order.js) and
    support (views/console/support.js)
    are screens of their own.
@@ -23,13 +25,16 @@
 
 import {
   h, hl, mount, icon, api, toast, toastError, modal, field, pill, seal, bar,
-  mascot, copyText, ago, duration, confirmDialog,
+  mascot, copyText, ago, duration, confirmDialog, loadingFox,
 } from '../core.js';
 import { session, refreshSession, logout, gateFrame } from '../auth.js';
 import { noticeBanner } from '../notices.js';
 import { paintLate, keptNote, billingView } from './console/billing.js';
 import { rememberPlan, chosenPlan } from './plans.js';
 import { personCheck as askPerson, widgetLoaded } from '../person.js';
+import {
+  serverTabs, toolsCtx, openTab, heldNote, readOnlyNote,
+} from './console/server.js';
 
 let host = null;
 let options = { signup: false, reset: false, turnstile: null, brand: 'BlessForge' };
@@ -112,12 +117,13 @@ async function route() {
   if (link) { await linkScreen(link); return; }
   takeReturn();
   if (!session.authenticated) { gate(signInForm); return; }
-  const [where, id] = location.hash.replace(/^#\/?/, '').split('/');
+  const [where, id, sub] = location.hash.replace(/^#\/?/, '').split('/');
   // Signed in (or just made an account) with a plan chosen on the home
   // page: its order page, once (it forgets the plan when it opens).
   if (!where && chosenPlan()) { go('#/order'); return; }
   if (where === 'server' && id) {
-    await shell('servers', (el) => serverView(el, decodeURIComponent(id)));
+    await shell('servers', (el) => serverView(el, decodeURIComponent(id),
+      sub ? decodeURIComponent(sub) : 'overview'));
   } else if (where === 'order') {
     await shell('order', orderScreen(id ? decodeURIComponent(id) : ''));
   } else if (where === 'bring' && id) {
@@ -980,12 +986,13 @@ function memoryLine(stats, server) {
   return parts.join(' · ');
 }
 
-async function serverView(el, id) {
+async function serverView(el, id, tab = 'overview') {
   let timer = null;
   let gone = false;
   let pane = null;
+  let tool = null;
   let server = null;
-  leave = () => { gone = true; clearTimeout(timer); pane?.dispose(); };
+  leave = () => { gone = true; clearTimeout(timer); pane?.dispose(); tool?.dispose?.(); };
 
   const path = `/api/console/servers/${encodeURIComponent(id)}`;
   try {
@@ -1011,6 +1018,16 @@ async function serverView(el, id) {
       : paintLate(late, { server: id, after: soon }));
   const tiles = h('div.kpis');
   const paneBox = h('div.con-pane');
+  const tabsBox = h('nav.con-servertabs', { 'aria-label': 'This server' });
+  const toolBox = h('div.con-toolbox');
+  const ctx = toolsCtx(server, {
+    go,
+    reload: async () => {
+      server = (await api.get(path)).server;
+      ctx.server = server;
+      paintHead();
+    },
+  });
 
   function paintHead() {
     const state = server.installing ? 'installing' : server.state;
@@ -1049,6 +1066,7 @@ async function serverView(el, id) {
       const was = server.state;
       const held = `${!!server.suspended}${!!server.stopped_by_us}`;
       server = fresh;
+      ctx.server = fresh;
       paintHead();
       paintTiles(stats);
       if (held !== `${!!server.suspended}${!!server.stopped_by_us}`) owed();
@@ -1065,13 +1083,25 @@ async function serverView(el, id) {
     timer = setTimeout(tick, 900);
   }
 
+  // The tabs: a tab whose permission the customer lacks is not drawn; the
+  // server's tools wait while it is being made, and stay shut while it is
+  // stopped by us (views/console/server.js).
+  const tabs = serverTabs(server).filter((t) => !t.needs || may(t.needs));
+  const open = tabs.find((t) => t.key === tab) || tabs[0];
+  mount(tabsBox, ...tabs.map((t) => h('a.con-tab', {
+    href: `#/server/${encodeURIComponent(id)}${t.key === 'overview' ? '' : `/${t.key}`}`,
+    'aria-current': t === open ? 'page' : null,
+  }, icon(t.icon, 14), h('span', t.label))));
+
+  const overview = open.key === 'overview';
   mount(el,
     h('a.con-back', { href: '#/' }, icon('arrowLeft', 14), h('span', 'Your servers')),
-    head, late, news, tiles,
-    h('div.panel',
+    head, late, news, tabsBox,
+    overview ? tiles : null,
+    overview ? h('div.panel',
       h('header', icon('terminal', 15), h('h3', 'Console')),
-      h('div.pad', paneBox)),
-    h('div.panel',
+      h('div.pad', paneBox)) : null,
+    overview ? h('div.panel',
       h('header', icon('chat', 15), h('h3', 'Support')),
       h('div.pad',
         h('p.con-line', 'Something wrong, or not sure how to do something? Ask us. If you '
@@ -1081,24 +1111,41 @@ async function serverView(el, id) {
           h('a.btn.sm', { href: `#/support/new/${encodeURIComponent(id)}` },
             hl(), icon('chat', 14), h('span', 'Ask support')),
           h('a.btn.ghost.sm', { href: '#/support/log' },
-            hl(), icon('log', 14), h('span', 'What support did'))))),
-    // Starting over needs the room a kept server no longer has, and is not
-    // for a server we stopped after a report.
-    server.kept_until || server.stopped_by_us ? null : h('div.panel.con-danger',
-      h('header', icon('alert', 15), h('h3', 'Start over')),
-      h('div.pad',
-        h('p.con-line', 'Delete this server and everything in it, and make a new, empty '
-          + 'one in its place. Stop the server first.'),
-        h('div.btnrow',
-          h('button.btn.danger.sm', {
-            onclick: () => startOverForm(server, () => {
-              toast('Starting over. The new server appears on your servers page.', 'ok');
-              go('#/');
-            }),
-          }, hl(), icon('trash', 14), h('span', 'Start over…'))))));
+            hl(), icon('log', 14), h('span', 'What support did'))))) : null,
+    overview ? null : toolBox);
   paintHead();
   paintTiles(null);
   owed();
+
+  if (!overview) {
+    if (open.tools && server.stopped_by_us) {
+      mount(toolBox, heldNote());
+    } else if (open.tools && server.installing) {
+      mount(toolBox, h('p.muted', 'This opens once the server has been made.'));
+    } else {
+      mount(toolBox, loadingFox('Opening'));
+      try {
+        tool = await openTab(open.key, ctx, {
+          server, catalogue, kindPicker,
+          // Starting over needs the room a kept server no longer has, and is
+          // not for a server we stopped after a report.
+          startOver: () => startOverForm(server, () => {
+            toast('Starting over. The new server appears on your servers page.', 'ok');
+            go('#/');
+          }),
+          after: () => ctx.reload().catch(() => {}),
+        });
+      } catch (e) {
+        if (gone) return;
+        mount(toolBox, h('div.note.bad', e?.message || 'That could not be opened.'));
+        tool = null;
+      }
+      if (gone) { tool?.dispose?.(); return; }
+      if (tool) mount(toolBox, open.tools && ctx.readOnly ? readOnlyNote() : null, tool.node);
+    }
+    await tick();
+    return;
+  }
 
   if (may('console.read') && !server.installing) {
     const { render } = await import('./tab-console.js');

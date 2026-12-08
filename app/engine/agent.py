@@ -541,6 +541,14 @@ class AgentEngine:
                          params={"path": self._target(location, filename)},
                          content=body(), timeout=3600)
 
+    async def upload_stream(self, server_id: str, location: str, filename: str,
+                            chunks: Any) -> None:
+        """Straight through to the node as the bytes arrive: nothing is
+        spooled here (the public process's disk is memory)."""
+        await self._call("PUT", f"/v1/servers/{server_id}/files/raw",
+                         params={"path": self._target(location, filename)},
+                         content=chunks, timeout=3600)
+
     async def extract(self, server_id: str, rel_zip_path: str) -> None:
         await self._call("POST", f"/v1/servers/{server_id}/files/extract",
                          json={"path": rel_zip_path}, timeout=3600)

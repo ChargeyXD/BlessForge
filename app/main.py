@@ -62,6 +62,7 @@ from app import (
     planchange,
     refunds,
     roulette,
+    selfserve,
     settings as bizsettings,
     specs,
     staffalerts,
@@ -1177,7 +1178,7 @@ async def toggle_mod(server_id: str, body: dict = Body(...)) -> dict:
 
 
 @app.post("/api/instances/{server_id}/mods/bulk-toggle")
-async def bulk_toggle(server_id: str, body: dict = Body(...)) -> dict:
+async def bulk_toggle(server_id: str, request: Request, body: dict = Body(...)) -> dict:
     _text_fields(body, "directory", lists=("files",))
     files = body.get("files") or []
     enabled = bool(body.get("enabled", False))
@@ -1185,7 +1186,7 @@ async def bulk_toggle(server_id: str, body: dict = Body(...)) -> dict:
     # a snapshot is a list of names -- so take one before, not after. A single
     # toggle is its own undo (toggle it again) and is not worth a snapshot.
     snap = None
-    if len(files) > 1:
+    if len(files) > 1 and _keeps_undo(request):
         snap = await backups.snapshot(
             server_id,
             f"before {'enabling' if enabled else 'disabling'} {len(files)} mods")
@@ -1238,8 +1239,24 @@ async def bring_blocked(server_id: str, request: Request,
 
 
 @app.post("/api/instances/{server_id}/mods/add")
-async def add_mod(server_id: str, body: dict = Body(...)) -> dict:
-    """Install a mod. By default its required dependencies come too."""
+async def add_mod(server_id: str, request: Request, body: dict = Body(...)) -> dict:
+    """Install a mod. By default its required dependencies come too.
+
+    At the console always as a job: a jar is downloaded whole before it is
+    written to the machine, and that belongs on the worker, not in the
+    public process."""
+    _text_fields(body, "source", "directory", "replace_file", "name")
+    if "project_id" not in body:
+        raise HTTPException(400, "project_id is missing.")
+    if _door(request) == surfaces.CONSOLE and not body.get("with_dependencies", True):
+        job = registry.create("add_mod", f"Install {body.get('name') or 'mod'}",
+                              server_id=server_id)
+        await registry.submit(job, "add_mod", server_id=server_id, **dict(
+            source=body.get("source", "curseforge"), project_id=body["project_id"],
+            file_id=body.get("file_id"), directory=body.get("directory", "mods"),
+            replace_file=body.get("replace_file"), include_dependencies=False,
+            skip_projects=[]))
+        return {"job_id": job.id}
     if body.get("with_dependencies", True):
         job = registry.create("add_mod", f"Install {body.get('name') or 'mod'}",
                               server_id=server_id)
@@ -2734,6 +2751,14 @@ async def list_world_backups(server_id: str) -> dict:
 async def take_world_backup(server_id: str, request: Request,
                             body: dict = Body(default={})) -> dict:
     """Back the world up now (a running server saves first). A job."""
+    from app import worldbackups
+    try:
+        if worldbackups.settings_of(await engine.get_server(server_id)).get("slots") == 0:
+            raise HTTPException(409, worldbackups.NO_SLOTS)
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise _err(e)
     job = await _job_for("world_backup", "Back up the world", server_id)
     await registry.submit(job, "world_backup", server_id=server_id,
                           reason=str((body or {}).get("reason") or "")[:200])
@@ -3960,8 +3985,15 @@ async def files_read(server_id: str, path: str = Query(...)) -> dict:
         raise _err(e)
 
 
+def _keeps_undo(request: Request) -> bool:
+    """Whether this process keeps undo copies (app/backups.py) for a change.
+    Not at the console: the public process's disk is memory, and a customer's
+    undo is their world backups."""
+    return _door(request) != surfaces.CONSOLE
+
+
 @app.post("/api/instances/{server_id}/files/write")
-async def files_write(server_id: str, body: dict = Body(...)) -> dict:
+async def files_write(server_id: str, request: Request, body: dict = Body(...)) -> dict:
     _text_fields(body, "path", "content")
     path = body.get("path") or ""
     try:
@@ -3969,10 +4001,11 @@ async def files_write(server_id: str, body: dict = Body(...)) -> dict:
         # back, so they are kept before they are replaced.
         snap = None
         try:
-            before = await files.read_text(server_id, path)
-            snap = await backups.snapshot(
-                server_id, f"before editing {path}",
-                files={path: (before.get("content") or "").encode()})
+            if _keeps_undo(request):
+                before = await files.read_text(server_id, path)
+                snap = await backups.snapshot(
+                    server_id, f"before editing {path}",
+                    files={path: (before.get("content") or "").encode()})
         except Exception:
             pass
         result = await files.write_text(
@@ -4011,14 +4044,14 @@ async def files_rename(server_id: str, body: dict = Body(...)) -> dict:
 
 
 @app.post("/api/instances/{server_id}/files/delete")
-async def files_delete(server_id: str, body: dict = Body(...)) -> dict:
+async def files_delete(server_id: str, request: Request, body: dict = Body(...)) -> dict:
     _text_fields(body, "path", lists=("paths",))
     paths = body.get("paths") or ([body["path"]] if body.get("path") else [])
     try:
         # A delete is the one file operation with no undo, so the server's
         # mod state is snapshotted first whenever more than one thing is
         # going.
-        if len(paths) > 1:
+        if len(paths) > 1 and _keeps_undo(request):
             try:
                 await backups.snapshot(server_id,
                                        f"before deleting {len(paths)} files")
@@ -4057,6 +4090,55 @@ async def files_upload(server_id: str, folder: str = Query("."),
         raise _err(e)
     finally:
         await file.close()
+
+
+@app.post("/api/instances/{server_id}/files/upload-stream")
+async def files_upload_stream(server_id: str, request: Request, folder: str = Query("."),
+                              name: str = Query(...)) -> dict:
+    """An upload as the request's own body (not a form), written to the node
+    as it arrives: nothing is held here but the chunk in hand. The console's
+    upload: its process has no disk to spool a form's file to."""
+    user = request.state.user
+    declared = request.headers.get("content-length", "")
+    if declared.isascii() and declared.isdigit() and int(declared) > files.MAX_UPLOAD_BYTES:
+        raise HTTPException(413, f"that file is larger than the "
+                                 f"{files.MAX_UPLOAD_BYTES // 1024 ** 2} MB upload limit")
+    async with selfserve.Uploading(user["username"]) as room:
+        if not room:
+            raise HTTPException(429, "Wait for your other uploads to finish first.")
+        try:
+            return await files.upload_direct(server_id, folder, name, request.stream())
+        except files.FileError as e:
+            raise HTTPException(400, str(e))
+        except Exception as e:
+            raise _err(e)
+
+
+@app.post("/api/instances/{server_id}/files/move")
+async def files_move(server_id: str, body: dict = Body(...)) -> dict:
+    """{paths, dest}: into another folder of the server."""
+    _text_fields(body, "dest", lists=("paths",))
+    try:
+        return await files.move(server_id, body.get("paths") or [], body.get("dest") or ".",
+                                allow_world=bool(body.get("allow_world")))
+    except files.FileError as e:
+        raise HTTPException(400, str(e))
+    except Exception as e:
+        raise _err(e)
+
+
+@app.post("/api/instances/{server_id}/files/compress")
+async def files_compress(server_id: str, body: dict = Body(...)) -> dict:
+    """{paths, name, folder}: one .zip of them, made on the machine."""
+    _text_fields(body, "name", "folder", lists=("paths",))
+    try:
+        return await files.compress(server_id, body.get("paths") or [],
+                                    body.get("name") or "archive.zip",
+                                    body.get("folder") or ".")
+    except files.FileError as e:
+        raise HTTPException(400, str(e))
+    except Exception as e:
+        raise _err(e)
 
 
 @app.get("/api/instances/{server_id}/files/download")
@@ -4259,6 +4341,7 @@ async def plugins_starter(family: str = "paper",
 @app.post("/api/instances/{server_id}/plugins/resolve")
 async def plugins_resolve(server_id: str, body: dict = Body(...)) -> dict:
     """Preview what installing a plugin would pull in, before committing."""
+    _text_fields(body, "project_id", "family", "game_version")
     try:
         listing = await modmgr.list_mods(server_id, "plugins")
         installed = {m["file"].lower() for m in listing.get("mods", [])}
@@ -4836,6 +4919,14 @@ async def _guarded(request: Request, call_next, door: str, method: str,
             # learning that it is there.
             return JSONResponse({"detail": "Not found."}, status_code=404)
 
+    if door == surfaces.CONSOLE:
+        # A customer's own server, past power and the console itself: what its
+        # state leaves open, and what is counted (app/selfserve.py).
+        refused = (await selfserve.refusal(method, path, walled) if walled else None) \
+            or await selfserve.limited(method, path, user, walled)
+        if refused is not None:
+            return JSONResponse(refused[1], status_code=refused[0])
+
     request.state.user = user
     auth.audit_actor.set(user["username"])
     told = await _told(request, method) if acting else {}
@@ -4944,6 +5035,12 @@ _ACTION_NAMES = [
     (re.compile(r"^/api/instances/[^/]+/backups/[^/]+/restore"), "backups.restore"),
     (re.compile(r"^/api/instances/[^/]+/backups"), "backups.create"),
     (re.compile(r"^/api/instances/[^/]+/configs/write"), "config.write"),
+    # These routes write their own, clearer line (backup.world, schedule.create,
+    # server.jar_update...); the guard's is only the request.
+    (re.compile(r"^/api/instances/[^/]+/worldbackups/settings"), "backup.settings"),
+    (re.compile(r"^/api/instances/[^/]+/worldbackups"), "worldbackups.request"),
+    (re.compile(r"^/api/instances/[^/]+/schedules"), "schedules.request"),
+    (re.compile(r"^/api/instances/[^/]+/jar/"), "jar.request"),
     (re.compile(r"^/api/instances/[^/]+/properties"), "config.properties"),
     (re.compile(r"^/api/instances/[^/]+/optimize"), "tune.apply"),
     (re.compile(r"^/api/instances/[^/]+/fix/([\w-]+)"), "fix.{0}"),
@@ -5430,12 +5527,28 @@ async def _own_servers(user: dict, live: bool = False) -> list[dict]:
             "stopped_why": r.held_why if r.held_at is not None else "",
             # Its subscription is over: it is kept, stopped, until this date,
             # and an order can bring it back.
-            "kept_until": db.epoch(r.kept_until) if r.shelved_at is not None else None}
+            "kept_until": db.epoch(r.kept_until) if r.shelved_at is not None else None,
+            # What its plan holds it to besides memory, for the server's page
+            # (app/allowances.py `server_limits`); nothing for room sized by hand.
+            "plan": _plan_facts(r.limits)}
            for r in rows]
     if live and out:
         states = await asyncio.gather(*(_own_state(x["server_id"]) for x in out))
         for x, state in zip(out, states):
             x.update(state)
+    return out
+
+
+def _plan_facts(limits: dict | None) -> dict:
+    """Disk, backups kept and CPU from a sold server's limits, as numbers."""
+    from app import worldbackups
+    limits = limits if isinstance(limits, dict) else {}
+    out = {}
+    for key in ("disk_gb", "cpu_pct"):
+        value = limits.get(key)
+        if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+            out[key] = value
+    out["backup_slots"] = worldbackups.slots_of({"kind": wall.SOLD, "limits": limits})
     return out
 
 
@@ -5482,6 +5595,125 @@ async def console_server(server_id: str, request: Request) -> Response:
     mine.update(await _own_state(server_id))
     mine["may"] = sorted(auth.effective_permissions(user, server_id))
     return JSONResponse({"server": mine}, headers={"Cache-Control": "no-store"})
+
+
+async def _own_server(request: Request, server_id: str, *, changing: bool = True) -> dict:
+    """One of the caller's own sold servers, as the console's routes need
+    it, or "not found". `changing`: refused (409) when its state leaves
+    nothing to change (app/selfserve.py)."""
+    user = _customer(request)
+    mine = next((x for x in await _own_servers(user) if x["server_id"] == server_id), None)
+    if mine is None:
+        raise HTTPException(404, "Not found.")
+    if changing:
+        refused = await selfserve.refusal("POST", f"/api/instances/{server_id}/x", server_id)
+        if refused is not None:
+            raise HTTPException(refused[0], refused[1]["detail"])
+    return mine
+
+
+@app.post("/api/console/servers/{server_id}/name")
+async def console_rename(server_id: str, request: Request, body: dict = Body(...)) -> dict:
+    """A new name for one of the caller's servers. Only its name: where it is,
+    its address and its size stay as they are."""
+    mine = await _own_server(request, server_id)
+    try:
+        name = selfserve.clean_name(body.get("name"))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if name != mine["name"]:
+        try:
+            await engine.update_server(server_id, {"server_name": name})
+        except Exception:       # noqa: BLE001 -- the machine is told at the next start
+            await selfserve.set_name(server_id, name)
+        await auth.audit(actor=request.state.user["username"], action="console.rename",
+                         server_id=server_id, detail=name, ip=_client_ip(request))
+    return {"name": name}
+
+
+@app.get("/api/console/servers/{server_id}/activity")
+async def console_activity(server_id: str, request: Request,
+                           before: float | None = None) -> Response:
+    """What happened to one of the caller's servers, newest first."""
+    await _own_server(request, server_id, changing=False)
+    items = await selfserve.activity(server_id, request.state.user["username"], before=before)
+    return JSONResponse({"items": items}, headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/console/servers/{server_id}/worlds/reset")
+async def console_world_reset(server_id: str, request: Request,
+                              body: dict = Body(...)) -> dict:
+    """Make part of the world (or all of it) again from nothing: the same as
+    the house panel's World tab, on the caller's own server. Backed up first
+    when the plan keeps backups."""
+    from app import worlds, worldbackups
+    await _own_server(request, server_id)
+    parts = body.get("parts")
+    if not isinstance(parts, list) or not parts or len(parts) > 10 \
+            or not all(isinstance(p, str) and len(p) <= 64 for p in parts):
+        raise HTTPException(400, "Choose what to reset.")
+    try:
+        if body.get("seed") is not None:
+            worlds.clean_seed(body.get("seed"))
+    except worlds.WorldError as e:
+        raise HTTPException(400, str(e))
+    wait = await selfserve.count(selfserve.WORLD, server_id)
+    if wait:
+        raise HTTPException(429, f"That is a lot of resets in a short time. {wait}")
+    slots = worldbackups.settings_of(await engine.get_server(server_id)).get("slots")
+    job = await _job_for("world_reset", "Reset the world", server_id)
+    await registry.submit(job, "world_reset", server_id=server_id, parts=parts,
+                          seed=body.get("seed"), new_seed=bool(body.get("new_seed")),
+                          backup=bool(body.get("backup", True)) and slots != 0,
+                          start_after=body.get("start_after")
+                          if isinstance(body.get("start_after"), bool) else None)
+    await auth.audit(actor=request.state.user["username"], action="console.world_reset",
+                     server_id=server_id, detail=", ".join(parts), ip=_client_ip(request))
+    return {"job_id": job.id}
+
+
+@app.post("/api/console/servers/{server_id}/version")
+async def console_version(server_id: str, request: Request, body: dict = Body(...)) -> Response:
+    """Run another Minecraft version, or another loader, in the same server:
+    its world, settings and files stay. The loader is installed in place,
+    after a backup when the plan keeps them. An older Minecraft than the
+    world was last saved by has to be asked for by name (`older: true`):
+    an older game can damage a newer world."""
+    user = _customer(request)
+    mine = await _own_server(request, server_id)
+    want = _build_request({"name": mine["name"], **{k: body.get(k)
+                                                     for k in ("loader", "minecraft")}})
+    if want["loader"] == mine["loader"] and want["mc_version"] == mine["minecraft"]:
+        raise HTTPException(409, "It already runs that.")
+    if selfserve.older(want["mc_version"], mine["minecraft"]) and body.get("older") is not True:
+        return JSONResponse({"detail": f"Minecraft {want['mc_version']} is older than "
+                                       f"{mine['minecraft']}, which last saved this world. "
+                                       "An older game can damage a newer world: back it up "
+                                       "first, or start over.", "error": "older"},
+                            status_code=409)
+    try:
+        if (await engine.get_stats(server_id)).get("running"):
+            raise HTTPException(409, "Stop the server first.")
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise _err(e)
+    room = await allowances.of_server(server_id)
+    if room is None:
+        raise HTTPException(404, "Not found.")
+    await _sold_ready(request, user, room["node"])
+    wait = await selfserve.count(selfserve.VERSION, user["username"])
+    if wait:
+        raise HTTPException(429, f"That is a lot of changes in an hour. {wait}")
+    job = registry.create("version", f"Change {mine['name']} to {want['loader']} "
+                          f"{want['mc_version']}", server_id=server_id,
+                          server_name=mine["name"])
+    await registry.submit(job, "change_version", server_id=server_id,
+                          loader=want["loader"], mc_version=want["mc_version"])
+    await auth.audit(actor=user["username"], action="console.version", server_id=server_id,
+                     detail=f"{mine['loader']} {mine['minecraft']} -> {want['loader']} "
+                            f"{want['mc_version']}", ip=_client_ip(request))
+    return JSONResponse({"job_id": job.id})
 
 
 @app.get("/api/console/loaders")
@@ -5597,7 +5829,11 @@ def _customer_job(snap: dict) -> dict:
             "status": snap.get("status"), "step": snap.get("step"),
             "percent": snap.get("percent"), "error": error,
             "created": snap.get("created"), "finished": snap.get("finished"),
-            "result": {k: result[k] for k in ("server_id", "name", "loader", "minecraft")
+            # What a screen says when the job ends: the server made, the
+            # world parts reset, the jars a look-up matched. Counts and
+            # names the customer chose; never a path or a machine.
+            "result": {k: result[k] for k in ("server_id", "name", "loader", "minecraft",
+                                              "labels", "started", "identified", "total")
                        if k in result}}
 
 

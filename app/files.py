@@ -435,6 +435,103 @@ async def upload_stream(server_id: str, folder: str, filename: str,
             "archive": _extractable(filename)}
 
 
+async def upload_direct(server_id: str, folder: str, filename: str, chunks,
+                        *, limit: int = MAX_UPLOAD_BYTES) -> dict:
+    """An upload written to the node as it arrives, never spooled here.
+
+    For the public process (the console), whose disk is memory: spooling a
+    customer's upload there would hold all of it in RAM. The size is counted
+    as the bytes pass, and the node's own disk limit for the server (its
+    project quota) refuses what would not fit. A refusal part-way leaves no
+    file: the node writes beside the name and renames only at the end.
+    """
+    folder = guard_path(folder)
+    filename = guard_name(filename)
+    if is_protected(folder):
+        raise FileError(
+            f"{top_segment(folder)}/ holds world data — uploads into it are "
+            "not allowed from here"
+        )
+    size = 0
+
+    async def counted():
+        nonlocal size
+        async for chunk in chunks:
+            if not chunk:
+                continue
+            size += len(chunk)
+            if size > limit:
+                raise FileError(f"that file is larger than the {limit // 1024**2} MB "
+                                "upload limit")
+            yield chunk
+
+    try:
+        await engine.upload_stream(server_id, folder, filename, counted())
+    except FileError:
+        raise
+    except engine.EngineError as e:
+        raise FileError(f"upload failed: {e}")
+    if not size:
+        raise FileError("that file is empty")
+    rel = filename if folder == "." else f"{folder}/{filename}"
+    return {"path": rel, "bytes": size, "uploaded": True,
+            "archive": _extractable(filename)}
+
+
+async def move(server_id: str, paths: list[str], dest: str, *,
+               allow_world: bool = False) -> dict:
+    """Move files or folders into another folder of the server."""
+    if not isinstance(paths, list) or not paths:
+        raise FileError("nothing was selected to move")
+    if len(paths) > 500:
+        raise FileError("move at most 500 things at a time")
+    cleaned = [guard_path(p, allow_root=False) for p in paths]
+    dest = guard_path(dest)
+    blocked = [p for p in cleaned + ([dest] if dest != "." else [])
+               if is_protected(p) and not allow_world]
+    if blocked:
+        raise FileError(
+            "world or runtime data is not moved without the override: "
+            + ", ".join(blocked[:4]))
+    moved = []
+    for p in cleaned:
+        if dest == p or dest.startswith(p + "/"):
+            raise FileError(f"{p} cannot be moved into itself")
+        if (posixpath.dirname(p) or ".") == dest:
+            continue
+        try:
+            await engine.move_path(server_id, p, dest)
+        except engine.EngineError as e:
+            raise FileError(f"could not move {p}: {e}")
+        name = posixpath.basename(p)
+        moved.append(name if dest == "." else f"{dest}/{name}")
+    return {"moved": moved, "count": len(moved)}
+
+
+async def compress(server_id: str, paths: list[str], name: str,
+                   folder: str = ".") -> dict:
+    """Pack files or folders into one .zip in `folder`, on the node: a whole
+    world folder becomes one file to download."""
+    if not isinstance(paths, list) or not paths:
+        raise FileError("nothing was selected to pack")
+    if len(paths) > 500:
+        raise FileError("pack at most 500 things at a time")
+    cleaned = [guard_path(p, allow_root=False) for p in paths]
+    name = guard_name(name)
+    if not name.lower().endswith(".zip"):
+        name += ".zip"
+    folder = guard_path(folder)
+    if is_protected(folder):
+        raise FileError(f"{top_segment(folder)}/ holds world data — put the archive "
+                        "somewhere else")
+    dest = name if folder == "." else f"{folder}/{name}"
+    try:
+        made = await engine.compress(server_id, cleaned, dest)
+    except engine.EngineError as e:
+        raise FileError(f"could not pack those files: {e}")
+    return {"path": made, "done": True}
+
+
 async def extract(server_id: str, path: str) -> dict:
     """Unpack a zip already sitting in the server folder, next to itself."""
     path = guard_path(path, allow_root=False)

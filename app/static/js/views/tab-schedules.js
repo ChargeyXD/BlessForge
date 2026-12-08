@@ -75,7 +75,7 @@ export async function render(ctx) {
   const host = h('div');
   mount(node, host);
   let data = null;
-  const canEdit = may('schedules.manage', ctx.id);
+  const canEdit = ctx.may ? ctx.may('schedules.manage') : may('schedules.manage', ctx.id);
 
   async function load(quiet) {
     if (!quiet) mount(host, loadingFox('Reading the schedule', 'nod'));

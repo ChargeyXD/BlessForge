@@ -224,9 +224,18 @@ async def run():
         auth_only = lambda hits: all(p.startswith(("/api/auth/", "/api/account/",  # noqa: E731
                                                    "/api/console/", "/api/hooks/stripe/"))
                                      or p == "/api/healthz" for _, p in hits)
+        # The catalogue (mods and plugins to add, a player's name, when a cron
+        # line runs next) is about no server, so a customer reaches it too.
+        catalogue = ("/api/browse/mods", "/api/browse/plugins", "/api/plugins/meta",
+                     "/api/plugins/starter", "/api/players/lookup", "/api/schedules/preview",
+                     "/api/mods/", "/api/plugins/")
+        own = {(m, p) for m, p in reached_by("customer", "console")
+               if not p.startswith(catalogue)}
         check("a customer reaches only signing in, their own account and their own "
-              "things, at the console -- and no server that is not theirs",
-              auth_only(reached_by("customer", "console")) and reached_by("customer", "console"))
+              "things, at the console, and the catalogue -- and no server that is not theirs",
+              auth_only(own) and own
+              and not [p for _, p in reached_by("customer", "console")
+                       if p.startswith("/api/instances/")])
         for door in ("home", "panel", "config", "dash", "support"):
             hits = reached_by("customer", door) - reached_by(None, door)
             check(f"a customer reaches nothing at {door} that a stranger does not", not hits,

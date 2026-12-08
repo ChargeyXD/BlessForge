@@ -157,7 +157,7 @@ export async function render(ctx) {
     const unknownSides = all.filter((m) => !m.server_side && !m.client_side).length;
     mount(listHost,
       waitingStrip(),
-      unknownSides && !ctx.plugins
+      unknownSides && !ctx.plugins && !ctx.customer
         ? h('div.note', { style: { marginBottom: '12px' } },
           h('b', `${unknownSides} of ${all.length} jars have no side recorded`),
           'Which half of the game a mod runs on is stated by its publisher, '
@@ -174,7 +174,9 @@ export async function render(ctx) {
      third-party downloads. Each clears itself once a jar with its name is in
      the folder, which is exactly what the upload button puts there. */
   function waitingStrip() {
-    const items = listing?.blocked_by_author || [];
+    // A modpack's jars its authors keep off third-party downloads: packs are
+    // installed by the house only, so the console has none to wait for.
+    const items = ctx.customer ? [] : listing?.blocked_by_author || [];
     return items.length
       ? h('div', { style: { marginBottom: '12px' } },
         blockedByAuthor(items, { onUpload: uploadBlocked, onFiles: bringJars }))
@@ -386,11 +388,13 @@ export async function render(ctx) {
           m.project_id ? h('button.btn.sm', {
             onclick: () => { close(); openVersions(m); },
           }, hl(), icon('layers', 13), h('span', 'Change version')) : null,
-          h('button.btn.sm', {
+          // The house's list of client-only mods is the house's, for every
+          // server it runs: not a customer's to change.
+          ctx.customer ? null : h('button.btn.sm', {
             onclick: () => { close(); markDecision(m, 'allow'); },
           }, hl(), icon('shieldCheck', 13),
             h('span', 'Always treat as server-safe')),
-          h('button.btn.sm', {
+          ctx.customer ? null : h('button.btn.sm', {
             onclick: () => { close(); markDecision(m, 'block'); },
           }, hl(), icon('ban', 13), h('span', 'Always treat as client-only')),
           h('button.btn.sm.ghost', {
