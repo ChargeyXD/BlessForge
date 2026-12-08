@@ -101,7 +101,7 @@ export async function render(ctx) {
 
           h('div.panel',
             h('header', icon('bolt', 15), h('h3', 'Quick actions')),
-            h('div.pad', { style: { display: 'grid', gap: '9px' } },
+            h('div.pad.quick-list',
               quickBtn('terminal', 'Open the console',
                 'Live output, and a box that types into the server',
                 () => ctx.go('console')),
@@ -175,15 +175,9 @@ export async function render(ctx) {
 
   function quickBtn(ico, title, sub, onclick, hidden) {
     if (hidden) return null;
-    return h('button.card.hoverable', {
-      type: 'button', onclick,
-      style: { textAlign: 'left', cursor: 'pointer', padding: '11px 13px',
-        gap: '2px', flexDirection: 'row', alignItems: 'center' },
-    },
+    return h('button.quick', { type: 'button', onclick },
       icon(ico, 17),
-      h('div', { style: { flex: 1, minWidth: 0 } },
-        h('div.h-num', { style: { fontSize: '13.5px' } }, title),
-        h('div.mono.muted', { style: { fontSize: '10px' } }, sub)),
+      h('span.quick-words', h('b', title), h('small', sub)),
       icon('chevronRight', 14));
   }
 

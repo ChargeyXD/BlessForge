@@ -421,11 +421,6 @@ html.js-motion .rl-item{animation:inkIn .3s var(--ease-out) both}
   font-size:12.5px;max-height:320px;overflow:auto;border-radius:var(--k-r-md);}
 
 .gate-head{display:flex;align-items:flex-end;justify-content:center;gap:16px;margin-bottom:22px}
-.gate-guard{width:62px;height:62px;flex:none;display:grid;place-items:center;font-family:var(--brush);
-  font-size:30px;border-radius:50%;border:1px solid var(--rose);color:var(--rose);background:var(--card);
-  box-shadow:inset 0 0 0 4px var(--card),inset 0 0 0 6px var(--rose);font-weight:600;}
-.gate-guard.l{transform:rotate(-10deg)}
-.gate-guard.r{transform:rotate(10deg) scaleX(-1)}
 .gate-arch{position:relative;flex:1;max-width:760px;padding:40px 34px 18px;text-align:center;
   border-inline:12px solid var(--shrine);background:var(--card);background-image:var(--washi);
   box-shadow:var(--lift-2)}
@@ -949,8 +944,7 @@ html.js-motion .sp-fox{animation:bob 4.6s ease-in-out infinite}
 }
 @media (max-width:640px){
   .gate-head{gap:8px;margin-bottom:14px}
-  .gate-guard{display:none}
-  .gate-arch{padding:28px 16px 12px}
+    .gate-arch{padding:28px 16px 12px}
   .ga-kasagi{left:-10px;right:-10px}
   .ga-nuki{left:-4px;right:-4px}
   .ga-words h1{font-size:30px}

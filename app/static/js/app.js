@@ -274,7 +274,9 @@ async function route() {
    contrast ratio -- and it is why this feature adds no new palette. */
 export const MOTIFS = {
   sakura: { glyph: '桜', label: 'Sakura', ink: 'var(--rose)', soft: 'var(--rose-soft)' },
-  kitsune: { glyph: '狐', label: 'Fox', ink: 'var(--gold-ink)', soft: 'var(--gold-soft)' },
+  // The key is what racks are saved under, so it stays; the fox glyph went
+  // with the old mascot and a lantern hangs in its place.
+  kitsune: { glyph: '灯', label: 'Lantern', ink: 'var(--gold-ink)', soft: 'var(--gold-soft)' },
   torii: { glyph: '鳥', label: 'Torii', ink: 'var(--shrine-deep)', soft: 'var(--shrine-soft)' },
   matsu: { glyph: '松', label: 'Pine', ink: 'var(--sage)', soft: 'var(--sage-soft)' },
   tsuki: { glyph: '月', label: 'Moon', ink: 'var(--plum)', soft: 'var(--plum-soft)' },

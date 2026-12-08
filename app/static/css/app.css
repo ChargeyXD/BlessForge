@@ -3482,3 +3482,20 @@ html.js-motion .ofuda-user.boss::before{animation:foil 6s linear infinite}
   .led-detail{grid-column:1 / -1}
 }
 .drop .drop-mascot{margin:0 auto 10px}
+
+/* Quick actions on a server's overview: a list of ways in, each a quiet row
+   that lights up under the pointer. */
+.quick-list{display:grid;gap:6px}
+.quick{display:flex;align-items:center;gap:12px;width:100%;padding:11px 12px;border:0;
+  border-radius:var(--k-r-md);background:rgb(var(--k-tint) / .035);color:var(--k-text);
+  font:inherit;text-align:left;cursor:pointer;
+  box-shadow:inset 0 0 0 1px var(--k-line);
+  transition:background .18s var(--k-ease),box-shadow .18s var(--k-ease)}
+.quick > svg{flex:none;color:var(--k-mid)}
+.quick > svg:last-child{color:var(--k-faint)}
+.quick-words{flex:1;min-width:0;display:grid;gap:2px}
+.quick-words b{font:600 14px/1.25 var(--k-font)}
+.quick-words small{font:400 12.5px/1.35 var(--k-font);color:var(--k-mid)}
+.quick:hover,.quick:focus-visible{background:var(--k-sakura-wash);
+  box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--k-sakura) 36%,transparent)}
+.quick:hover > svg{color:var(--k-sakura)}

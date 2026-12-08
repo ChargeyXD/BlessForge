@@ -273,6 +273,10 @@ jobs:
                  -e 's#(GAME_PORT_RANGE: ).*#\1"25560-25580"#' \
             /tmp/old-bf/docker-compose.yml > /tmp/old-compose.yml
           $OLD up -d --wait --wait-timeout 300
+          # On a brand-new install the worker starts before the panel has
+          # registered the machine's own agent; started again, it knows it.
+          $OLD restart worker
+          $OLD up -d --wait --wait-timeout 120
 
       - name: Make a server on the old panel and boot it once
         run: python3 deploy/kitsuden/check_import.py seed --url http://127.0.0.1:8710 --out /tmp/seed.json

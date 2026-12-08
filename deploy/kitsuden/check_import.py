@@ -35,8 +35,8 @@ results: list[bool] = []
 
 def check(name: str, cond, extra: str = "") -> bool:
     results.append(bool(cond))
-    print(f"{'PASS' if cond else 'FAIL'}  {name}" + (f"  — {extra}" if extra else ""),
-          flush=True)
+    print(f"{'PASS' if cond else 'FAIL'}  {name}"
+          + (f"  — {extra}" if extra and not cond else ""), flush=True)
     return bool(cond)
 
 
@@ -103,13 +103,23 @@ def seed(args) -> bool:
     check("...which then signs in", status == 200, f"{status} {body}")
 
     name = "Import Check"
-    status, body = api.call("POST", "/api/provision/server", {
-        "name": name, "loader": "paper", "minecraft": args.minecraft,
-        "port": args.port, "mem_max": 2, "online_mode": False})
+    # A brand-new install's worker can start before the panel has registered
+    # the machine's own agent, and then knows no node until it looks again.
+    snap: dict = {}
+    for attempt in range(8):
+        status, body = api.call("POST", "/api/provision/server", {
+            "name": name, "loader": "paper", "minecraft": args.minecraft,
+            "port": args.port, "mem_max": 2, "online_mode": False})
+        if not (status == 200 and body.get("job_id")):
+            break
+        snap = api.follow(body["job_id"], 900)
+        if "no node" not in str(snap.get("error") or ""):
+            break
+        print(f"NOTE  no node yet (try {attempt + 1}); waiting", flush=True)
+        time.sleep(15)
     if not check("a Paper server is asked for", status == 200 and body.get("job_id"),
                  f"{status} {body}"):
         return False
-    snap = api.follow(body["job_id"], 900)
     made = snap.get("status") == "done"
     check("...and created", made,
           "" if made else json.dumps({"error": snap.get("error"), "log": [
