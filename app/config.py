@@ -88,9 +88,23 @@ def _with_password(url: str, password: str) -> str:
     return f"{scheme}://{user}:{quote(password, safe='')}@{host}"
 
 
+def _database_password() -> str:
+    """POSTGRES_PASSWORD, or the contents of the file POSTGRES_PASSWORD_FILE
+    names (the same pair the Postgres image itself reads). The file is how
+    deploy/kitsuden/docker-compose.yml passes it: its import step writes the
+    password once, and nobody types it into three services."""
+    value = os.environ.get("POSTGRES_PASSWORD", "") or ""
+    path = (os.environ.get("POSTGRES_PASSWORD_FILE", "") or "").strip()
+    if not value and path:
+        try:
+            value = Path(path).read_text(encoding="utf-8").strip()
+        except OSError:
+            value = ""
+    return value
+
+
 DATABASE_URL = _with_password(
-    (os.environ.get("DATABASE_URL", "") or "").strip(),
-    os.environ.get("POSTGRES_PASSWORD", "") or "")
+    (os.environ.get("DATABASE_URL", "") or "").strip(), _database_password())
 
 # --- Nodes ----------------------------------------------------------------------
 # Encrypts what BlessForge stores for its nodes (their tokens) and the key it

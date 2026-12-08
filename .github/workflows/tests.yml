@@ -32,6 +32,16 @@ name: Tests
 # Between the two it does to a sold server what a heavy modpack does
 # (dev/tools/live_memory.py): takes its memory to the edge, and over it. Only
 # a real kernel can say what Docker's memory reading holds and who is killed.
+#
+# "Move from BlessForge" is the way off an old install, for real: the panel
+# as it was before the six panels is built from its own commit and started
+# from its own compose file, a server is made on it and booted, and then
+# deploy/kitsuden/docker-compose.yml is started beside it. Its import step
+# must refuse while the old one runs, copy everything once it is stopped,
+# and leave the old install byte for byte as it was; the same account must
+# sign in and the same server boot from the copied files
+# (deploy/kitsuden/check_import.py). Only a real Postgres can say whether a
+# copied database folder opens and migrates.
 
 on:
   push:
@@ -224,6 +234,139 @@ jobs:
       - name: What the containers said, if any of that failed
         if: failure()
         run: $COMPOSE logs --no-color --tail 80
+
+  import:
+    name: Move from BlessForge, live (Docker)
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      OLD: docker compose -f /tmp/old-compose.yml
+      NEW: docker compose -f deploy/kitsuden/docker-compose.yml
+      # The last commit before the six panels: what an install that has not
+      # been updated since still runs.
+      OLD_COMMIT: 4442cc6
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # Under the name the compose files ask for, so nothing is pulled.
+      - name: Build the image from this commit
+        run: docker build -t ghcr.io/chargeyxd/blessforge:latest .
+
+      - name: Build the old panel's image, as it was
+        run: |
+          git worktree add /tmp/old-bf "$OLD_COMMIT"
+          docker build -t blessforge-old:test /tmp/old-bf
+
+      # Its own compose file, with its own image and a made-up CurseForge
+      # key ("test-key"), so the real one is never used here.
+      - name: Start an old BlessForge install the way its own compose file does
+        run: |
+          sudo mkdir -p /DATA/AppData
+          sed -E -e 's#ghcr.io/chargeyxd/blessforge:latest#blessforge-old:test#' \
+                 -e 's#(CURSEFORGE_API_KEY_B64: ).*#\1"dGVzdC1rZXk="#' \
+                 -e 's#(GAME_PORT_RANGE: ).*#\1"25560-25580"#' \
+            /tmp/old-bf/docker-compose.yml > /tmp/old-compose.yml
+          $OLD up -d --wait --wait-timeout 300
+
+      - name: Make a server on the old panel and boot it once
+        run: python3 deploy/kitsuden/check_import.py seed --url http://127.0.0.1:8710 --out /tmp/seed.json
+
+      - name: Kitsuden refuses to copy an install that is still running
+        run: |
+          if $NEW up -d --wait --wait-timeout 180; then
+            echo "Kitsuden started beside a running old install"; exit 1
+          fi
+          docker logs kitsuden-import 2>&1 | tee /tmp/refused.log
+          grep -q "still running" /tmp/refused.log
+          grep -q "blessforge-postgres" /tmp/refused.log
+          sudo test ! -e /DATA/AppData/kitsuden/postgres/PG_VERSION
+          sudo test ! -e /DATA/AppData/kitsuden/servers
+          curl -fsS http://127.0.0.1:8710/api/healthz | grep -q BlessForge
+          $NEW down
+
+      # Stop, not remove: what the instructions ask of a person.
+      - name: Stop the old install
+        run: |
+          games=$(docker ps -q --filter label=io.blessforge.server)
+          test -z "$games" || docker stop -t 120 $games
+          $OLD stop
+
+      - name: Note every file of the old install
+        run: |
+          sudo sh -c "cd /DATA/AppData/blessforge && find . -printf '%y %m %U %G %T@ %s %p\n' | sort -k7" > /tmp/before.list
+          sudo sh -c "cd /DATA/AppData/blessforge && find . -type f -print0 | sort -z | xargs -0 sha256sum" > /tmp/before.sha
+          wc -l /tmp/before.list /tmp/before.sha
+
+      - name: Start Kitsuden, whose first step brings the old install over
+        run: |
+          $NEW up -d --wait --wait-timeout 600
+          docker logs kitsuden-import
+
+      - name: The account, the server and its files are in Kitsuden, and the server boots
+        run: >-
+          sudo python3 deploy/kitsuden/check_import.py check
+          --url http://127.0.0.1:8710 --seed /tmp/seed.json
+          --old /DATA/AppData/blessforge --new /DATA/AppData/kitsuden
+
+      - name: The old install's secrets and settings came along, closed to everyone else
+        run: |
+          sudo grep -qx "test-key" /DATA/AppData/kitsuden/secrets/curseforge-key
+          test "$(sudo stat -c '%a %u' /DATA/AppData/kitsuden/secrets/db-password)" = "400 1000"
+          test "$(sudo stat -c '%a %u' /DATA/AppData/kitsuden/secrets/db-password.pg)" = "400 70"
+          sudo grep -q "GAME_PORT_RANGE=25560-25580" /DATA/AppData/kitsuden/.import/old-settings.txt
+          if docker logs kitsuden-import 2>&1 | grep -q "CHANGE-ME\|test-key"; then
+            echo "the import printed a secret"; exit 1
+          fi
+
+      - name: The old install is exactly as it was
+        run: |
+          sudo sh -c "cd /DATA/AppData/blessforge && find . -printf '%y %m %U %G %T@ %s %p\n' | sort -k7" > /tmp/after.list
+          sudo sh -c "cd /DATA/AppData/blessforge && find . -type f -print0 | sort -z | xargs -0 sha256sum" > /tmp/after.sha
+          diff /tmp/before.list /tmp/after.list
+          diff /tmp/before.sha /tmp/after.sha
+          test -z "$(docker ps -q --filter name=^blessforge)"
+
+      - name: Compared again by its own verify, every old file is in Kitsuden
+        run: >-
+          sudo python3 deploy/kitsuden/import_old.py verify --check size
+          --old /DATA/AppData/blessforge --new /DATA/AppData/kitsuden
+
+      - name: Started again, Kitsuden imports nothing twice
+        run: |
+          $NEW up -d --wait --wait-timeout 300
+          docker logs --tail 5 kitsuden-import 2>&1 | grep -q "Nothing to do"
+
+      # What a person does last: the old install goes, and Kitsuden does not notice.
+      - name: With the old install deleted, Kitsuden still starts and still has the server
+        run: |
+          $NEW stop
+          $OLD down
+          sudo rm -rf /DATA/AppData/blessforge
+          $NEW up -d --wait --wait-timeout 300
+          sudo test -f "/DATA/AppData/kitsuden/servers/$(python3 -c 'import json; print(json.load(open("/tmp/seed.json"))["server_id"])')/server.properties"
+          curl -fsS http://127.0.0.1:8710/api/healthz | grep -q Kitsuden
+
+      - name: A new install with no old one beside it starts too
+        run: |
+          $NEW down
+          sudo rm -rf /DATA/AppData/kitsuden /DATA/AppData/blessforge
+          $NEW up -d --wait --wait-timeout 300
+          docker logs kitsuden-import 2>&1 | grep -q "nothing to bring over"
+          curl -fsS http://127.0.0.1:8710/api/healthz | grep -q Kitsuden
+
+      - name: What the containers said, if any of that failed
+        if: failure()
+        run: |
+          docker ps -a
+          docker logs kitsuden-import 2>&1 | tail -60 || true
+          $NEW logs --no-color --tail 80 || true
+          $OLD logs --no-color --tail 60 || true
 
   pools:
     name: RAM pools, live (systemd, cgroup v2)

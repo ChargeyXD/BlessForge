@@ -54,6 +54,9 @@ COPY agent/ ./agent/
 # Moving servers off Crafty, from inside the panel's container:
 #   docker exec -it blessforge python dev/tools/import_from_crafty.py --dry-run
 COPY dev/tools/import_from_crafty.py ./dev/tools/import_from_crafty.py
+# Moving off an old BlessForge install: what the `import` service of
+# deploy/kitsuden/docker-compose.yml runs before anything else starts.
+COPY deploy/kitsuden/import_old.py ./deploy/kitsuden/import_old.py
 
 # The app runs unprivileged as uid 1000. The container still STARTS as root so
 # the entrypoint can hand it a writable /data -- CasaOS creates bind-mount
