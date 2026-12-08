@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 34 34" role="img" aria-label="Kitsuden Hosting">
+  <rect x=".75" y=".75" width="32.5" height="32.5" rx="10" fill="#1D131A" stroke="#F5B6CC" stroke-opacity=".5" stroke-width="1"/>
+  <g fill="none" stroke="#F5B6CC" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M8.5 8 13 14h8l4.5-6v10.5L17 27l-8.5-8.5Z"/>
+    <path d="M12.6 18.2l3 1.3M21.4 18.2l-3 1.3"/>
+    <path d="M17 15.4v2.4" stroke="#F27A63" stroke-width="1.9"/>
+  </g>
+</svg>

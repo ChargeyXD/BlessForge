@@ -509,7 +509,7 @@ export function toast(message, kind = 'ok', { title, timeout } = {}) {
   // celebrate for done, hurt for failed, surprise for a warning.
   const node = h(`div.toast.${kind}`, { role: kind === 'bad' ? 'alert' : 'status' },
     h('span.toast-cord', { 'aria-hidden': 'true' }),
-    mascot(TOAST_MASCOT[kind] || 'nod', 46, { cls: 'toast-mascot' }),
+    mascot(TOAST_MASCOT[kind] || 'nod', 40, { cls: 'toast-mascot' }),
     h('div.msg', title && h('b', title), message),
     h('button.btn.icon.xs.ghost', {
       'aria-label': 'Dismiss', onclick: () => dismiss(node),
@@ -649,10 +649,10 @@ export function confirmDialog({
         // A picture on a destructive dialog is not decoration: it is half a
         // second of "wait, what am I about to do" before the muscle memory
         // reaches the confirm button.
-        art ? h('div.confirm-art', artImage(art, 120)) : null,
+        art ? h('div.confirm-art', artImage(art, 72)) : null,
         h('p', message),
-        detail && h('div.note.warn', { style: { marginTop: '12px' } }, detail),
-        requireText && h('div.field', { style: { marginTop: '14px' } },
+        detail && h('div.note.warn.confirm-detail', detail),
+        requireText && h('div.field.confirm-type',
           h('label', `Type ${requireText} to confirm`), input),
       ),
       footer: frag(
@@ -707,37 +707,110 @@ export const MASCOTS = [
   'stab', 'surprise', 'vanish', 'walk', 'wave',
 ];
 
-/* Pixel art, so `pixelated` -- smoothing a 32px sprite up to 96px turns it to
-   mush. Decorative: every place a mascot appears says the same thing in words
-   next to it. */
+/* The mascot's place. The old mascot is retired and a new one is still to
+   be drawn, so every place a mascot stood keeps a SLOT: an empty square of
+   the same size that says which pose belongs there (`data-mascot`). When the
+   new art exists, put one file per pose in app/static/img/mascot/ (the names
+   in MASCOTS, as .gif), set MASCOT_ART to true, and every slot shows it.
+   Decorative: every place a mascot appears says the same thing in words. */
+export const MASCOT_ART = false;
+
 export function mascot(name, size = 96, { alt = '', cls = '' } = {}) {
   const known = MASCOTS.includes(name) ? name : 'idle';
-  return h(`img.mascot${cls ? `.${cls}` : ''}`, {
-    src: `/assets/mascot/${known}.gif`, alt, width: size, height: size,
-    draggable: false, decoding: 'async',
+  const extra = cls ? `.${cls}` : '';
+  if (MASCOT_ART) {
+    return h(`img.mascot${extra}`, {
+      src: `/assets/mascot/${known}.gif`, alt, width: size, height: size,
+      draggable: false, decoding: 'async',
+    });
+  }
+  const slot = h(`span.mascot.k-mascot${extra}`, {
+    dataset: { mascot: known }, 'aria-hidden': 'true',
   });
+  // A measurement, not a look: the slot is the square its pose will fill.
+  slot.style.width = `${size}px`;
+  slot.style.height = `${size}px`;
+  return slot;
+}
+
+/* The Kitsuden mark: a fox mask in five strokes with one vermilion seal
+   line. The tab icon, the rail, the sign-in gate. It is not the mascot. */
+export function brandMark(size = 34) {
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('class', 'k-brand-mark');
+  svg.setAttribute('viewBox', '0 0 34 34');
+  svg.setAttribute('width', size);
+  svg.setAttribute('height', size);
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('focusable', 'false');
+  const part = (tag, attrs) => {
+    const el = document.createElementNS(SVG_NS, tag);
+    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+    svg.append(el);
+  };
+  part('rect', { x: '.75', y: '.75', width: '32.5', height: '32.5', rx: '10' });
+  part('path', { d: 'M8.5 8 13 14h8l4.5-6v10.5L17 27l-8.5-8.5Z' });
+  part('path', { class: 'is-eyes', d: 'M12.6 18.2l3 1.3M21.4 18.2l-3 1.3' });
+  part('path', { class: 'is-seal', d: 'M17 15.4v2.4' });
+  return svg;
+}
+
+/* The wordmark beside the mark: "Kitsuden" and which address this is. */
+export function brand(sub = '', { href = null, full = false } = {}) {
+  const name = h('span.k-brand-words',
+    h('span.k-brand-name', full ? 'Kitsuden Hosting' : 'Kitsuden'),
+    sub ? h('span.k-brand-sub', sub) : null);
+  return href
+    ? h('a.k-brand', { href, 'aria-label': 'Kitsuden Hosting' }, brandMark(), name)
+    : h('span.k-brand', brandMark(), name);
+}
+
+/* A torii, drawn in five shapes. Decoration behind a sign-in, a dialog's
+   head, the closing band of the home page. */
+export function toriiArt(cls = 'k-torii') {
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('class', cls);
+  svg.setAttribute('viewBox', '0 0 400 340');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('focusable', 'false');
+  const add = (tag, attrs) => {
+    const el = document.createElementNS(SVG_NS, tag);
+    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+    svg.append(el);
+  };
+  add('path', { d: 'M10 36C120 58 280 58 390 36l-6 26C280 80 120 80 16 62Z' });
+  add('rect', { x: '40', y: '112', width: '320', height: '14', rx: '2' });
+  add('rect', { x: '191', y: '78', width: '18', height: '34' });
+  add('path', { d: 'M72 76h20l-4 264H64Z' });
+  add('path', { d: 'M308 76h20l8 264h-24Z' });
+  return svg;
+}
+
+/* Falling petals, drawn in CSS: eight, each on its own clock. */
+export function petalsArt(cls = '') {
+  return h(`div.k-petals${cls ? `.${cls}` : ''}`, { 'aria-hidden': 'true' },
+    ...Array.from({ length: 8 }, () => h('i')));
 }
 
 /* `art` is a mascot name ('idle') or, for the few raster pieces left, a file
    in /assets ('lucky-block.webp'). */
 export function artImage(art, size = 120, cls = '') {
   if (!String(art).includes('.')) return mascot(art, size, { cls });
-  return h(`img${cls ? `.${cls}` : ''}`, { src: `/assets/${art}`, alt: '',
-    style: { width: `${size}px` } });
+  return h(`img${cls ? `.${cls}` : ''}`, { src: `/assets/${art}`, alt: '', width: size });
 }
 
-/* One word for a server's state, its hanko glyph and its tone. The glyphs are
-   the ones a shrine would stamp: 稼 at work, 起 rising, 休 resting, 倒 fallen,
-   未 unfinished, 迷 lost, 築 being built. */
+/* One word for a server's state, its hanko glyph and its tone. A seal is a
+   glyph AND a word, never one without the other: 動 at work, 起 rising,
+   止 stopping, 休 resting, 落 fallen, 未 unfinished, 失 lost, 建 being built. */
 export const STATES = {
-  running: { glyph: '稼', label: 'Running', tone: 'ok' },
+  running: { glyph: '動', label: 'Running', tone: 'ok' },
   starting: { glyph: '起', label: 'Starting', tone: 'warn' },
   stopping: { glyph: '止', label: 'Stopping', tone: 'warn' },
   stopped: { glyph: '休', label: 'Stopped', tone: 'dead' },
-  crashed: { glyph: '倒', label: 'Crashed', tone: 'bad' },
+  crashed: { glyph: '落', label: 'Crashed', tone: 'bad' },
   incomplete: { glyph: '未', label: 'Unfinished', tone: 'gold' },
-  orphan: { glyph: '迷', label: 'Lost', tone: 'plum' },
-  installing: { glyph: '築', label: 'Building', tone: 'info' },
+  orphan: { glyph: '失', label: 'Lost', tone: 'plum' },
+  installing: { glyph: '建', label: 'Building', tone: 'info' },
 };
 export const stateInfo = (key) => STATES[key] || STATES.stopped;
 
@@ -774,13 +847,10 @@ export function rope(kind = '') {
 
 export function empty(art, title, message, ...actions) {
   return h('div.empty.anim-rise',
-    h('div', { style: { position: 'relative' } },
-      h('div.fox-halo'),
-      artImage(art, 132, 'fox')),
+    artImage(art, 96, 'fox'),
     h('h3', title),
     h('p', message),
-    actions.length ? h('div.btnrow', { style: { justifyContent: 'center' } },
-      ...actions) : null,
+    actions.length ? h('div.btnrow.empty-acts', ...actions) : null,
   );
 }
 
@@ -1190,19 +1260,41 @@ function fallback(text, done) {
 
 const THEME_KEY = 'bf.theme';
 
+/* What the person chose: 'dark', 'light' or 'system' ("as my device").
+   Dark is the designed look and what a first visit gets. */
 export function readTheme() {
-  try { return localStorage.getItem(THEME_KEY) || 'system'; } catch { return 'system'; }
+  try { return localStorage.getItem(THEME_KEY) || 'dark'; } catch { return 'dark'; }
 }
+
+const deviceLight = () => {
+  try { return window.matchMedia('(prefers-color-scheme: light)').matches; } catch { return false; }
+};
+/* The theme that choice shows right now. */
+export const shownTheme = (mode = readTheme()) =>
+  (mode === 'light' || (mode === 'system' && deviceLight()) ? 'light' : 'dark');
+
+let deviceWatch = null;
 
 export function applyTheme(mode) {
   const root = document.documentElement;
+  // A page drawn for one theme only (the home page) keeps it.
+  if (root.hasAttribute('data-theme-lock')) return;
   // Suppress transitions across the swap. Every colour token changes at once
   // and a `transition: color` on a label would animate it from one palette to
-  // the other — which reads as the text briefly becoming unreadable rather
+  // the other, which reads as the text briefly becoming unreadable rather
   // than as a tasteful crossfade.
   root.classList.add('theme-switching');
-  if (mode === 'system') root.removeAttribute('data-theme');
-  else root.setAttribute('data-theme', mode);
+  // `data-theme` is always the theme being shown, so a stylesheet has one
+  // thing to ask. "As my device" follows the device while it stays chosen.
+  root.setAttribute('data-theme', shownTheme(mode));
+  if (!deviceWatch) {
+    try {
+      deviceWatch = window.matchMedia('(prefers-color-scheme: light)');
+      deviceWatch.addEventListener('change', () => {
+        if (readTheme() === 'system') root.setAttribute('data-theme', shownTheme('system'));
+      });
+    } catch { deviceWatch = {}; }
+  }
   // Two frames: one for the new values to be computed, one for them to paint.
   requestAnimationFrame(() => requestAnimationFrame(
     () => root.classList.remove('theme-switching')));
