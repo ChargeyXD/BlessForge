@@ -1,202 +1,131 @@
 /* ============================================================
-   BLESSFORGE — application shell and screens
-   Depends on theme.css for every token, ornament and motion.
+   KITSUDEN HOSTING — the house panel: its shell and its screens
+   Depends on theme.css for every token and on kitsuden.css for the
+   kit's parts (classes that start `k-`).
    ============================================================ */
 
 /* A keyboard user should not have to tab through the whole rail and every
    server in the fleet to reach the screen they opened. */
 .skiplink{
-  position:fixed;left:10px;top:-60px;z-index:200;
-  padding:11px 18px;background:var(--rose);color:var(--slab-rose-fg);font-weight:700;
-  border:1px solid var(--edge-ink);box-shadow:none;
-  transition:top .18s cubic-bezier(.2,.9,.3,1.2);text-decoration:none;border-radius:var(--k-r-md);
+  position:fixed;left:16px;top:-80px;z-index:200;
+  padding:10px 16px;border-radius:999px;
+  background:var(--k-sakura);color:var(--k-sakura-ink);font-weight:600;
+  text-decoration:none;transition:top .18s var(--k-ease);
 }
-.skiplink:focus{top:10px;text-decoration:none}
+.skiplink:focus{top:16px;text-decoration:none;color:var(--k-sakura-ink)}
+
+.k-noscript{max-width:640px;margin:60px auto;padding:26px;border-radius:var(--k-r-lg);
+  background:var(--k-surface);box-shadow:var(--k-edge)}
+.k-noscript h1{font-size:20px;margin:0 0 10px}
 
 /* ============================================================
    shell: rail | column
    ============================================================ */
 #shell{display:flex;min-height:100dvh;position:relative;z-index:2}
 
-/* --- the rail ------------------------------------------------
-   Was a stack of plain text links. Now each row is a lacquered
-   plaque: a gold rule that grows from the left on hover, a
-   sakura wash behind it, and the icon in its own inked tile.
-   ------------------------------------------------------------ */
+/* --- the rail: mauve, because it names places ---------------- */
 #rail{
-  width:252px;flex:0 0 252px;color:var(--band-fg);
-  background:
-    linear-gradient(180deg,
-      color-mix(in srgb,var(--band-bg) 96%,var(--rose)) 0%,
-      var(--band-bg) 34%,
-      color-mix(in srgb,var(--band-bg) 92%,var(--plum)) 100%);
-  border-right:1px solid var(--edge-ink);
-  display:flex;flex-direction:column;position:sticky;top:0;height:100dvh;
-  z-index:var(--z-nav);
+  width:254px;flex:0 0 254px;max-width:none;
+  position:sticky;top:0;height:100dvh;overflow-y:auto;overscroll-behavior:contain;
+  z-index:var(--z-nav);gap:2px;padding:20px 16px 16px;
+  scrollbar-width:none;
 }
-#rail::after{
-  content:"";position:absolute;inset:0;pointer-events:none;opacity:.09;
-  background-image:radial-gradient(var(--sakura) 1px,transparent 1.5px);
-  background-size:11px 11px;
-}
-/* A thin gold seam down the trailing edge — the one detail that makes the
-   whole rail read as lacquer rather than as a dark div. */
-#rail::before{
-  content:"";position:absolute;top:0;bottom:0;right:-1px;width:2px;z-index:4;
-  background:var(--gold-leaf);background-size:100% 300%;
-  animation:foilY 9s linear infinite;opacity:.75;
-}
-@keyframes foilY{to{background-position:0 300%}}
-
-.rail-brand{
-  display:flex;align-items:center;gap:11px;padding:15px 16px 13px;
-  border-bottom:1px solid var(--band-rule);position:relative;z-index:2;
-  text-decoration:none;color:inherit;
-}
+#rail::-webkit-scrollbar{display:none}
+.rail-brand{display:flex;padding:4px 8px 10px;text-decoration:none}
 .rail-brand:hover{text-decoration:none}
-.rail-brand img{
-  width:40px;height:40px;flex:none;
-  filter:drop-shadow(0 3px 8px color-mix(in srgb,var(--rose) 60%,transparent));
-  transition:transform .5s var(--ease-spring);
-}
-.rail-brand:hover img{transform:rotate(-7deg) scale(1.08)}
-.rail-brand .wm{font-family:var(--disp);font-size:16px;letter-spacing:-.012em;line-height:1.15;display:block;color:var(--band-fg);font-weight:600;}
-.rail-brand .tag{font-family:var(--mono);font-size:8.5px;letter-spacing:.15em;
-  color:var(--sakura);text-transform:uppercase;display:block;margin-top:3px}
-.rail-lanterns{display:flex;gap:14px;justify-content:center;padding:2px 0 0;
-  margin-top:-6px;position:relative;z-index:1}
+.k-brand-words{display:flex;flex-direction:column}
+.rail-nav{display:flex;flex-direction:column;gap:2px}
+.rail-nav .k-nav-title:first-child{padding-top:12px}
+.k-nav-item svg{flex:none;color:var(--k-faint);transition:color var(--k-move) var(--k-ease)}
+.k-nav-item:hover svg,.k-nav-item.is-on svg{color:currentColor}
+a.k-nav-item,a.k-nav-item:hover{text-decoration:none}
 
-.rail-nav{padding:10px 0;position:relative;z-index:2}
-.rail-nav .sec{font-family:var(--mono);font-size:9px;letter-spacing:.18em;
-  text-transform:uppercase;color:var(--band-mid);padding:12px 18px 6px;
-  display:flex;align-items:center;gap:8px}
-.rail-nav .sec::after{content:"";flex:1;height:1px;
-  background:linear-gradient(90deg,var(--band-rule),transparent)}
+.rail-fleet{display:flex;flex-direction:column;gap:2px;flex:1 1 0;min-height:104px;overflow-y:auto;
+  scrollbar-width:none;margin:0 -4px;padding:0 4px}
+.rail-fleet::-webkit-scrollbar{display:none}
+.rail-recent{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.rail-recent .pill{font-family:var(--k-font);letter-spacing:.015em;text-transform:none;
+  text-decoration:none}
+.fleetrow .nm{flex:1;min-width:0}
+.fleetrow-word{margin-left:auto;font:500 11.5px/1 var(--k-mono);color:var(--k-vermilion)}
+.fleetrow.more{color:var(--k-faint)}
+.fleetrow .plus{width:8px;text-align:center;color:var(--k-faint)}
 
-.navlink{
-  position:relative;isolation:isolate;overflow:hidden;
-  display:flex;align-items:center;gap:12px;width:100%;
-  border:0;background:none;cursor:pointer;text-align:left;
-  font-family:var(--num);font-weight:700;font-size:14px;color:var(--band-fg);
-  padding:11px 18px;min-height:46px;text-decoration:none;
-  transition:color var(--t-tap) linear,padding-left var(--t-move) var(--ease-out);
-}
-/* the sakura wash */
-.navlink::before{
-  content:"";position:absolute;inset:0;z-index:0;
-  background:linear-gradient(90deg,
-    color-mix(in srgb,var(--sakura) 26%,transparent),transparent 78%);
-  transform:translateX(-100%);
-  transition:transform var(--t-move) var(--ease-out);
-}
-/* the gold rule that grows from the left */
-.navlink::after{
-  content:"";position:absolute;left:0;top:50%;height:0;width:3px;z-index:1;
-  background:var(--gold-leaf);background-size:100% 200%;
-  transform:translateY(-50%);
-  transition:height var(--t-move) var(--ease-spring);
-}
-.navlink > *{position:relative;z-index:2}
-.navlink:hover{text-decoration:none;color:#fff;padding-left:22px}
-.navlink:hover::before{transform:translateX(0)}
-.navlink:hover::after{height:62%}
-.navlink svg{width:18px;height:18px;flex:none;
-  transition:transform var(--t-move) var(--ease-spring)}
-.navlink:hover svg{transform:scale(1.14) rotate(-6deg)}
-.navlink .count{margin-left:auto;font-family:var(--mono);font-size:10px;
-  background:var(--band-rule);color:var(--band-fg);padding:2px 8px;font-weight:700;
-  border-radius:99px}
-.navlink[aria-current="page"]{
-  color:var(--slab-rose-fg);
-  background:linear-gradient(90deg,var(--rose),
-    color-mix(in srgb,var(--rose) 40%,transparent));
-}
-.navlink[aria-current="page"]::after{height:76%;background:var(--gold)}
-.navlink[aria-current="page"]::before{display:none}
-.navlink[aria-current="page"] .count{background:rgba(0,0,0,.3);color:#fff}
+/* A server's state as a lamp: lit when it is up, vermilion when it fell. */
+.state{width:8px;height:8px;flex:none;border-radius:50%;--tone:var(--k-faint);
+  background:var(--tone);box-shadow:0 0 0 3px color-mix(in srgb,var(--tone) 22%,transparent)}
+.state.running{--tone:var(--k-jade)}
+.state.starting,.state.stopping{--tone:var(--k-amber)}
+.state.crashed{--tone:var(--k-vermilion)}
+.state.orphan{--tone:var(--k-wisteria)}
+.state.incomplete{--tone:var(--k-gold)}
+.state.installing{--tone:var(--k-sky)}
+html.js-motion .state.running{animation:beat 2.8s var(--k-ease) infinite}
 
-.rail-fleet{flex:1;overflow-y:auto;padding:4px 0 12px;position:relative;z-index:2;
-  min-height:0}
-.fleetrow{
-  position:relative;isolation:isolate;overflow:hidden;
-  display:flex;align-items:center;gap:10px;width:100%;
-  border:0;background:none;cursor:pointer;text-align:left;color:var(--band-fg);
-  padding:9px 18px;min-height:48px;font-family:var(--num);font-size:13.5px;
-  transition:color var(--t-tap) linear,padding-left var(--t-move) var(--ease-out);
-}
-.fleetrow::before{
-  content:"";position:absolute;inset:0;z-index:0;
-  background:linear-gradient(90deg,
-    color-mix(in srgb,var(--sakura) 22%,transparent),transparent 74%);
-  transform:translateX(-100%);
-  transition:transform var(--t-move) var(--ease-out);
-}
-.fleetrow > *{position:relative;z-index:2}
-.fleetrow:hover{color:#fff;padding-left:22px}
-.fleetrow:hover::before{transform:translateX(0)}
-.fleetrow[aria-current="true"]{
-  background:linear-gradient(90deg,
-    color-mix(in srgb,var(--rose) 32%,transparent),transparent);
-  box-shadow:inset 3px 0 0 var(--gold);
-}
-.fleetrow .nm{font-weight:700;min-width:0;overflow:hidden;text-overflow:ellipsis;
-  white-space:nowrap;flex:1}
-.fleetrow .meta{font-family:var(--mono);font-size:9.5px;color:var(--band-mid);
-  display:block;margin-top:1px}
-.fleetrow:hover .meta{color:var(--sakura)}
+/* Who is signed in. The square is the mascot's place. */
+.rail-who{padding-top:12px}
+.who-card{display:flex;align-items:center;gap:12px;padding:12px;border-radius:18px;
+  background:rgb(var(--k-tint) / .045);box-shadow:inset 0 0 0 1px var(--k-line)}
+.cmp{display:grid;flex:none}
+.who-body{flex:1;min-width:0;display:flex;flex-direction:column;gap:5px}
+.who-name{font:600 14.5px/1.2 var(--k-font);color:var(--k-text)}
+.who-role{font-size:12.5px;line-height:1.2;color:var(--k-faint);white-space:nowrap;overflow:hidden;
+  text-overflow:ellipsis}
 
-/* The state dot gets a halo when the server is up, so a glance at the rail
-   answers "is anything running" without reading a word. */
-.state{width:9px;height:9px;flex:none;border-radius:50%;background:var(--faint);
-  position:relative}
-.state.running{background:var(--sage);box-shadow:0 0 0 3px
-  color-mix(in srgb,var(--sage) 26%,transparent);animation:beat 2.4s ease-in-out infinite}
-.state.stopped{background:#7A6A78}
-.state.crashed{background:var(--danger);box-shadow:0 0 0 3px
-  color-mix(in srgb,var(--danger) 30%,transparent)}
-.state.orphan{background:var(--plum)}
-.state.incomplete{background:var(--gold);box-shadow:0 0 0 3px
-  color-mix(in srgb,var(--gold) 30%,transparent)}
-
-.rail-foot{border-top:1px solid var(--band-rule);padding:10px 12px;
-  display:flex;gap:8px;align-items:center;position:relative;z-index:2;flex-wrap:wrap}
-/* The rail is dark in BOTH themes, so anything sitting in it has to take
-   its colours from the band tokens rather than the page ones. `.btn` and
-   `.btn.ghost` default to `--text` on a transparent fill — which in LIGHT
-   mode is dark plum ink on a near-black rail, so the theme toggle and the
-   Activity button were drawn correctly and were completely invisible. */
-.rail-foot .btn{color:var(--band-fg)}
-.rail-foot .btn.ghost::after{background:transparent;border-color:var(--band-rule)}
-.rail-foot .btn.ghost:hover::after{
-  background:var(--band-card);border-color:var(--shrine);
-}
-.rail-foot .btn > .p5-hl{background:var(--shrine)}
+.rail-foot{display:flex;flex-direction:column;gap:10px;padding-top:12px}
+.rail-theme{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;width:100%}
+.rail-theme button{padding:0 8px}
+.rail-foot-row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.act-n{margin-left:2px;padding:3px 7px;border-radius:999px;background:rgb(var(--k-tint) / .1);
+  color:var(--k-text)}
+.conn{display:inline-flex;align-items:center;gap:9px;font-size:13px;color:var(--k-faint)}
+.conn-lamp{width:8px;height:8px;border-radius:50%;flex:none;--tone:var(--k-faint);
+  background:var(--tone);box-shadow:0 0 0 3px color-mix(in srgb,var(--tone) 22%,transparent)}
+.conn.ok .conn-lamp{--tone:var(--k-jade)}
+.conn.bad .conn-lamp{--tone:var(--k-vermilion)}
+.conn.bad{color:var(--k-vermilion)}
+html.js-motion .conn.ok .conn-lamp{animation:beat 2.8s var(--k-ease) infinite}
 
 /* --- the column ---------------------------------------------- */
 #col{flex:1;min-width:0;display:flex;flex-direction:column}
 
 #topbar{
   position:sticky;top:0;z-index:calc(var(--z-nav) - 1);
-  background:color-mix(in srgb,var(--paper) 90%,transparent);
-  backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
-  border-bottom:1px solid var(--edge-ink);
-  display:flex;align-items:center;gap:12px;padding:10px 20px;min-height:62px;
-  flex-wrap:wrap;
+  background-color:rgb(var(--k-ground-rgb) / .82);
+  -webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px);
 }
-#topbar .crumbs{display:flex;align-items:center;gap:8px;min-width:0;flex:1}
-#topbar .crumbs .t{font-family:var(--disp);font-size:17px;
-  letter-spacing:-.012em;line-height:1.15;overflow:hidden;text-overflow:ellipsis;
-  white-space:nowrap;font-weight:600;}
-#topbar .crumbs .s{font-family:var(--mono);font-size:10.5px;color:var(--faint);
-  letter-spacing:.1em;text-transform:uppercase;white-space:nowrap}
-#topbar .spacer{flex:1}
+#topbar .crumbs{display:flex;align-items:center;gap:10px;min-width:0;flex:1;
+  font:500 14.5px/1.2 var(--k-font);color:var(--k-mid)}
+#topbar .crumbs .t{font-weight:600;color:var(--k-text);overflow:hidden;
+  text-overflow:ellipsis;white-space:nowrap}
+#topbar .crumbs .t:only-child{font-weight:500;color:var(--k-mid)}
+.crumb-up{color:var(--k-mid);text-decoration:none;white-space:nowrap}
+.crumb-up:hover{color:var(--k-text);text-decoration:none}
+.crumb-sep{display:grid;color:var(--k-faint)}
+#topactions{gap:8px}
+#topactions:empty{display:none}
+.needpill{gap:9px}
+.jump kbd{background:none;padding:0;margin-left:2px;font:500 11.5px/1 var(--k-mono);
+  color:var(--k-faint)}
+#railtoggle{display:none}
 
-#main{flex:1;padding:22px 20px 90px;min-width:0;position:relative}
+/* The shipped password is still in use: said across the top until it is changed. */
+.ofuda-banner{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:12px 32px;
+  font-size:14px;color:var(--k-text);background:var(--k-amber-wash);
+  border-bottom:1px solid color-mix(in srgb,var(--k-amber) 32%,transparent)}
+.ofuda-banner svg{flex:none;color:var(--k-amber)}
+.ofuda-banner > span{flex:1;min-width:200px}
+.setup-note{margin-bottom:18px}
+.setup-note ul{margin:6px 0 0 18px;padding:0}
+.setup-note .btnrow{margin-top:10px}
+
+#main{flex:1;padding:32px 32px 96px;min-width:0;position:relative}
 .wrap{max-width:1280px;margin:0 auto;min-width:0}
 .wrap.wide{max-width:1600px}
 
-.sec-head{display:flex;align-items:flex-end;gap:16px;flex-wrap:wrap;margin-bottom:18px}
-.sec-head h2{font-family:var(--disp);font-size:clamp(22px,3vw,34px);letter-spacing:-.012em;line-height:1.15;margin:0;font-weight:600;}
+/* A page's head: its title, a line under it, and what you can do. */
+.sec-head{display:flex;align-items:flex-end;gap:16px;flex-wrap:wrap;margin-bottom:22px}
+.sec-head h2{font:600 30px/1.15 var(--k-font);letter-spacing:-.022em;margin:0}
 .sec-head .grow{flex:1}
 
 .grid{display:grid;gap:16px}
@@ -204,59 +133,194 @@
 .g3{grid-template-columns:repeat(3,minmax(0,1fr))}
 .g4{grid-template-columns:repeat(4,minmax(0,1fr))}
 .gauto{grid-template-columns:repeat(auto-fill,minmax(290px,1fr))}
-/* The wiggling polygon bleeds 18px past its card, so any grid that carries
-   hoverable cards needs room for it or the blob is clipped by the scroller. */
-.grid.bleed{padding:18px;margin:-18px}
+.grid.bleed{padding:0;margin:0}
 
 .split{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:18px;align-items:start}
 .split.wide-aside{grid-template-columns:minmax(0,1fr) 420px}
-.sticky{position:sticky;top:82px}
+.sticky{position:sticky;top:96px}
+
+/* --- the rail on a narrow screen: a drawer ------------------- */
+@media (max-width:960px){
+  #rail{
+    position:fixed;left:0;top:0;bottom:0;width:min(300px,86vw);flex-basis:auto;
+    transform:translateX(-100%);transition:transform .34s var(--k-ease);
+    background-color:var(--k-ground-2);
+    box-shadow:30px 0 60px -30px rgb(var(--k-shadow) / calc(.9 * var(--k-shadow-k)));
+  }
+  body.rail-open #rail{transform:none}
+  #railtoggle{display:inline-flex}
+  #main{padding:24px 18px 96px}
+  .rail-foot .btn.sm{min-height:44px}
+}
+@media (max-width:700px){
+  .jump span,.jump kbd{display:none}
+  .jump{width:36px;padding:0}
+  .ofuda-banner{padding:12px 18px}
+}
 
 /* ============================================================
-   instance header + tabs
+   THE FLEET — every server as a card, grouped by what it needs
    ============================================================ */
-.inst-head{
-  border:1px solid var(--edge-ink);background:var(--card);
-  padding:18px;display:flex;gap:18px;align-items:flex-start;flex-wrap:wrap;
-  position:relative;overflow:hidden;border-radius:var(--k-r-md);
-}
-.inst-head .idn{flex:1;min-width:240px}
-.inst-head h1{font-family:var(--disp);font-size:clamp(20px,2.6vw,30px);letter-spacing:-.012em;line-height:1.15;margin:0 0 8px;font-weight:600;}
-.inst-head .facts{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
-.inst-actions{display:flex;gap:9px;flex-wrap:wrap;align-items:center}
+.fleet-head .lede{margin:8px 0 0;font-size:16px;color:var(--k-mid);max-width:70ch}
+.fleet-engine{margin:8px 0 0;font-size:11.5px;letter-spacing:.14em;text-transform:uppercase;
+  color:var(--k-faint)}
 
-.tabs{
-  display:flex;gap:0;overflow-x:auto;border:1px solid var(--edge-ink);
-  border-top:0;background:var(--card);scrollbar-width:thin;border-radius:var(--k-r-md);
+.fleet-figs{display:flex;flex-wrap:wrap;gap:12px;margin-bottom:18px}
+.fleet-fig{display:grid;grid-template-columns:auto minmax(120px,160px) auto;align-items:center;
+  gap:4px 14px;padding:12px 18px;border-radius:var(--k-r-md);background:var(--k-surface);
+  box-shadow:var(--k-edge)}
+.fleet-fig .lbl{font:500 11px/1 var(--k-mono);letter-spacing:.14em;text-transform:uppercase;
+  color:var(--k-band-text)}
+.fleet-fig b{font:500 13.5px/1 var(--k-mono);color:var(--k-text)}
+.fleet-fig .sub{grid-column:1 / -1;font-size:12.5px;color:var(--k-faint)}
+.fleet-fig.warn b{color:var(--k-amber)}
+.fleet-fig .kpi-spark{display:block;height:26px}
+.spark{display:block;width:100%;height:26px;overflow:visible}
+.spark-area{fill:rgb(var(--k-rose-rgb) / .14)}
+.spark-line{fill:none;stroke:var(--k-sakura);stroke-width:1.5;vector-effect:non-scaling-stroke}
+.spark-dot{fill:var(--k-sakura)}
+
+.fleet-bar{display:flex;flex-wrap:wrap;align-items:center;gap:12px;margin-bottom:22px}
+.fleet-search{flex:1 1 260px;display:flex;align-items:center;gap:10px;min-height:44px;
+  padding:0 18px;border-radius:999px;background:var(--k-well);
+  box-shadow:inset 0 0 0 1px var(--k-line-2);color:var(--k-faint);
+  transition:box-shadow var(--k-move) var(--k-ease)}
+.fleet-search:focus-within{box-shadow:inset 0 0 0 1.5px var(--k-sakura)}
+.fleet-search input{flex:1;min-width:0;border:0;background:none;outline:none;box-shadow:none;
+  padding:0;min-height:42px;font:inherit;font-size:14.5px;color:var(--k-text)}
+.seg-n{margin-left:7px;font:500 11.5px/1 var(--k-mono);opacity:.7}
+
+.rackbar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:-8px 0 22px}
+.rb-lbl{font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--k-faint);
+  margin-right:4px}
+.rackchip .rc-g{color:var(--g-ink,var(--k-mid))}
+.rackchip .rc-n{font:500 11.5px/1 var(--k-mono);opacity:.7}
+.rb-more{margin-left:6px;font-size:13px;color:var(--k-faint)}
+.fleet-port{margin-bottom:12px}
+
+.fleet-sets{display:flex;flex-direction:column;gap:30px}
+.fleet-set-h{display:flex;align-items:center;gap:12px;margin:0 0 14px;
+  font:500 11px/1 var(--k-mono);letter-spacing:.16em;text-transform:uppercase;
+  color:var(--k-band-text)}
+.fleet-set-h small{font:inherit;letter-spacing:0;color:var(--k-faint)}
+.fleet-set-h::after{content:"";flex:1;border-top:1px dashed var(--k-line-2)}
+.fleet-set.alarm .fleet-set-h::after{border-top-color:color-mix(in srgb,var(--k-vermilion) 45%,transparent)}
+.fleet-grid{display:grid;gap:16px;grid-template-columns:repeat(auto-fill,minmax(min(100%,340px),1fr))}
+
+.fleet-card{display:flex;flex-direction:column;gap:14px;padding:22px;cursor:pointer;
+  transition:transform var(--k-move) var(--k-ease),box-shadow var(--k-move) var(--k-ease)}
+.fleet-card:hover{transform:translateY(-2px);
+  box-shadow:var(--k-edge),0 18px 40px -22px rgb(var(--k-shadow) / calc(.8 * var(--k-shadow-k)))}
+.fleet-card:focus-visible{outline:2px solid var(--k-sakura);outline-offset:3px}
+.fc-top{display:flex;align-items:center;gap:12px;min-width:0}
+.fc-tick{width:3px;height:18px;border-radius:2px;flex:none;background:var(--g-ink,var(--k-slab))}
+.fc-name{flex:1;min-width:0;margin:0;font:600 19px/1.2 var(--k-font);letter-spacing:-.018em;
+  color:var(--k-text)}
+.fc-what{display:flex;align-items:center;gap:10px;min-width:0;font-size:14px;color:var(--k-mid)}
+.fc-what img{flex:none;border-radius:4px;image-rendering:auto}
+.fc-what svg{flex:none;color:var(--k-faint)}
+.fc-why{margin:0;font-size:14px;line-height:1.5;color:var(--k-mid)}
+.fc-gauges{display:flex;flex-direction:column;gap:10px}
+.fc-foot{display:flex;align-items:center;flex-wrap:wrap;gap:8px 14px;min-width:0;white-space:nowrap;font-size:13.5px;color:var(--k-mid)}
+.fc-foot .mono{font-size:12.5px;color:var(--k-faint)}
+.fc-players{display:inline-flex;align-items:center;gap:8px;white-space:nowrap}
+.fc-players svg{color:var(--k-faint)}
+.racktag{display:inline-flex;align-items:center;gap:6px;min-width:0;max-width:140px;min-height:24px;
+  padding:0 9px;border:0;border-radius:999px;cursor:pointer;font:500 12px/1 var(--k-font);
+  color:var(--k-faint);background:rgb(var(--k-tint) / .05);
+  transition:color var(--k-move) var(--k-ease),background-color var(--k-move) var(--k-ease)}
+.racktag:hover{color:var(--k-text);background:rgb(var(--k-tint) / .1)}
+.racktag svg{flex:none;color:var(--g-ink,currentColor)}
+.fc-acts{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding-top:14px;
+  border-top:1px solid var(--k-line)}
+.fc-acts > a:last-child{margin-left:auto}
+@media (max-width:700px){
+  .fleet-bar .seg{width:100%;overflow-x:auto}
+  .fleet-fig{flex:1 1 100%}
 }
-.tabs button{
-  position:relative;appearance:none;border:0;background:none;cursor:pointer;
-  padding:11px 15px;min-height:46px;white-space:nowrap;
-  font-family:var(--num);font-weight:700;font-size:13.5px;color:var(--mid);
-  display:inline-flex;align-items:center;gap:8px;
+
+/* ============================================================
+   ONE SERVER — its name and state, what you can do, its three
+   readings, and the shelf of tabs
+   ============================================================ */
+.srv-head{display:flex;align-items:flex-start;justify-content:space-between;gap:18px 28px;
+  flex-wrap:wrap;margin-bottom:22px}
+.srv-id{display:flex;flex-direction:column;gap:10px;min-width:0;flex:1 1 380px}
+.srv-title{display:flex;align-items:center;gap:16px;flex-wrap:wrap;min-width:0}
+.srv-name{margin:0;font:600 30px/1.15 var(--k-font);letter-spacing:-.022em;color:var(--k-text);
+  overflow-wrap:anywhere}
+.srv-what{display:flex;align-items:center;gap:10px;font-size:15px;color:var(--k-mid);min-width:0}
+.srv-what img{flex:none;border-radius:4px}
+.srv-what svg{flex:none;color:var(--k-faint)}
+.srv-chips{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.srv-chips:empty{display:none}
+.srv-join{min-height:30px;padding:0 12px;font-size:12.5px;cursor:pointer;border:0}
+.srv-join.guess{box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--k-amber) 45%,transparent)}
+.srv-joinset{font-size:13px;color:var(--k-faint)}
+.srv-acts{display:flex;flex-direction:column;align-items:flex-end;gap:8px}
+.srv-note{font-size:13px;color:var(--k-faint)}
+
+.st-banner{display:flex;align-items:center;gap:16px;flex-wrap:wrap;margin-bottom:18px}
+.st-banner .stb-words{flex:1;min-width:220px}
+.st-banner .stb-words b{display:block;font-size:16px;color:var(--k-text)}
+.st-banner .stb-words p{margin:4px 0 0}
+
+/* The three readings: written into, never rebuilt, so a poll moves only
+   what changed. */
+.vitals{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-bottom:22px}
+.vital{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:8px 16px;
+  padding:16px 20px;border-radius:var(--k-r-md);background:var(--k-surface);
+  box-shadow:var(--k-edge);--tone:var(--k-sakura)}
+.vital[data-tone="warm"]{--tone:var(--k-amber)}
+.vital[data-tone="hot"]{--tone:var(--k-vermilion)}
+.vital[data-tone="off"],.vital[data-tone="unknown"]{--tone:var(--k-faint)}
+.vt-lbl{display:flex;align-items:center;gap:8px;font:500 11px/1 var(--k-mono);
+  letter-spacing:.14em;text-transform:uppercase;color:var(--k-band-text)}
+.vt-dot{width:7px;height:7px;border-radius:50%;background:var(--tone)}
+.vt-num{grid-row:2;display:flex;align-items:baseline;gap:5px;
+  font:600 26px/1 var(--k-font);letter-spacing:-.02em;color:var(--k-text);
+  font-variant-numeric:tabular-nums}
+.vital[data-tone="off"] .vt-num,.vital[data-tone="unknown"] .vt-num{color:var(--k-faint)}
+.vt-unit{font:500 13px/1 var(--k-mono);letter-spacing:0;color:var(--k-faint)}
+.vital > .lmeter{grid-row:2;grid-column:2;align-self:center}
+.vt-sub{grid-column:1 / -1;font-size:13px;color:var(--k-faint)}
+.vt-seats{grid-row:2;grid-column:2;display:flex;align-items:center;gap:8px;min-width:0}
+.vt-petals{display:flex;flex-wrap:wrap;gap:3px;min-width:0}
+.vt-petal{width:7px;height:7px;border-radius:2px;background:rgb(var(--k-tint) / .1);
+  transition:background-color .4s var(--k-ease),transform .4s var(--k-spring)}
+.vt-petal.on{background:var(--tone)}
+html.js-motion .vt-petal.just{transform:scale(1.5)}
+.vt-more{font:500 12px/1 var(--k-mono);color:var(--k-mid)}
+.vt-still *{transition:none !important}
+
+/* The shelf: Run, Build, Care. The open slip is gold, because it is chosen. */
+.shelf{margin-bottom:24px}
+.shelf .sg-label{padding:0}
+.slipbtn{display:inline-flex;align-items:center;gap:8px;font:500 14px/1 var(--k-font);
+  color:var(--k-mid);white-space:nowrap}
+.slipbtn:disabled{cursor:not-allowed;transform:none}
+.slipbtn .n{background:rgb(var(--k-tint) / .1);padding:3px 6px;border-radius:999px;
+  color:inherit}
+.slipbtn[aria-selected="true"] .n{background:rgb(var(--k-ground-rgb) / .16)}
+.tabbody{min-width:0}
+
+@media (max-width:960px){
+  .vitals{grid-template-columns:1fr}
+  .srv-acts{align-items:flex-start;width:100%}
+  .shelf{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;margin-inline:-18px;
+    padding-inline:18px}
+  .shelf::-webkit-scrollbar{display:none}
+  .shelf .k-shelf-g>div{flex-wrap:nowrap}
 }
-.tabs button + button{border-left:1px solid var(--rule-2)}
+
+
+
 /* A tab is a blob host, so it needs all three layers. It had two: a blob
    at 0 and content, with NOTHING between them, so a hover painted
    saturated sakura straight across the label. Same fault `.btn.ghost`
    had. The fill is opaque and the selected state now lives on it rather
    than on the button's own background, which sits below the blob. */
-.tabs button::after{
-  content:"";position:absolute;inset:0;z-index:1;pointer-events:none;
-  background:var(--card);
-  transition:background var(--t-tap) linear;
-}
-.tabs button > *:not(.p5-hl){position:relative;z-index:2}
-.tabs button > .p5-hl{background:var(--sakura);left:-6px;right:-6px;top:-2px;bottom:-2px}
-.tabs button:hover{color:var(--text)}
-.tabs button:hover::after{background:var(--sakura-soft)}
-.tabs button[aria-selected="true"]{color:var(--slab-fg)}
-.tabs button[aria-selected="true"]::after{background:var(--band-bg)}
-.tabs button[aria-selected="true"] > .p5-hl{display:none}
-.tabs button svg{width:15px;height:15px}
-.tabs button .n{font-family:var(--mono);font-size:10px;background:var(--sakura-soft);
-  color:var(--rose);padding:1px 6px;font-weight:700}
-.tabs button[aria-selected="true"] .n{background:var(--rose);color:var(--slab-rose-fg)}
+
 
 .tabbody{margin-top:18px}
 
@@ -557,12 +621,8 @@ html.js-motion .modal{animation:pop .24s cubic-bezier(.2,.9,.3,1.3) both}
   .roul{grid-template-columns:minmax(0,1fr)}
 }
 @media (max-width:960px){
-  #rail{
-    position:fixed;left:0;top:0;bottom:0;transform:translateX(-100%);
-    transition:transform .26s cubic-bezier(.2,.9,.3,1.1);
-    box-shadow:14px 0 30px rgba(0,0,0,.35);width:min(300px,84vw);flex-basis:auto;
-  }
-  body.rail-open #rail{transform:none}
+
+
   /* The scrim has to live in #shell's stacking context, not body's.
      #shell is position:relative z-index:2, so everything inside it -- the
      rail at 60, the topbar at 59, this at 58 -- is ranked against its
@@ -599,16 +659,12 @@ html.js-motion .modal{animation:pop .24s cubic-bezier(.2,.9,.3,1.3) both}
   /* A long rail has to be reachable on a short phone -- and it has to
      stop its own scrolling from chaining out to the page the moment it
      hits an end, which is the same fault one level down. */
-  body.rail-open #rail{overflow-y:auto;overscroll-behavior:contain}
-  .rail-fleet{overscroll-behavior:contain}
+
 
   /* Clearly a drawer rather than a panel that happens to be over the
      page: it comes off the left edge with a lip, and its own shadow
      does the separating. */
-  body.rail-open #rail{
-    border-right:1px solid var(--band-rule);
-    box-shadow:18px 0 44px rgba(0,0,0,.45);
-  }
+
 
   /* The rail footer's two controls are .btn.sm, which is a 36px target --
      fine for a mouse, under every touch guideline for a finger, and these
@@ -618,10 +674,8 @@ html.js-motion .modal{animation:pop .24s cubic-bezier(.2,.9,.3,1.3) both}
      Specificity matters here: `.btn.icon.sm` is (0,3,0), so a plain
      `.rail-foot .btn` at (0,2,0) loses to it and the icon button stays
      36px. These have to name the same classes to outrank it. */
-  .rail-foot .btn.sm{min-height:44px}
-  .rail-foot .btn.icon.sm{width:44px;min-height:44px}
 
-  #railtoggle{display:inline-flex!important}
+
   .fm{grid-template-columns:minmax(0,1fr)}
   .fm-side{display:flex;flex-wrap:wrap;overflow:hidden}
   .fm-side .hd{width:100%}
@@ -641,8 +695,7 @@ html.js-motion .modal{animation:pop .24s cubic-bezier(.2,.9,.3,1.3) both}
      Neither rule touches `position`, so the layering check still passes. */
   .grid.bleed{padding-left:0;padding-right:0;margin-left:0;margin-right:0}
   .grid.bleed > * > .p5-hl{left:0;right:0}
-  #topbar{padding:9px 14px}
-  .inst-head{padding:14px}
+
   #drawer{width:100vw;max-height:70vh}
   .catgrid{grid-template-columns:repeat(2,minmax(0,1fr))}
   .modrow{flex-wrap:wrap}
@@ -668,7 +721,7 @@ html.js-motion .modal{animation:pop .24s cubic-bezier(.2,.9,.3,1.3) both}
    (z 100) so a button inside a dialog still pops, and BELOW the
    toasts (z 120) so a burst never covers a message. Nothing in
    it is interactive and nothing in it is read out.             */
-.navlink,.fleetrow,.tabs button{isolation:isolate}
+
 #burstlayer{
   position:fixed;inset:0;z-index:110;pointer-events:none;overflow:hidden;
 }
@@ -1225,8 +1278,7 @@ html.js-motion .reel.dealing .reelrow{animation:dealIn .3s var(--ease-out) both}
 }
 /* The display faces carry no CJK, so the marks name a stack that does and
    fall back to the body face rather than to a box glyph. */
-.rack .motif-glyph,.ema-plaque .burn,.hangrow .hg,.motifpick .g,
-.rackchip .rc-g,.svcard .racktag .rt-g,.inked .ink-glyph{
+.rack .motif-glyph,.ema-plaque .burn,.hangrow .hg,.motifpick .g,.inked .ink-glyph{
   font-family:"Yu Gothic UI","Hiragino Sans","Noto Sans JP","Meiryo",
     "Microsoft YaHei",var(--body);
   line-height:1;
@@ -1618,41 +1670,11 @@ html.js-motion .carry{animation:carryIn .26s var(--ease-spring) both}
    A second axis, not a fifth segment: "running" and "on the
    Survival rack" are different questions and you want both.   */
 
-.rackbar{
-  display:flex;align-items:center;gap:8px;flex-wrap:wrap;
-  margin:0 0 18px;padding:9px 12px;
-  border-left:5px solid var(--rose);background:var(--paper-2);
-}
-.rackbar .rb-lbl{
-  font-size:9.5px;letter-spacing:.14em;text-transform:uppercase;
-  color:var(--faint);font-weight:700;
-}
-.rackbar .rb-more{
-  margin-left:auto;font-family:var(--mono);font-size:11px;color:var(--rose);
-}
-.rackchip .rc-g{font-size:13px;color:var(--g-ink)}
-.rackchip .rc-n{font-size:10px;color:var(--faint);font-weight:700}
-.rackchip[aria-pressed="true"]{
-  background:var(--g-ink);border-color:var(--g-ink);color:var(--card);
-}
-.rackchip[aria-pressed="true"] .rc-g,
-.rackchip[aria-pressed="true"] .rc-n{color:inherit}
 
 /* the rack tag on a server card */
 .svcard .sv-foot{display:flex;align-items:center;gap:9px;min-width:0}
 .svcard .sv-ran{font-size:10.5px;color:var(--faint);flex:1;min-width:0}
-.svcard .racktag{
-  display:inline-flex;align-items:center;gap:6px;max-width:56%;flex:none;
-  padding:3px 9px;border:1px solid var(--rule);background:var(--card);
-  cursor:pointer;font-family:var(--mono);font-size:10px;letter-spacing:.05em;
-  color:var(--mid);
-  transition:border-color var(--t-tap),color var(--t-tap),
-             background var(--t-tap);border-radius:var(--k-r-md);
-}
-.svcard .racktag:hover{
-  border-color:var(--g-ink);color:var(--g-ink);background:var(--paper-2);
-}
-.svcard .racktag .rt-g{font-size:12px;color:var(--g-ink)}
+
 
 /* --- the rail --------------------------------------------------
    The rail is not the fleet. It shows five: what is up, then
@@ -1661,17 +1683,6 @@ html.js-motion .carry{animation:carryIn .26s var(--ease-spring) both}
    rail and the rack screen agree without the rail spending a
    word on it.                                                 */
 
-.fleetrow .gtick{
-  position:absolute;left:0;top:9px;bottom:9px;width:3px;z-index:1;
-  background:var(--g-ink);
-}
-.fleetrow.more{color:var(--band-mid);min-height:42px}
-.fleetrow.more:hover{color:#fff}
-.fleetrow.more .plus{
-  font-family:var(--num);font-weight:600;font-size:15px;line-height:1;
-  width:9px;text-align:center;flex:none;color:var(--sakura);
-}
-.fleetrow.more .nm{font-size:12.5px;font-weight:700}
 
 /* --- responsive ------------------------------------------------ */
 
@@ -2728,81 +2739,32 @@ html.js-motion #main.settling{animation:settleIn .16s var(--ease-out) both}
    already draws itself with border-top:0), so the three read as
    one continuous slab. A recessed ground so the three plaques
    on it have something to sit on.                             */
-.vitals{
-  border:1px solid var(--edge-ink);border-top:0;
-  background-color:var(--paper-2);background-image:var(--washi);
-  padding:15px;display:grid;gap:13px;
-  grid-template-columns:repeat(auto-fit,minmax(230px,1fr));border-radius:var(--k-r-md);
-}
+
 
 /* --- one reading --------------------------------------------- */
-.vital{
-  position:relative;overflow:hidden;min-width:0;
-  border:1px solid var(--edge-ink);
-  background-color:var(--card);background-image:var(--washi);
-  box-shadow:var(--lift-1);
-  padding:13px 14px 12px;
-  display:flex;flex-direction:column;
-  transition:background-color .45s var(--ease-out);border-radius:var(--k-r-md);
-}
+
 
 /* The tone, carried where it is visible even when the mechanism is empty.
    The clipped ends are the house -8deg, cut rather than skewed so the bar
    still spans the full width. */
-.vt-edge{
-  position:absolute;left:0;right:0;top:0;height:5px;
-  background-color:var(--vt);pointer-events:none;
-  border-radius:999px;
-  transition:background-color .45s var(--ease-out);
-}
 
-.vt-row{display:flex;gap:13px;align-items:center;min-width:0}
-.vt-art{position:relative;flex:none;width:62px;height:70px}
-.vt-read{min-width:0;flex:1}
 
-.vt-lbl{
-  display:flex;align-items:center;gap:6px;
-  font-family:var(--mono);font-size:9.5px;letter-spacing:.15em;
-  text-transform:uppercase;color:var(--faint);line-height:1;
-}
-.vt-dot{
-  width:7px;height:7px;flex:none;background-color:var(--vt);
-  border-radius:999px;
-  transition:background-color .45s var(--ease-out);
-}
-.vt-num{
-  display:flex;align-items:baseline;gap:5px;margin-top:5px;
-  font-family:var(--num);font-weight:600;letter-spacing:-.03em;
-  font-variant-numeric:tabular-nums;line-height:1;
-}
 /* Never broken across lines. "3.4" on one line and "GB" on the next stops
    being a figure and starts being two words. */
-.vt-val{font-size:clamp(24px,3.1vw,31px);color:var(--text);white-space:nowrap}
-.vt-unit{font-size:13px;font-weight:700;color:var(--faint)}
-.vt-sub{
-  margin-top:6px;font-family:var(--mono);font-size:10.5px;
-  letter-spacing:.03em;color:var(--faint);line-height:1.35;
-}
+
 
 /* --- what the colour means -----------------------------------
    calm / warning / danger, all out of tokens that already swap
    with the theme, so neither block needs its own palette.      */
-.vital[data-tone="calm"]{--vt:var(--sage);--vt-soft:var(--sage-soft)}
-.vital[data-tone="warm"]{--vt:var(--gold);--vt-soft:var(--gold-soft)}
-.vital[data-tone="hot"]{--vt:var(--danger);--vt-soft:var(--danger-soft)}
-.vital[data-tone="off"]{--vt:var(--rule);--vt-soft:var(--paper-3)}
-.vital[data-tone="unknown"]{--vt:var(--faint);--vt-soft:var(--paper-3)}
 
-.vital[data-tone="warm"] .vt-sub,
-.vital[data-tone="hot"] .vt-sub{color:var(--vt);font-weight:700}
+
 /* Near the limit the whole plaque takes the wash, so it is the card that
    catches the eye rather than a word in it. */
-.vital[data-tone="hot"]{background-color:var(--vt-soft)}
+
 /* A number that is not a reading must not look like one. */
-.vital[data-tone="off"] .vt-val,
-.vital[data-tone="unknown"] .vt-val{color:var(--faint)}
+
 /* Down is not the same as unreadable: the art stays, paled. */
-.vital[data-tone="off"] .vt-art{opacity:.42}
+
 
 /* --- CPU: a torii standing in the tide -----------------------
    .vt-tide spans EXACTLY the water's range -- the ground line
@@ -2810,116 +2772,41 @@ html.js-motion #main.settling{animation:settleIn .16s var(--ease-out) both}
    own height maps 0..100 onto the gate with no hard-coded pixel
    anywhere. The gate paints over the water (DOM order), so the
    silhouette stays crisp at every level.                       */
-.vt-torii > i,
-.vt-torii > .vt-gate{position:absolute}
 
-.vt-tide{
-  left:0;right:0;top:7px;bottom:9px;
-  transform:translateY(100%);
-  background-color:color-mix(in srgb,var(--vt) 38%,transparent);
-  transition:transform .75s var(--ease-out),
-    background-color .45s var(--ease-out);
-}
+
 /* The crest. Full-strength and 2.5px, because this line is the reading --
    the wash behind it is only there so the water has a body. */
-.vt-tide::after{
-  content:"";position:absolute;left:0;right:0;top:-2px;height:2.5px;
-  background-color:var(--vt);
-}
+
 /* and the scallop riding on it. */
-.vt-tide::before{
-  content:"";position:absolute;left:-13px;right:-13px;top:-6px;height:7px;
-  background-image:radial-gradient(ellipse 6.5px 6px at 50% 100%,
-    var(--vt) 70%,transparent 72%);
-  background-size:13px 7px;background-repeat:repeat-x;
-  background-position:0 0;
-  animation:vtTide 2.9s linear infinite;
-}
+
 @keyframes vtTide{from{background-position:0 0}to{background-position:-13px 0}}
 
 /* The high-water mark: 85%, where CPU stops being busy and starts being a
    problem. Drawn over the water so it stays findable when submerged. */
-.vt-mark{left:6px;right:6px;top:7px;bottom:9px;pointer-events:none}
-.vt-mark::before{
-  content:"";position:absolute;left:0;right:0;top:15%;height:0;
-  border-top:1px dashed color-mix(in srgb,var(--gold-ink) 65%,transparent);
-}
 
-.vt-ground{
-  left:0;right:0;bottom:6px;height:3px;
-  background-color:color-mix(in srgb,var(--text) 24%,transparent);
-}
 
-.vt-gate{inset:0;color:var(--vt-gate)}
-.vt-gate i{position:absolute;display:block;background-color:currentColor}
 /* kasagi — the top beam, ends turned up, same cut as .rack .kasagi */
-.vt-gate .kasagi{
-  left:1px;right:1px;top:4px;height:6px;
-  clip-path:polygon(0 60%,4% 0,96% 0,100% 60%,100% 100%,0 100%);
-}
-.vt-gate .shimaki{left:7px;right:7px;top:11px;height:3px}
-.vt-gate .gakuzuka{left:calc(50% - 2.5px);width:5px;top:14px;height:7px}
-.vt-gate .nuki{left:9px;right:9px;top:21px;height:4px}
-.vt-gate .post{top:10px;bottom:8px;width:9px}
-.vt-gate .post.l{left:11px;border-radius:999px}
-.vt-gate .post.r{right:11px;border-radius:999px}
+
 
 /* --- Memory: a chochin that fills with light -----------------
    .body clips with overflow plus its own border-radius, so the
    light is cut to the paper barrel without a mask or a
    clip-path id that could collide with anything else.          */
-.vt-chochin > i,
-.vt-chochin > .body{position:absolute}
-.vt-chochin .cord{
-  left:calc(50% - 1.25px);top:0;width:2.5px;height:8px;
-  background-color:var(--band-bg);
-}
+
+
 /* The wa — the hoops at each end. NARROWER than the belly, which is the
    whole difference between a chochin and a capsule. */
-.vt-chochin .cap{
-  left:calc(50% - 8.5px);width:17px;height:5px;
-  background-color:var(--band-bg);
-}
-.vt-chochin .cap.top{top:7px}
-.vt-chochin .cap.bot{top:56px}
-.vt-chochin .tassel{
-  left:calc(50% - 1.5px);top:61px;width:3px;height:8px;
-  background-color:var(--shrine);
-}
+
+
 /* The belly. Rounded hard enough at both ends that the paper tapers into
    the hoops instead of meeting them square. */
-.vt-chochin .body{
-  left:calc(50% - 21px);width:42px;top:11px;height:46px;
-  overflow:hidden;border:1px solid var(--edge-ink);
-  border-radius:36% 36% 33% 33%/30% 30% 26% 26%;
-  background-color:var(--card-2);
-}
-.vt-chochin .lit{
-  position:absolute;inset:0;transform:translateY(100%);
-  background-color:var(--vt);
-  background-image:linear-gradient(180deg,rgba(255,255,255,.36),
-    rgba(255,255,255,0) 44%,rgba(36,27,40,.17));
-  transition:transform .75s var(--ease-out),
-    background-color .45s var(--ease-out);
-}
-.vt-chochin .ribs{
-  position:absolute;inset:0;pointer-events:none;
-  background-image:repeating-linear-gradient(180deg,transparent 0 6px,
-    color-mix(in srgb,var(--text) 20%,transparent) 6px 7.4px);
-}
+
+
 /* The glow is opacity-driven from JS (it is the SECOND reading of the same
    number: level, and how hard it is burning). Its animation is scale only,
    so it can never argue with that inline opacity. */
-.vt-chochin .glow{
-  left:calc(50% - 36px);top:4px;width:72px;height:62px;
-  opacity:0;pointer-events:none;border-radius:50%;
-  background-image:radial-gradient(closest-side,
-    color-mix(in srgb,var(--vt) 88%,transparent) 12%,transparent 74%);
-  transition:opacity .6s var(--ease-out);
-}
-html.js-motion .vt-chochin{animation:sway 6.4s ease-in-out infinite}
-.vt-chochin{transform-origin:50% 3px}
-html.js-motion .vt-chochin .glow{animation:vtHalo 3.4s ease-in-out infinite}
+
+
 @keyframes vtHalo{0%,100%{transform:scale(1)}50%{transform:scale(1.08)}}
 
 /* --- "running, but the node sent no figure" ------------------
@@ -2931,58 +2818,30 @@ html.js-motion .vt-chochin .glow{animation:vtHalo 3.4s ease-in-out infinite}
    buys nothing, and it would make the marker itself depend on
    the document timeline advancing -- the one thing that cannot
    be relied on. It appears the instant the class lands.        */
-.vt-nod{
-  inset:0;opacity:0;pointer-events:none;
-  background-image:repeating-linear-gradient(-45deg,transparent 0 5px,
-    color-mix(in srgb,var(--faint) 26%,transparent) 5px 10px);
-}
-.vt-art.is-blank .vt-nod{opacity:1}
-.vt-art.is-blank .vt-gate,
-.vt-art.is-blank .vt-tide,
-.vt-art.is-blank .vt-mark,
-.vt-art.is-blank .body,
-.vt-art.is-blank .cord,
-.vt-art.is-blank .cap,
-.vt-art.is-blank .tassel{opacity:.34}
+
 
 /* --- Players: one blossom per seat ---------------------------
    No art box and no level, because a count out of a max is not
    a percentage. The field sits on the floor of the plaque so
    the three cards still line up.                               */
-.vital-players .vt-seats{
-  margin-top:auto;padding-top:11px;min-height:28px;
-  display:flex;align-items:flex-start;gap:8px;flex-wrap:wrap;
-}
-.vt-petals{display:flex;flex-wrap:wrap;gap:4px;align-content:flex-start}
+
+
 /* An empty seat has to be legible or "17 seats free" is only a sentence.
    --rule is too close to the card in both themes, so the buds are a wash
    of --faint instead: present, clearly not open. */
-.vt-petal{
-  width:12px;height:12px;flex:none;
-  background-color:color-mix(in srgb,var(--faint) 45%,transparent);
-  -webkit-mask-image:var(--mon-mask);mask-image:var(--mon-mask);
-  -webkit-mask-size:contain;mask-size:contain;
-  -webkit-mask-repeat:no-repeat;mask-repeat:no-repeat;
-  -webkit-mask-position:center;mask-position:center;
-  transform:scale(.66);
-  transition:background-color .45s var(--ease-out),
-    transform .4s var(--ease-spring);
-}
-.vt-petal.on{background-color:var(--vt);transform:none}
+
+
 /* A seat changing hands. NO fill-mode, and instance.js strips `.just` on a
    setTimeout rather than on animationend -- a throttled tab never fires
    animationend, and a blossom abandoned mid-pop would sit at a third of
    its size for good. */
-.vt-petal.just{animation:vtPetal .42s var(--ease-spring)}
+
 @keyframes vtPetal{
   0%{transform:scale(.3) rotate(-34deg)}
   60%{transform:scale(1.16) rotate(6deg)}
   100%{transform:none}
 }
-.vt-more{
-  font-family:var(--mono);font-size:10px;font-weight:700;letter-spacing:.05em;
-  color:var(--vt);align-self:center;
-}
+
 
 /* --- the first reading arrives, it does not fill up ----------
    instance.js sets this for exactly one style flush on the very
@@ -2995,51 +2854,13 @@ html.js-motion .vt-chochin .glow{animation:vtHalo 3.4s ease-in-out infinite}
    it read correctly. Landing the first value with no transition
    makes the opening state right under any timeline, and only
    real changes move after that.                                */
-.vitals.vt-still .vt-tide,
-.vitals.vt-still .vt-chochin .lit,
-.vitals.vt-still .vt-chochin .glow,
-.vitals.vt-still .vt-petal,
-.vitals.vt-still .vt-edge,
-.vitals.vt-still .vt-dot,
-.vitals.vt-still .vital{transition:none}
+
 
 /* --- narrow ---------------------------------------------------
    Two up with Players across the foot, then one up on a phone.
    The rail is the thing the user asked to be able to see, so it
    keeps its size rather than collapsing into a strip.          */
-@media (max-width:860px){
-  .vitals{grid-template-columns:repeat(2,minmax(0,1fr));padding:13px;gap:11px}
-  .vital-players{grid-column:1 / -1}
-  .vital{padding:11px 12px 10px}
-  .vt-art{width:54px;height:62px}
-  .vt-row{gap:11px}
-  .vt-val{font-size:21px}
-  .vt-chochin .body{left:calc(50% - 18px);width:36px;height:40px;top:10px}
-  .vt-chochin .cap{left:calc(50% - 7.5px);width:15px}
-  .vt-chochin .cap.top{top:6px}
-  .vt-chochin .cap.bot{top:49px}
-  .vt-chochin .tassel{top:54px;height:7px}
-  .vt-chochin .glow{left:calc(50% - 31px);width:62px;height:54px}
-}
-@media (max-width:430px){
-  .vitals{grid-template-columns:minmax(0,1fr)}
-  .vt-val{font-size:24px}
-  .vt-petal{width:11px;height:11px}
-}
 
-@media (prefers-reduced-motion:reduce){
-  .vt-tide::before,
-  .vt-chochin,
-  .vt-chochin .glow,
-  .vt-petal.just{animation:none}
-  .vt-tide,
-  .vt-chochin .lit,
-  .vt-chochin .glow,
-  .vt-petal,
-  .vt-edge,
-  .vt-dot,
-  .vital{transition:none}
-}
 
 /* ============================================================
    ACTIVITY — THE SHRINE ROAD
@@ -3617,28 +3438,7 @@ html.js-motion #gate.shaking .gate-card{animation:gateNo .42s ease-in-out}
    an avatar menu -- on a panel where several people have
    different powers, which one you are right now is worth a line
    of its own.                                                    */
-.rail-who{padding:8px 12px 0;position:relative;z-index:2}
-.who-card{
-  display:flex;align-items:center;gap:10px;padding:9px 10px;
-  background:var(--band-card);border:1px solid var(--band-rule);
-  clip-path:polygon(0 0,100% 0,100% 100%,7px 100%,0 calc(100% - 7px));
-}
-.who-mark{
-  width:28px;height:28px;flex:none;display:grid;place-items:center;
-  background:var(--shrine);color:var(--band-fg);
-  font-family:var(--disp);font-size:13px;line-height:1.15;
-  clip-path:polygon(50% 0,100% 26%,100% 100%,0 100%,0 26%);font-weight:600;
-}
-.who-body{flex:1;min-width:0}
-.who-name{font-family:var(--num);font-weight:600;font-size:13px;color:var(--band-fg)}
-.who-role{
-  font-size:9.5px;letter-spacing:.14em;text-transform:uppercase;
-  color:var(--band-mid);margin-top:1px;
-}
-.rail-who .btn{color:var(--band-mid)}
-.rail-who .btn.ghost::after{background:transparent;border-color:var(--band-rule)}
-.rail-who .btn.ghost:hover::after{background:var(--danger-soft);border-color:var(--danger)}
-.rail-who .btn:hover{color:var(--danger)}
+
 
 /* ============================================================
    ADMINISTRATION — the register and the ledger
@@ -3735,9 +3535,7 @@ html.js-motion .ofuda-user.boss::before{animation:foil 6s linear infinite}
 }
 .rolecard:hover{transform:translateY(-2px);border-color:var(--sakura-deep)}
 .rolecard.on{border-color:var(--rose);background:var(--rose-soft)}
-.rc-name{font-family:var(--num);font-weight:600;font-size:13px;
-  text-transform:capitalize}
-.rc-what{font-size:11.5px;color:var(--mid);line-height:1.4}
+
 
 .permgrid{display:grid;gap:5px}
 .permrow{

@@ -19,7 +19,7 @@
 import {
   h, hl, mount, clear, icon, api, toast, toastError, $, $$,
   readTheme, applyTheme, prefs, loadingFox, empty, pill, ago, duration,
-  pageSkeleton, heldFor, dissolve, mascot, debounce,
+  pageSkeleton, heldFor, dissolve, mascot, debounce, brand, segmented, stateInfo,
 } from './core.js';
 import {
   adoptRunning, onJobsChanged, jobsRunning, openDrawer, activeJobs, mountTray,
@@ -485,125 +485,100 @@ function startFleetPolling() {
    calls behind these screens regardless -- this only avoids offering a
    door that opens onto a permission error. */
 const NAV = [
-  { group: 'The shrine', items: [
-    { name: 'fleet', path: '/', label: 'Fleet', icon: 'server' },
+  { group: 'Servers', items: [
+    { name: 'fleet', path: '/', label: 'The fleet', icon: 'server' },
     { name: 'groups', path: '/groups', label: 'Racks', icon: 'layers' },
-  ] },
-  { group: 'Make', items: [
     { name: 'create', path: '/create', label: 'New server', icon: 'plus',
       needs: 'server.create' },
+  ] },
+  { group: 'Find', items: [
     { name: 'discover', path: '/discover', label: 'Discover', icon: 'compass' },
     { name: 'roulette', path: '/roulette', label: 'Mod Roulette', icon: 'dice',
       needs: 'roulette.use' },
   ] },
-  { group: 'Keep', items: [
+  { group: 'Yours', items: [
     { name: 'settings', path: '/settings', label: 'Settings', icon: 'gear' },
     { name: 'gate', path: '/gate', label: 'The Gate', icon: 'torii', admin: true },
   ] },
 ];
 const NAV_ITEMS = NAV.flatMap((g) => g.items);
 
-function lantern(glyph, second) {
-  return h(`div.lantern${second ? '.l2' : ''}`, { 'aria-hidden': 'true' },
-    h('div.cord'),
-    h('div.body', h('div.glyph', glyph)));
+const THEMES = [
+  { value: 'light', label: 'Light' },
+  { value: 'dark', label: 'Dark' },
+  { value: 'system', label: 'System' },
+];
+
+function themeSwitch() {
+  const seg = segmented(THEMES, readTheme(), (v) => applyTheme(v), 'Theme');
+  seg.id = 'themebtn';
+  seg.classList.add('rail-theme');
+  return seg;
 }
 
 function buildRail() {
-  return h('nav#rail', { 'aria-label': 'Primary' },
-    // The pink rope down the rail's edge, with its paper shide.
-    h('span.rail-rope', { 'aria-hidden': 'true' }),
-    h('a.rail-brand', { href: '#/' },
-      mascot('fox-prowl', 44, { cls: 'rail-mark' }),
-      h('span',
-        h('span.wm', 'BlessForge'),
-        h('span.tag', 'Shrine of servers')),
-    ),
-    h('div.rail-lanterns', lantern('狐'), lantern('祝', true)),
+  return h('nav#rail.k-side', { 'aria-label': 'Primary' },
+    h('a.rail-brand', { href: '#/', 'aria-label': 'Kitsuden Hosting, the fleet' },
+      brand('House panel')),
     h('div.rail-nav', { id: 'railnav' }),
     h('div.rail-fleet', { id: 'railfleet', 'aria-label': 'Servers' }),
-    // The companion: patrols a strip of grass, and reacts to the work.
-    buildCompanion(),
     // Who you are signed in as, and the way out. It sits above the
     // controls rather than in a menu behind an avatar: on a panel where
     // several people have different powers, "which of us am I right now"
     // is worth a line of its own.
     h('div.rail-who', { id: 'railwho' }),
     h('div.rail-foot',
-      h('button.btn.icon.sm.ghost', {
-        id: 'themebtn', 'aria-label': 'Switch between light and dark',
-        onclick: cycleTheme,
-      }, icon(readTheme() === 'light' ? 'sun' : 'moon', 15)),
-      h('button.btn.sm.ghost', {
-        id: 'activitybtn', onclick: () => openDrawer(),
-      }, icon('activity', 14), h('span', 'Activity')),
-      h('span.conn', { id: 'healthpill', title: 'Checking the connection' },
-        h('span.conn-lamp', { 'aria-hidden': 'true' }), h('span', 'checking')),
+      themeSwitch(),
+      h('div.rail-foot-row',
+        h('button.btn.sm', {
+          id: 'activitybtn', onclick: () => openDrawer(),
+        }, icon('bell', 14), h('span', 'Activity')),
+        h('span.conn', { id: 'healthpill', title: 'Checking the connection' },
+          h('span.conn-lamp', { 'aria-hidden': 'true' }), h('span', 'Checking'))),
     ),
   );
 }
 
 /* --- the companion -------------------------------------------
-   A pixel shrine-keeper walking a strip of grass above your name. It is
-   decoration, and says nothing only it knows: it mines while a job runs,
-   celebrates when one finishes, winces when one fails, and does a little
-   something when clicked. The patrol is a CSS animation, so if the timeline
-   never runs it simply stands at its post. */
-const EMOTES = [
-  ['wave', 'Hello!'], ['jump', 'Hup!'], ['piglindance', 'A little dance.'],
-  ['nod', 'All quiet here.'], ['eat', 'Snack break.'], ['skip', 'Tra-la.'],
-  ['sneakspam', 'Sneaky.'], ['mcjump', 'Boing.'], ['surprise', 'Oh!'],
-];
+   The mascot's place beside your name. It is decoration, and says nothing
+   only it knows: its pose changes while a job runs, when one finishes and
+   when one fails. Until the new mascot is drawn it is an empty slot that
+   carries the pose's name (core.js, mascot()). */
 let companionTimer = null;
 
 function buildCompanion() {
-  const sprite = mascot('walk', 40, { cls: 'cmp-sprite' });
-  const say = h('span.cmp-say', { 'aria-hidden': 'true' });
-  const walker = h('span.cmp-walker', sprite, say);
-  return h('div#companion.cmp', { 'aria-hidden': 'false' },
-    h('button.cmp-btn', {
-      type: 'button', 'aria-label': 'The shrine keeper (decoration)',
-      onclick: () => {
-        const [name, line] = EMOTES[Math.floor(Math.random() * EMOTES.length)];
-        companionDo(name, line, 2600);
-      },
-    }, walker),
-    h('span.cmp-grass', { 'aria-hidden': 'true' }));
+  return h('span#companion.cmp', mascot('idle', 48, { cls: 'cmp-sprite' }));
 }
 
 function companionDo(name, line, ms = 0) {
   const host = $('#companion');
   if (!host) return;
-  const sprite = host.querySelector('.cmp-sprite');
-  const say = host.querySelector('.cmp-say');
-  sprite.src = `/assets/mascot/${name}.gif`;
-  say.textContent = line || '';
-  host.classList.toggle('talking', !!line);
+  mount(host, mascot(name, 48, { cls: 'cmp-sprite' }));
   host.classList.toggle('still', name !== 'walk');
   clearTimeout(companionTimer);
   if (ms) companionTimer = setTimeout(companionIdle, ms);
 }
 
 function companionIdle() {
-  if (jobsRunning()) companionDo('mine', 'Working on it…');
-  else companionDo('walk', '');
+  companionDo(jobsRunning() ? 'mine' : 'idle', '');
 }
 
 function paintWho() {
   const host = $('#railwho');
   if (!host || !session.user) return;
   const u = session.user;
+  const role = u.owner ? 'Owner' : (u.role || '').replace(/^./, (c) => c.toUpperCase());
+  const pose = host.querySelector('#companion') || buildCompanion();
   mount(host,
     h('div.who-card',
-      h('span.who-mark', { 'aria-hidden': 'true' },
-        (u.display || u.username).slice(0, 1).toUpperCase()),
+      pose,
       h('div.who-body',
         h('div.who-name.trunc', { title: u.username }, u.display || u.username),
-        h('div.who-role.mono', session.roles?.[u.role] ? u.role : u.role)),
+        h('div.who-role', `${role || 'Signed in'} · signed in`)),
       h('button.btn.icon.xs.ghost', {
         'aria-label': `Sign out of ${u.username}`, title: 'Sign out',
         onclick: () => logout(),
-      }, icon('power', 12))));
+      }, icon('power', 14))));
 }
 
 function paintNav() {
@@ -616,17 +591,19 @@ function paintNav() {
     const items = g.items.filter(allowed);
     if (!items.length) return null;
     return [
-      h('div.sec', g.group),
-      ...items.map((n) => h('a.navlink', {
-        href: `#${n.path}`,
-        'aria-current': state.route.name === n.name ? 'page' : null,
-      }, hl(), icon(n.icon, 17), h('span', n.label),
-        n.name === 'fleet' && needs
-          ? h('span.count.alarm', { title: `${needs} need you` }, String(needs))
-          : n.name === 'fleet' && state.instances.length
-            ? h('span.count', String(state.instances.length))
+      h('div.k-nav-title', g.group),
+      ...items.map((n) => {
+        const on = state.route.name === n.name;
+        return h(`a.k-nav-item.navlink${on ? '.is-on' : ''}`, {
+          href: `#${n.path}`, 'aria-current': on ? 'page' : null,
+        }, icon(n.icon, 18), h('span', n.label),
+          n.name === 'fleet' && state.instances.length
+            ? h(`span.k-count${needs ? '.is-hot' : ''}`,
+              { title: needs ? `${needs} need you` : null },
+              String(state.instances.length))
             : n.name === 'groups' && state.groups.groups.length
-              ? h('span.count', String(state.groups.groups.length)) : null)),
+              ? h('span.k-count', String(state.groups.groups.length)) : null);
+      }),
     ];
   }));
   paintTopbar();
@@ -658,51 +635,50 @@ function paintFleetRail() {
   const openId = state.route.name === 'instance' ? state.route.params.id : null;
   const { rows, more, total } = recentFleet(RAIL_ROWS);
 
+  const needs = state.instances.filter((x) => NEEDS_YOU.has(x.state)).length;
   mount(host,
-    h('div.sec', more ? `Recent · ${rows.length} of ${total}` : `Servers · ${total}`),
+    h('div.k-nav-title.rail-recent',
+      h('span', more ? 'Recent' : 'Servers'),
+      needs ? h('a.pill.bad', { href: '#/' }, `${needs} need you`)
+        : h('span.k-count', String(total))),
     ...rows.map((s) => {
       const g = groupOf(s.server_id);
-      const row = h('button.fleetrow', {
+      const on = s.server_id === openId;
+      const wrong = NEEDS_YOU.has(s.state);
+      const row = h(`button.k-nav-item.fleetrow${on ? '.is-on' : ''}`, {
         type: 'button',
-        'aria-current': s.server_id === openId ? 'true' : null,
-        title: g ? `${s.name} — ${g.name}` : (s.name || ''),
+        'aria-current': on ? 'true' : null,
+        title: [s.name, g?.name, [s.loader, s.minecraft].filter(Boolean).join(' '),
+          s.running && s.players !== null && s.players !== undefined
+            ? `${s.players} online` : lastRan(s)].filter(Boolean).join(' · '),
         onclick: () => go(`/i/${s.server_id}/overview`),
       },
-        hl(),
-        g ? h('span.gtick', { 'aria-hidden': 'true' }) : null,
-        h(`span.state.${s.state || 'stopped'}`, {
-          'aria-hidden': 'true',
-          title: s.state || 'stopped',
-        }),
-        h('span.nm', s.name || s.server_id.slice(0, 8),
-          h('span.meta', [
-            s.loader ? s.loader : null,
-            s.minecraft || null,
-            s.running && s.players !== null && s.players !== undefined
-              ? `${s.players} online` : lastRan(s),
-          ].filter(Boolean).join(' · ') || 'unmanaged')),
+        h(`span.state.${s.state || 'stopped'}`, { 'aria-hidden': 'true' }),
+        h('span.nm.trunc', s.name || s.server_id.slice(0, 8)),
+        wrong ? h('span.fleetrow-word', stateInfo(s.state).label)
+          : s.running && s.players
+            ? h('span.k-count', String(s.players)) : null,
       );
       if (g) row.style.setProperty('--g-ink', motif(g.motif).ink);
       return row;
     }),
-    more ? h('button.fleetrow.more', {
+    more ? h('button.k-nav-item.fleetrow.more', {
       type: 'button',
       onclick: () => go('/'),
-    }, hl(), h('span.plus', { 'aria-hidden': 'true' }, '+'),
-      h('span.nm', `${more} more`,
-        h('span.meta', 'open the whole fleet'))) : null,
+    }, h('span.plus', { 'aria-hidden': 'true' }, '+'),
+      h('span.nm', `${more} more in the fleet`)) : null,
   );
   paintNav();
 }
 
 const LABELS = {
-  fleet: ['The fleet', 'every server on every node'],
-  groups: ['Racks', 'every server on its hook'],
-  create: ['New server', 'a loader, a version, an empty mods folder'],
-  discover: ['Discover', 'modpacks, mods and plugins'],
-  roulette: ['Mod Roulette', 'deal a pack you did not choose'],
-  settings: ['Settings', 'you, your sign-in and your keys'],
-  gate: ['The Gate', 'accounts, machines and the whole shrine'],
+  fleet: 'The fleet',
+  groups: 'Racks',
+  create: 'New server',
+  discover: 'Discover',
+  roulette: 'Mod Roulette',
+  settings: 'Settings',
+  gate: 'The Gate',
 };
 
 function paintTopbar() {
@@ -712,13 +688,18 @@ function paintTopbar() {
   if (name === 'instance') {
     const inst = state.instanceById.get(params.id);
     mount(crumbs,
-      h('a.crumb-up', { href: '#/' }, icon('arrowLeft', 13), h('span', 'Fleet')),
-      h('span.crumb-sep', { 'aria-hidden': 'true' }, '/'),
-      h('span.t.brush', inst?.name || 'Server'),
-      h('span.s', (params.tab || 'overview').replace(/-/g, ' ')));
+      h('a.crumb-up', { href: '#/' }, 'The fleet'),
+      h('span.crumb-sep', { 'aria-hidden': 'true' }, icon('chevronRight', 14)),
+      h('span.t', inst?.name || 'Server'));
   } else {
-    const [t, sub] = LABELS[name] || ['BlessForge', ''];
-    mount(crumbs, h('span.t.brush', t), sub && h('span.s', sub));
+    mount(crumbs, h('span.t', LABELS[name] || 'Kitsuden Hosting'));
+  }
+  const need = $('#needpill');
+  if (need) {
+    const n = state.instances.filter((s) => NEEDS_YOU.has(s.state)).length;
+    need.hidden = !n;
+    mount(need, h('span.k-lamp.t-bad', { 'aria-hidden': 'true' }),
+      h('span', n === 1 ? '1 needs you' : `${n} need you`));
   }
 }
 
@@ -812,15 +793,15 @@ document.addEventListener('keydown', (e) => {
 });
 
 function cycleTheme() {
-  const order = ['system', 'dark', 'light'];
+  const order = ['dark', 'light', 'system'];
   const next = order[(order.indexOf(readTheme()) + 1) % order.length];
   applyTheme(next);
-  const btn = $('#themebtn');
-  if (btn) {
-    mount(btn, icon(next === 'light' ? 'sun' : next === 'dark' ? 'moon' : 'star', 15));
-    btn.setAttribute('aria-label', `Theme: ${next}. Click to change.`);
+  const seg = $('#themebtn');
+  if (seg) {
+    [...seg.children].forEach((btn, i) =>
+      btn.setAttribute('aria-pressed', String(THEMES[i].value === next)));
   }
-  toast(`Theme: ${next}`, 'ok', { timeout: 1800 });
+  toast(`Theme: ${next === 'system' ? 'as your device' : next}`, 'ok', { timeout: 1800 });
 }
 
 /* --- health -------------------------------------------------- */
@@ -844,11 +825,11 @@ function paintHealthPill() {
   el.className = `conn ${ok ? 'ok' : 'bad'}`;
   clear(el);
   el.append(h('span.conn-lamp', { 'aria-hidden': 'true' }),
-    h('span', ok ? 'connected' : 'setup needed'));
+    h('span', ok ? 'Connected' : 'Setup needed'));
   el.title = ok
     ? `${engineLabel(hs.checks?.engine?.driver)} answered in `
       + `${hs.checks?.engine?.latency_ms ?? '?'} ms`
-    : (hs?.checks?.engine?.error || 'BlessForge cannot reach a node');
+    : (hs?.checks?.engine?.error || 'The panel cannot reach a node');
 }
 
 /* What is actually running the servers, in words. `mock` is the in-memory
@@ -867,12 +848,11 @@ function setupBanner() {
   for (const [key, check] of Object.entries(hs.checks || {})) {
     if (check && check.ok === false) problems.push(`${key}: ${check.error}`);
   }
-  return h('div.note.bad', { role: 'alert', style: { marginBottom: '18px' } },
-    h('b', 'BlessForge is not fully connected yet'),
-    h('ul', { style: { margin: '6px 0 0 18px', padding: 0 } },
-      ...problems.map((p) => h('li', p))),
-    h('div.btnrow', { style: { marginTop: '10px' } },
-      h('a.btn.sm', { href: '#/settings' }, hl(), h('span', 'Open settings'))));
+  return h('div.note.bad.setup-note', { role: 'alert' },
+    h('b', 'The panel is not fully connected yet'),
+    h('ul', ...problems.map((p) => h('li', p))),
+    h('div.btnrow',
+      h('a.btn.sm', { href: '#/settings' }, h('span', 'Open settings'))));
 }
 
 export function bannerIfUnhealthy() { return setupBanner(); }
@@ -881,7 +861,6 @@ export function bannerIfUnhealthy() { return setupBanner(); }
 
 function buildShell() {
   document.body.append(
-    h('div.grain', { 'aria-hidden': 'true' }),
     h('canvas#petals', { 'aria-hidden': 'true' }),
     h('div#shell', {
       // The scrim is #shell's own ::after, so a tap on the dimmed area lands
@@ -896,19 +875,19 @@ function buildShell() {
       buildRail(),
       h('div#col',
         h('div#banner'),
-        h('header#topbar',
+        h('header#topbar.k-top',
           h('button.btn.icon.sm.ghost', {
-            id: 'railtoggle', 'aria-label': 'Show the server list',
-            style: { display: 'none' },
+            id: 'railtoggle', 'aria-label': 'Show the menu and the servers',
             onclick: () => setRailOpen(
               !document.body.classList.contains('rail-open')),
           }, icon('menu', 16)),
           h('div.crumbs', { id: 'crumbs' }),
           h('div.btnrow', { id: 'topactions' }),
-          h('button.jump', {
+          h('a.btn.sm.danger.needpill', { id: 'needpill', href: '#/', hidden: true }),
+          h('button.btn.sm.jump', {
             type: 'button', onclick: () => openPalette(),
             'aria-label': 'Jump to a screen, server or tab (Ctrl K)',
-          }, icon('search', 14), h('span', 'Jump to…'), h('kbd', 'Ctrl K')),
+          }, icon('search', 14), h('span', 'Jump to'), h('kbd', 'Ctrl K')),
         ),
         h('main#main', { tabIndex: -1 }),
       ),
@@ -927,11 +906,11 @@ function paintBanner() {
   if (!host) return;
   if (!session.defaultPasswordInUse) { clear(host); return; }
   mount(host, h('div.ofuda-banner', { role: 'alert' },
-    h('span.ob-seal', { 'aria-hidden': 'true' }, '警'),
+    icon('alert', 18),
     h('span', h('b', 'The default admin password is still in use. '),
-      'Anyone who knows BlessForge knows it. Change it before this is reachable '
+      'Anyone who knows this panel knows it. Change it before this is reachable '
       + 'from outside your network.'),
-    isAdmin() ? h('a.btn.xs', { href: '#/settings' }, hl(), h('span', 'Change it')) : null));
+    isAdmin() ? h('a.btn.xs', { href: '#/settings' }, h('span', 'Change it')) : null));
 }
 
 /* --- live fleet ------------------------------------------------
@@ -1007,19 +986,6 @@ export function topActions(...nodes) {
   if (host) mount(host, ...nodes);
 }
 
-function checkDisplayFont() {
-  // Archivo Black ships one weight and must not be synthesised bold; Space
-  // Grotesk, the vendored fallback, must be. Which one arrived is a runtime
-  // fact, so it is read at runtime.
-  const mark = () => {
-    const ok = document.fonts?.check?.('700 24px "Archivo Black"');
-    document.documentElement.classList.toggle('no-archivo', !ok);
-  };
-  mark();
-  document.fonts?.ready?.then(mark).catch(() => {});
-  setTimeout(mark, 2500);
-}
-
 /* Nothing is drawn until we know who is asking.
    ------------------------------------------------------------
    The server refuses unauthenticated requests on its own, so
@@ -1067,7 +1033,6 @@ async function boot() {
   // torii animates. Everything below this line assumes a signed-in user.
   await gate();
   buildShell();
-  checkDisplayFont();
   startPetals($('#petals'));
 
   // The skip link's href is a hash, and hashes are this app's routes -- so
@@ -1086,8 +1051,8 @@ async function boot() {
     const btn = $('#activitybtn');
     if (!btn) return;
     const n = jobsRunning();
-    mount(btn, icon('activity', 14),
-      h('span', n ? `Activity · ${n}` : 'Activity'));
+    mount(btn, icon('bell', 14), h('span', 'Activity'),
+      n ? h('span.k-count.act-n', String(n)) : null);
     // The companion reacts: mines while something runs, celebrates or winces
     // when the last one ends.
     if (n && !runningBefore) companionDo('mine', 'Working on it…');

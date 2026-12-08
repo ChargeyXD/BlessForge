@@ -816,9 +816,9 @@ export const stateInfo = (key) => STATES[key] || STATES.stopped;
 
 export function seal(state, { size = 'md', label = true } = {}) {
   const st = typeof state === 'string' ? stateInfo(state) : state;
-  return h(`span.seal.${st.tone}.${size}`, {
+  return h(`span.seal.k-stamp.${st.tone}.${size}`, {
     role: 'img', 'aria-label': st.label, title: st.label,
-  }, h('b', st.glyph), label ? h('small', st.label) : null);
+  }, h('i', { 'aria-hidden': 'true' }, st.glyph), label ? h('span', st.label) : null);
 }
 
 /* A row of paper-lantern segments that light up with the reading. `null`
@@ -833,6 +833,20 @@ export function lanternMeter(value, { segments = 10, warn = 60, hot = 85, title 
     role: 'meter', 'aria-valuemin': '0', 'aria-valuemax': '100',
     'aria-valuenow': v === null ? null : Math.round(v), title: title || null,
   }, ...Array.from({ length: segments }, (_, i) => h(`i${i < lit ? '.on' : ''}`)));
+}
+
+/* Write a new reading into a meter that is already on the page: the slats
+   are kept, so a poll every few seconds rebuilds nothing. */
+export function setMeter(meter, value, warn = 60, hot = 85) {
+  const v = value === null || value === undefined || Number.isNaN(Number(value))
+    ? null : Math.max(0, Math.min(100, Number(value)));
+  const cells = [...meter.children];
+  const lit = v === null ? 0 : Math.max(v > 0 ? 1 : 0, Math.round((v / 100) * cells.length));
+  cells.forEach((c, i) => c.classList.toggle('on', i < lit));
+  const tone = v === null ? 'unknown' : v >= hot ? 'hot' : v >= warn ? 'warm' : 'calm';
+  for (const t of ['unknown', 'hot', 'warm', 'calm']) meter.classList.toggle(t, t === tone);
+  if (v === null) meter.removeAttribute('aria-valuenow');
+  else meter.setAttribute('aria-valuenow', String(Math.round(v)));
 }
 
 /* The shimenawa: a twisted cord with paper shide hanging from it. Things
@@ -1229,7 +1243,8 @@ export function segmented(options, value, onchange, ariaLabel) {
         }
         onchange(o.value);
       },
-    }, o.label)));
+    }, o.label, o.count === undefined || o.count === null ? null
+      : h('small.seg-n.tnum', String(o.count)))));
   return group;
 }
 

@@ -20,40 +20,40 @@
 import {
   h, hl, mount, clear, icon, api, toast, toastError, pill, bytes, num,
   duration, empty, loadingFox, confirmDialog, prefs, ago, titleCase, copyText,
-  pageSkeleton, heldFor, dissolve, mascot, seal, stateInfo,
+  pageSkeleton, heldFor, dissolve, mascot, seal, stateInfo, lanternMeter, setMeter,
 } from '../core.js';
 import { run } from '../jobs.js';
-import { state, go, topActions, refreshInstances } from '../app.js';
+import { state, go, topActions, refreshInstances, groupOf } from '../app.js';
 import { may, isAdmin } from '../auth.js';
 import { action, retryLoader, loaderArt } from './fleet.js';
 
-/* The ofuda shelf: every tab is a slip with its kanji, hung in three groups
+/* The tab shelf: every tab is a slip, in three groups
    -- Run (what it is doing), Build (what it is made of), Care (keeping it
    well). `needs` hides a slip from an account that cannot use it on this
    server; `down` greys it out, with the reason, when the state means it
    cannot work. */
 const GROUPS = [
   ['Run', [
-    { key: 'overview', label: 'Overview', kanji: '祭' },
-    { key: 'console', label: 'Console', kanji: '声', needs: 'console.read', down: true },
-    { key: 'players', label: 'Players', kanji: '人', down: true },
-    { key: 'history', label: 'History', kanji: '史' },
+    { key: 'overview', label: 'Overview' },
+    { key: 'console', label: 'Console', needs: 'console.read', down: true },
+    { key: 'players', label: 'Players', down: true },
+    { key: 'history', label: 'History' },
   ]],
   ['Build', [
-    { key: 'mods', label: 'Mods', kanji: '具', when: (i) => !i.plugins, down: true },
-    { key: 'plugins', label: 'Plugins', kanji: '具', when: (i) => i.plugins, down: true },
-    { key: 'files', label: 'Files', kanji: '蔵', needs: 'files.read', down: true },
-    { key: 'configs', label: 'Configs', kanji: '巻', needs: 'files.read', down: true },
+    { key: 'mods', label: 'Mods', when: (i) => !i.plugins, down: true },
+    { key: 'plugins', label: 'Plugins', when: (i) => i.plugins, down: true },
+    { key: 'files', label: 'Files', needs: 'files.read', down: true },
+    { key: 'configs', label: 'Configs', needs: 'files.read', down: true },
     // Only when Simple Voice Chat is in mods/ or plugins/ (app/voicechat.py).
-    { key: 'voice', label: 'Voice', kanji: '音', when: (i) => !!i.voice },
+    { key: 'voice', label: 'Voice', when: (i) => !!i.voice },
   ]],
   ['Care', [
-    { key: 'tune', label: 'Tune', kanji: '調', down: true },
-    { key: 'diagnose', label: 'Diagnose', kanji: '診' },
-    { key: 'backups', label: 'World', kanji: '守', down: true },
-    { key: 'schedules', label: 'Schedules', kanji: '暦' },
-    { key: 'undo', label: 'Undo', kanji: '戻', down: true },
-    { key: 'rules', label: 'Rules', kanji: '札' },
+    { key: 'tune', label: 'Tune', down: true },
+    { key: 'diagnose', label: 'Diagnose' },
+    { key: 'backups', label: 'World', down: true },
+    { key: 'schedules', label: 'Schedules' },
+    { key: 'undo', label: 'Undo', down: true },
+    { key: 'rules', label: 'Rules' },
   ]],
 ];
 const PLUGIN_FAMILIES = new Set(['paper', 'purpur', 'folia', 'spigot', 'bukkit']);
@@ -249,20 +249,16 @@ function vitalsRail() {
   };
 
   /* --- the frame all three share ---------------------------- */
-  function shell(key, label, art, below) {
+  function shell(key, label, meter, below) {
     const val = h('span.vt-val', '—');
     const unit = h('span.vt-unit', { hidden: true });
     const sub = h('div.vt-sub');
     const node = h(`div.vital.vital-${key}`, { dataset: { tone: 'unknown' } },
-      h('i.vt-edge', { 'aria-hidden': 'true' }),
-      h('div.vt-row',
-        art,
-        h('div.vt-read',
-          h('div.vt-lbl', h('i.vt-dot', { 'aria-hidden': 'true' }),
-            h('span', label)),
-          h('div.vt-num', val, unit),
-          sub)),
-      below);
+      h('div.vt-lbl', h('i.vt-dot', { 'aria-hidden': 'true' }), h('span', label)),
+      h('div.vt-num', val, unit),
+      meter,
+      below,
+      sub);
     return {
       node,
       val,
@@ -276,39 +272,14 @@ function vitalsRail() {
     };
   }
 
-  /* --- CPU: a torii standing in the tide --------------------
-     .vt-tide spans exactly the water's range — ground line to
-     the underside of the kasagi — so translating it by its own
-     height maps 0..100 onto the gate with no hard-coded pixel
-     anywhere. The gate paints OVER the water, so the silhouette
-     stays crisp at every level. */
-  const tide = h('i.vt-tide');
-  const cpuArt = h('div.vt-art.vt-torii', { 'aria-hidden': 'true' },
-    tide,
-    h('i.vt-mark'),
-    h('i.vt-ground'),
-    h('div.vt-gate',
-      h('i.kasagi'), h('i.shimaki'), h('i.gakuzuka'), h('i.nuki'),
-      h('i.post.l'), h('i.post.r')),
-    h('i.vt-nod'));
-  const cpu = shell('cpu', 'CPU', cpuArt, null);
+  /* CPU and memory are ten slats each, the same meter every card in the
+     fleet uses, so a reading looks the same wherever it is read. */
+  const cpuMeter = lanternMeter(null);
+  const cpu = shell('cpu', 'CPU', cpuMeter, null);
   const cpuRoll = roll(cpu.val, intFmt);
 
-  /* --- Memory: a chochin that fills with light --------------
-     .body clips with overflow + its own border-radius, so the
-     light is cut to the paper barrel without a mask or a
-     clip-path id to collide with anything else on the page. */
-  const lit = h('i.lit');
-  const glow = h('i.glow');
-  const memArt = h('div.vt-art.vt-chochin', { 'aria-hidden': 'true' },
-    glow,
-    h('i.cord'),
-    h('i.cap.top'),
-    h('div.body', lit, h('i.ribs')),
-    h('i.cap.bot'),
-    h('i.tassel'),
-    h('i.vt-nod'));
-  const mem = shell('mem', 'Memory', memArt, null);
+  const memMeter = lanternMeter(null, { warn: 70, hot: 88 });
+  const mem = shell('mem', 'Memory', memMeter, null);
   const memRoll = roll(mem.val, intFmt);
 
   /* --- Players: one blossom per seat ------------------------ */
@@ -371,16 +342,13 @@ function vitalsRail() {
         ? `CPU — ${up ? 'the node reported no CPU figure' : down}`
         : `CPU ${c.toFixed(1)}%${s.cpu_allowance
           ? ` of the ${s.cpu_allowance} cores this server may use (${s.cpu_cores} busy)`
-          : ', as the node reports it'}. The tide is level `
-          + 'with the reading; the dashed mark on the pillars is 85%.');
+          : ', as the node reports it'}. The slats turn `
+          + 'amber at 60% and red at 85%.');
     /* `is-blank` is the hatch that means "running, but the node sent no
        figure" — NOT the same thing as a stopped server, which keeps its
        art and is paled by data-tone="off" instead. Two different silences
        that must not look alike. */
-    cpuArt.classList.toggle('is-blank', up && c === null);
-    /* Level on a transform transition: no frame of ours is needed, so it
-       still arrives correctly on a throttled tab. */
-    tide.style.transform = `translateY(${100 - clamp01(c ?? 0)}%)`;
+    setMeter(cpuMeter, up ? c : (st === 'orphan' ? null : 0), 60, 85);
 
     /* ---- Memory ---------------------------------------------
        How full the heap is, where Java has said (app/heap.py). The
@@ -418,18 +386,14 @@ function vitalsRail() {
               + `${pct === null ? '' : ` (${pct.toFixed(1)}%)`}. The process holds `
               + `${s.mem ? bytes(s.mem) : 'more'}${s.mem_limit ? ` of its ${bytes(s.mem_limit)} limit`
                 : ''}: Java claims its heap up front, so that number stays high. `
-              + 'The lantern fills with the heap in use.'
+              + 'The slats fill with the heap in use.'
             : `${useBytes ? bytes(raw) : '?'} resident`
               + `${pct === null ? '' : `, ${pct.toFixed(1)}% of the memory this server may use`}`
-              + '. The lantern fills with that share. (How full the heap is shows here once '
+              + '. The slats fill with that share. (How full the heap is shows here once '
               + 'Java has made its first collection.)');
-    memArt.classList.toggle('is-blank', up && !known);
-    /* With bytes but no share there is no level to draw, so the lantern
-       shows a low ember rather than pretending to a percentage. */
-    lit.style.transform =
-      `translateY(${100 - clamp01(pct ?? (up && useBytes ? 8 : 0))}%)`;
-    glow.style.opacity = up && pct !== null
-      ? (0.16 + 0.5 * (clamp01(pct) / 100)).toFixed(3) : '0';
+    /* With bytes but no share there is no level to draw, so the meter
+       reads unknown rather than pretending to a percentage. */
+    setMeter(memMeter, up ? pct : (st === 'orphan' ? null : 0), 70, 88);
 
     /* ---- Players -------------------------------------------- */
     const online = reading(s.online);
@@ -470,9 +434,9 @@ function vitalsRail() {
       online === null ? 'Players — the node reported no player count'
         : `${!up ? `Nobody can join while the server is ${down}. ` : ''}${
           seatMode
-            ? `One blossom for each of the ${max} slots; an open blossom is `
+            ? `One mark for each of the ${max} slots; a lit mark is `
               + `a player who is here, and ${filled} of them are.`
-            : `One blossom for each player online${
+            : `One mark for each player online${
               max === null ? '' : `, of ${max} slots`}.`}`);
 
     if (first) {
@@ -512,7 +476,7 @@ export async function render({ params }) {
      levels transition across a poll instead of snapping — see the note on
      the vitals rail above. */
   const vitalsHost = h('div');
-  const tabsHost = h('nav.shelf', { role: 'tablist', 'aria-label': 'Server sections' });
+  const tabsHost = h('nav.k-shelf.shelf', { role: 'tablist', 'aria-label': 'Server sections' });
   const bodyHost = h('div.tabbody');
   const bannerHost = h('div');
   mount(node, headHost, bannerHost, vitalsHost, tabsHost, bodyHost);
@@ -581,86 +545,78 @@ export async function render({ params }) {
     const join = stated || (panelHost ? withPort(panelHost)
       : withPort(location.hostname || 'this machine'));
     const guessed = !stated && !panelHost;
-    const sealEl = seal(shown, { size: 'lg' });
+    const sealEl = seal(shown, { size: 'md' });
     if (stampedState !== shown) { sealEl.classList.add('stamp'); stampedState = shown; }
 
-    mount(headHost, h(`header.threshold.st-${shown}`,
-      h('div.th-beam', { 'aria-hidden': 'true' },
-        h('i.kasagi'), h('i.nuki'), h('i.post.l'), h('i.post.r'),
-        h('i.shide.s1'), h('i.shide.s2'), h('i.shide.s3'), h('i.shide.s4')),
-      h('div.th-body',
-        h('div.th-art', art ? h('img', { src: art, alt: '' })
-          : icon(ctx.plugins ? 'puzzle' : 'box', 22)),
-        h('div.th-id',
-          h('p.eyebrow', 'Server · ', h('b', id.slice(0, 8)),
-            isAdmin() && ctx.detail.server?.node ? ` · node ${ctx.detail.server.node}` : ''),
-          h('h1.brush.th-name', ctx.name),
-          h('div.chiprow',
-            ctx.loader && pill([titleCase(ctx.loader), ctx.minecraft].filter(Boolean).join(' '),
-              'ghost'),
-            port && pill(`:${port}`, 'ghost'),
-            ctx.detail.java?.major
-              ? pill(`Java ${ctx.detail.java.major}`,
-                ctx.detail.java.ok === false ? 'bad'
-                  : ctx.detail.java.ok === true ? 'ok' : 'warn',
-                ctx.detail.java.ok === false
-                  ? `Minecraft ${ctx.minecraft} needs Java ${ctx.detail.java.required}`
-                  : null)
-              : null,
-            ctx.running && ctx.detail.uptime_s
-              ? pill(`up ${duration(ctx.detail.uptime_s)}`, 'info') : null,
-          ),
-          ctx.manifest.pack?.name
-            ? h('div.th-pack.mono', icon('box', 12), h('span', ctx.manifest.pack.name,
-              ctx.manifest.pack.version ? ` · ${ctx.manifest.pack.version}` : ''))
+    const g = groupOf(id);
+    const what = [
+      ctx.manifest.pack?.name
+        ? `${ctx.manifest.pack.name}${ctx.manifest.pack.version ? ` ${ctx.manifest.pack.version}` : ''}`
+        : '',
+      [titleCase(ctx.loader), ctx.minecraft].filter(Boolean).join(' '),
+      port ? `port ${port}` : '',
+      g ? `rack ${g.name}` : '',
+      isAdmin() && ctx.detail.server?.node ? `node ${ctx.detail.server.node}` : '',
+    ].filter(Boolean).join(' · ');
+
+    mount(headHost, h(`header.srv-head.st-${shown}`,
+      h('div.srv-id',
+        h('div.srv-title', h('h1.srv-name', ctx.name), sealEl),
+        h('div.srv-what',
+          art ? h('img', { src: art, alt: '', width: 20, height: 20 })
+            : icon(ctx.plugins ? 'puzzle' : 'box', 16),
+          h('span', what)),
+        h('div.srv-chips',
+          ctx.detail.java?.major
+            ? pill(`Java ${ctx.detail.java.major}`,
+              ctx.detail.java.ok === false ? 'bad'
+                : ctx.detail.java.ok === true ? 'ok' : 'warn',
+              ctx.detail.java.ok === false
+                ? `Minecraft ${ctx.minecraft} needs Java ${ctx.detail.java.required}`
+                : null)
             : null,
-          join ? h('div.th-joinrow',
-            h(`button.th-join${guessed ? '.guess' : ''}`, {
-              type: 'button',
-              title: guessed ? 'A guess: the address this browser reached the panel on. '
-                + 'Set the real one in Tune › Network.' : 'Copy the address players join with',
-              onclick: () => copyText(join, 'The join address'),
-            }, icon('globe', 13), h('span.mono', join), icon('copy', 12)),
-            guessed && may('config.edit', id)
-              ? h('a.th-joinset', { href: `#/i/${id}/tune`,
-                onclick: () => { try { localStorage.setItem('bf.tune.open.network', 'true'); } catch { /* fine */ } },
-              }, 'set the address players use')
-              : null) : null,
-        ),
-        h('div.th-side',
-          sealEl,
-          h('div.inst-actions',
-            ctx.running
-              ? h('button.btn.sm', { disabled: !powerOk,
-                onclick: () => act('stop_server') }, hl(), icon('stop', 13), h('span', 'Stop'))
-              : h('button.btn.sm.primary', {
-                disabled: st === 'orphan' || st === 'incomplete' || !powerOk,
-                onclick: () => act('start_server'),
-              }, hl(), icon('play', 13), h('span', 'Start')),
-            ctx.running && h('button.btn.sm.ghost', { disabled: !powerOk,
-              onclick: () => act('restart_server') }, icon('restart', 13), h('span', 'Restart')),
-            ctx.running && may('server.kill', id) && h('button.btn.icon.sm.danger', {
-              'aria-label': 'Kill the process',
-              title: 'Kill — stops it without saving',
-              onclick: async () => {
-                const ok = await confirmDialog({
-                  title: 'Kill the server process?',
-                  message: 'This stops the JVM without letting Minecraft save. '
-                    + 'Recent world changes will be lost. Use Stop unless the '
-                    + 'server has genuinely hung.',
-                  confirmLabel: 'Kill it', danger: true, art: 'stab',
-                });
-                if (ok) act('kill_server');
-              },
-            }, icon('power', 14)),
-            st === 'incomplete' && h('button.btn.sm.gold', {
-              onclick: () => retryLoader({ server_id: id, name: ctx.name }),
-            }, hl(), icon('wrench', 13), h('span', 'Finish setup')),
-            !powerOk ? h('span.th-note', 'Your role can look at this server but not run it.')
-              : null,
-          ),
-        ),
-      ),
+          ctx.running && ctx.detail.uptime_s
+            ? pill(`up ${duration(ctx.detail.uptime_s)}`, 'info') : null,
+          join ? h(`button.k-addr.srv-join${guessed ? '.guess' : ''}`, {
+            type: 'button',
+            title: guessed ? 'A guess: the address this browser reached the panel on. '
+              + 'Set the real one in Tune › Network.' : 'Copy the address players join with',
+            onclick: () => copyText(join, 'The join address'),
+          }, h('span.mono', join), icon('copy', 13)) : null,
+          join && guessed && may('config.edit', id)
+            ? h('a.srv-joinset', { href: `#/i/${id}/tune`,
+              onclick: () => { try { localStorage.setItem('bf.tune.open.network', 'true'); } catch { /* fine */ } },
+            }, 'Set the address players use')
+            : null)),
+      h('div.srv-acts',
+        h('div.btnrow.inst-actions',
+          ctx.running
+            ? h('button.btn', { disabled: !powerOk,
+              onclick: () => act('stop_server') }, icon('stop', 14), h('span', 'Stop'))
+            : h('button.btn.primary', {
+              disabled: st === 'orphan' || st === 'incomplete' || !powerOk,
+              onclick: () => act('start_server'),
+            }, icon('play', 14), h('span', 'Start')),
+          ctx.running && h('button.btn', { disabled: !powerOk,
+            onclick: () => act('restart_server') }, icon('restart', 14), h('span', 'Restart')),
+          ctx.running && may('server.kill', id) && h('button.btn.danger', {
+            title: 'Kill: stops it without saving',
+            onclick: async () => {
+              const ok = await confirmDialog({
+                title: 'Kill the server process?',
+                message: 'This stops the JVM without letting Minecraft save. '
+                  + 'Recent world changes will be lost. Use Stop unless the '
+                  + 'server has genuinely hung.',
+                confirmLabel: 'Kill it', danger: true, art: 'stab',
+              });
+              if (ok) act('kill_server');
+            },
+          }, h('span', 'Kill')),
+          st === 'incomplete' && h('button.btn.gold', {
+            onclick: () => retryLoader({ server_id: id, name: ctx.name }),
+          }, icon('wrench', 14), h('span', 'Finish setup'))),
+        !powerOk ? h('span.srv-note', 'Your role can look at this server but not run it.')
+          : null),
     ));
     paintBanner(st);
 
@@ -677,10 +633,9 @@ export async function render({ params }) {
     if (key === bannerKey) return;
     bannerKey = key;
     if (!b) { clear(bannerHost); return; }
-    mount(bannerHost, h(`div.st-banner.${b.tone}`, { role: 'status' },
-      h('span.stb-seal', { 'aria-hidden': 'true' }),
-      mascot(b.art, 64, { cls: 'stb-fox' }),
-      h('div.stb-words', h('b.brush', b.title), h('p', b.text)),
+    mount(bannerHost, h(`div.note.st-banner.${b.tone}`, { role: 'status' },
+      mascot(b.art, 56, { cls: 'stb-fox' }),
+      h('div.stb-words', h('b', b.title), h('p', b.text)),
       h('div.btnrow',
         ...(b.acts || []).map(([label, tab, ic]) => h('a.btn.sm', { href: `#/i/${id}/${tab}` },
           hl(), icon(ic, 13), h('span', label))),
@@ -706,26 +661,23 @@ export async function render({ params }) {
       diagnose: (ctx.manifest.problems || []).length || null,
     };
     mount(tabsHost,
-      h('span.shelf-rope', { 'aria-hidden': 'true' }),
       ...GROUPS.map(([group, tabs]) => {
         const shown = tabs.filter((t) => (!t.when || t.when(ctx))
           && (!t.needs || may(t.needs, id)));
         if (!shown.length) return null;
-        return h('div.shelf-group', { role: 'presentation' },
-          h('span.sg-label', group),
-          ...shown.map((t) => {
+        return h('div.k-shelf-g.shelf-group', { role: 'presentation' },
+          h('span.k-nav-title.sg-label', group),
+          h('div', { role: 'presentation' }, ...shown.map((t) => {
             const off = t.down && why && !(st === 'incomplete' && t.key === 'files');
             const n = counts[t.key];
-            return h('button.slipbtn', {
+            return h(`button.k-slip.slipbtn${off ? '.is-off' : ''}`, {
               type: 'button', role: 'tab',
               'aria-selected': String(t.key === params.tab),
               disabled: off, title: off ? why : t.label,
               onclick: () => ctx.go(t.key),
-            }, h('span.sl-cord', { 'aria-hidden': 'true' }),
-            h('span.sl-kanji', { 'aria-hidden': 'true' }, t.kanji),
-            h('span.sl-label', t.label),
-            n ? h('span.n', String(n)) : null);
-          }));
+            }, h('span.sl-label', t.label),
+            n ? h('span.k-count.n', String(n)) : null);
+          })));
       }));
     // On a phone the shelf scrolls sideways, and the open slip could be off
     // its right-hand end: Files open, and the shelf showing Overview to

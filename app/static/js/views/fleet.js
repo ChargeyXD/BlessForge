@@ -10,9 +10,9 @@
    ============================================================ */
 
 import {
-  h, hl, mount, icon, api, toast, toastError, pill, bar, bytes, num,
+  h, hl, mount, icon, api, toast, toastError, bar, bytes,
   empty, skeletonGrid, confirmDialog, segmented, prefs, duration, titleCase,
-  mascot, seal, stateInfo, lanternMeter, rope,
+  seal, stateInfo, lanternMeter, setMeter,
 } from '../core.js';
 import { run } from '../jobs.js';
 import {
@@ -55,6 +55,10 @@ function trouble(s) {
   }
   return null;
 }
+/* A stopped server reads nothing, which is a fact; a server whose node has
+   gone quiet reads unknown, which is not the same thing. */
+const reading = (s, value) => (s.node_down || s.state === 'orphan' ? null
+  : s.state === 'running' ? value : 0);
 const urgent = (s) => NEEDS_YOU.has(s.state) || (s.problems || 0) > 0;
 
 const SORTS = {
@@ -90,12 +94,7 @@ export async function render() {
     .then((r) => { trend = r; paintTrend(); }).catch(() => {});
   const trendHost = h('div.kpi-spark');
 
-  topActions(
-    h('a.btn.sm.ghost', { href: '#/groups' }, icon('layers', 14),
-      h('span', 'Racks')),
-    may('server.create') ? h('a.btn.sm.primary', { href: '#/create' }, hl(), icon('plus', 14),
-      h('span', 'New server')) : null,
-  );
+  topActions();
 
   function paintTrend() {
     const pts = (trend?.points || []).map((p) => ({ t: p.t, v: p.online }));
@@ -140,49 +139,47 @@ export async function render() {
 
     mount(node,
       banner,
-      h('header.fleet-head',
+      h('header.sec-head.fleet-head',
         h('div.fh-words',
-          h('p.eyebrow', `${engineLabel(nodes?.driver || state.health?.config?.engine)} · `,
-            h('b', nodes?.ok ? `${nodes.nodes} node${nodes.nodes === 1 ? '' : 's'}`
-              : 'not answering')),
-          h('h1.brush.fh-title', 'The fleet'),
+          h('h2', 'The fleet'),
           h('p.lede', all.length
-            ? `${all.length} server${all.length === 1 ? '' : 's'}, ${counts.running} up, `
-              + `${counts.players} player${counts.players === 1 ? '' : 's'} online. `
-              + 'Anything that crashed, stalled or lost its node hangs first.'
-            : 'Nothing hangs here yet.')),
-        mascot('fox-pounce', 92, { cls: 'fh-fox' })),
+            ? `${all.length} server${all.length === 1 ? '' : 's'} on ${nodes?.ok
+              ? `${nodes.nodes} node${nodes.nodes === 1 ? '' : 's'}` : 'a node that is not answering'}. `
+              + `${counts.running} up, ${counts.players} player${counts.players === 1 ? '' : 's'} `
+              + `online${counts.attention ? `, and ${counts.attention} need${counts.attention === 1 ? 's' : ''} you` : ''}.`
+            : 'Nothing hangs here yet.'),
+          h('p.fleet-engine.mono', engineLabel(nodes?.driver || state.health?.config?.engine))),
+        h('span.grow'),
+        h('div.btnrow',
+          h('a.btn', { href: '#/discover' }, h('span', 'Discover a modpack')),
+          may('server.create') ? h('a.btn.primary', { href: '#/create' }, icon('plus', 15),
+            h('span', 'New server')) : null)),
 
-      all.length ? h('div.kpis.fleet-kpis.stagger',
-        kpi('Servers', String(all.length), `${counts.running} up · ${all.length - counts.running} down`,
-          '', 'server'),
-        kpi('Players online', String(counts.players),
-          counts.running ? 'across running servers' : 'nothing is up', '', 'users', trendHost),
-        kpi('Mods managed', num(counts.mods) === '—' ? '0' : num(counts.mods),
-          'recorded in instance manifests', '', 'box'),
-        kpi('Needs you', String(counts.attention),
-          counts.attention ? 'crashed, unfinished, lost or flagged' : 'all clear',
-          counts.attention ? 'bad' : 'ok', 'bell', null, counts.attention > 0),
-        // m.pool: the machine's memory is split, and this is the part kept
-        // for these servers (app/pools.py) -- not the whole machine.
-        ...memory.filter((m) => m.total_mb).map((m) => kpi(
-          memory.length > 1 ? `Memory · ${m.node}` : 'Memory committed',
-          `${(m.committed_mb / 1024).toFixed(1)} / ${(m.total_mb / 1024).toFixed(m.pool ? 1 : 0)} GB`,
-          m.committed_mb > m.total_mb
+      // m.pool: the machine's memory is split, and this is the part kept
+      // for these servers (app/pools.py) -- not the whole machine.
+      all.length ? h('div.fleet-figs',
+        h('div.fleet-fig',
+          h('span.lbl', 'Players, last day'), trendHost,
+          h('b.tnum', String(counts.players)), h('span.sub', 'online now')),
+        ...memory.filter((m) => m.total_mb).map((m) => h(
+          `div.fleet-fig${m.committed_mb > m.total_mb ? '.warn' : ''}`,
+          h('span.lbl', memory.length > 1 ? `Memory · ${m.node}` : 'Memory committed'),
+          bar(Math.min(100, (m.committed_mb / m.total_mb) * 100),
+            m.committed_mb > m.total_mb ? 'warn' : ''),
+          h('b.tnum', `${(m.committed_mb / 1024).toFixed(1)} of `
+            + `${(m.total_mb / 1024).toFixed(m.pool ? 1 : 0)} GB`),
+          h('span.sub', m.committed_mb > m.total_mb
             ? (m.pool ? 'more than is kept for these servers' : 'more than the machine has')
             : (m.pool ? 'running servers’ limits, of the memory kept for them'
-              : 'running servers’ limits'),
-          m.committed_mb > m.total_mb ? 'warn' : '', 'cpu')),
+              : 'running servers’ limits')))),
       ) : null,
-
-      needsBand(all.filter(urgent)),
 
       all.length ? h('div.fleet-bar',
         segmented([
-          { value: 'all', label: `All ${all.length}` },
-          { value: 'running', label: `Up ${counts.running}` },
-          { value: 'stopped', label: `Down ${all.length - counts.running}` },
-          { value: 'attention', label: `Needs you ${counts.attention}` },
+          { value: 'all', label: 'All', count: all.length },
+          { value: 'running', label: 'Up', count: counts.running },
+          { value: 'stopped', label: 'Down', count: all.length - counts.running },
+          { value: 'attention', label: 'Needs you', count: counts.attention },
         ], filter, (v) => { filter = v; prefs.set('fleet.filter', v); paint(); },
           'Filter servers'),
         h('label.fleet-search',
@@ -262,29 +259,34 @@ export async function render() {
       if (up.length) sets.push({ title: 'Lit', glyph: '灯', members: up });
       if (rest.length) sets.push({ title: 'Resting', glyph: '休', members: rest, kind: 'quiet' });
     }
-    return h('div.ropes', ...sets.map((set) => h(`section.ropegroup${set.kind ? `.${set.kind}` : ''}`,
+    return h('div.fleet-sets', ...sets.map((set) => h(`section.fleet-set${set.kind ? `.${set.kind}` : ''}`,
       { 'aria-label': set.title },
-      h('div.rg-tag', h('b', { 'aria-hidden': 'true' }, set.glyph), h('span', set.title),
-        h('small', String(set.members.length))),
-      rope(set.kind === 'alarm' ? 'alarm' : ''),
-      h('div.plaques', ...set.members.map((s, i) => plaque(s, i))))));
+      h('h3.fleet-set-h', h('span', set.title), h('small.tnum', String(set.members.length))),
+      h('div.fleet-grid', ...set.members.map((s) => plaque(s))))));
   }
 
-  function plaque(s, i) {
+  /* One server: its name and stamp, what it runs, why it needs you if it
+     does, two readings, and the one or two things you would do next. */
+  function plaque(s) {
     const art = loaderArt(s.loader);
     const st = stateInfo(s.state);
     const open = () => go(`/i/${s.server_id}/overview`);
     const g = groupOf(s.server_id);
     const t = trouble(s);
     const up = s.state === 'running';
-    const cpu = h('span.pv');
-    const ram = h('span.pv');
-    const players = h('span.pv');
-    const cpuMeter = lanternMeter(up ? s.cpu : null);
-    const ramMeter = lanternMeter(up ? s.mem : null, { warn: 70, hot: 88 });
+    const cpu = h('b');
+    const ram = h('b');
+    const players = h('span.tnum');
+    const cpuMeter = lanternMeter(reading(s, s.cpu));
+    const ramMeter = lanternMeter(reading(s, s.mem), { warn: 70, hot: 88 });
     live.set(s.server_id, { cpu, ram, players, cpuMeter, ramMeter });
+    const what = [
+      s.pack?.name ? `${s.pack.name}${s.pack.version ? ` ${s.pack.version}` : ''}`
+        : s.managed === false ? 'Not made here' : '',
+      [titleCase(s.loader || ''), s.minecraft].filter(Boolean).join(' ') || 'unmanaged',
+    ].filter(Boolean).join(' · ');
 
-    const el = h(`article.ema-card.st-${s.state || 'stopped'}`, {
+    const el = h(`article.k-card.fleet-card.st-${s.state || 'stopped'}`, {
       role: 'link', tabIndex: 0, 'aria-label': `${s.name || 'Server'}: ${st.label}. Open it.`,
       onclick: (e) => { if (!e.target.closest('button,a')) open(); },
       onkeydown: (e) => {
@@ -293,51 +295,41 @@ export async function render() {
         }
       },
     },
-      h('div.ema-face', h('div.ema-in',
-      h('div.ema-top',
-        h(`span.ema-lamp.${up ? 'lit' : ''}`, { 'aria-hidden': 'true' }),
-        h('div.ema-id',
-          h('h3.brush', s.name || s.server_id.slice(0, 8)),
-          h('div.ema-meta',
-            art ? h('img', { src: art, alt: '', width: 16, height: 16, loading: 'lazy' })
-              : icon('box', 14),
-            h('span', [titleCase(s.loader || ''), s.minecraft].filter(Boolean).join(' ')
-              || 'unmanaged'),
-            s.port ? h('span.mono', `:${s.port}`) : null)),
+      h('div.fc-top',
+        h('span.fc-tick', { 'aria-hidden': 'true' }),
+        h('h3.fc-name.trunc', s.name || s.server_id.slice(0, 8)),
         seal(s.state || 'stopped', { size: 'sm' })),
-      h('div.ema-pack.trunc', { title: s.pack?.name || '' },
-        s.pack?.name ? `${s.pack.name}${s.pack.version ? ` ${s.pack.version}` : ''}`
-          : s.managed === false ? 'not created by BlessForge' : 'no modpack'),
-      t ? h(`div.ema-why.${s.state}`, t.why) : null,
-      s.node_down ? h('div.ema-why.orphan', 'Its node is not answering: this is the last '
+      h('div.fc-what',
+        art ? h('img', { src: art, alt: '', width: 18, height: 18, loading: 'lazy' })
+          : icon('box', 15),
+        h('span.trunc', { title: what }, what)),
+      t ? h('p.fc-why', t.why) : null,
+      s.node_down ? h('p.fc-why', 'Its node is not answering: this is the last '
         + 'reading it sent.') : null,
-      s.state === 'orphan' ? null : h('div.ema-meters',
-        h('div.pm', { title: s.cpu_allowance && s.cpu_cores != null
+      s.state === 'orphan' ? null : h('div.fc-gauges',
+        h('div.k-gauge', { title: s.cpu_allowance && s.cpu_cores != null
           ? `${s.cpu_cores.toFixed(1)} of the ${s.cpu_allowance} cores it may use are busy`
           : 'A share of the cores this server may use' },
-        h('span.pl', 'CPU'), cpuMeter, cpu),
-        h('div.pm', { title: s.mem_kind === 'heap'
+        h('span', 'CPU'), cpuMeter, cpu),
+        h('div.k-gauge', { title: s.mem_kind === 'heap'
           ? 'How full its heap is, after Java\'s last collection'
           : 'Its memory, against its own limit' },
-        h('span.pl', s.mem_kind === 'heap' ? 'Heap' : 'RAM'), ramMeter, ram),
-        h('div.pm', h('span.pl', 'Players'), players)),
-      h('div.ema-foot',
-        h('span.mono', lastRan(s)),
-        (s.mod_count || 0) > 0 ? h('span.mono', `${s.mod_count} ${PLUGIN_LOADERS.has(
+        h('span', s.mem_kind === 'heap' ? 'Heap' : 'Memory'), ramMeter, ram)),
+      h('div.fc-foot',
+        h('span.fc-players', icon('users', 14), players),
+        (s.mod_count || 0) > 0 ? h('span', `${s.mod_count} ${PLUGIN_LOADERS.has(
           (s.loader || '').toLowerCase()) ? 'plugins' : 'mods'}`) : null,
         h('button.racktag', {
           type: 'button',
           'aria-label': g ? `${s.name} is on the ${g.name} rack. Move it.`
             : `${s.name} is not on a rack. Hang it.`,
           onclick: (e) => { e.stopPropagation(); hang(s); },
-        }, h('span.rt-g', { 'aria-hidden': 'true' }, g ? motif(g.motif).glyph : '—'),
-        h('span.trunc', g ? g.name : 'open yard'))),
-      h('div.ema-acts', ...actionsFor(s)),
-    )));
+        }, icon('layers', 12), h('span.trunc', g ? g.name : 'No rack')),
+        h('span.grow'),
+        s.port ? h('span.mono', `port ${s.port}`) : null),
+      h('div.fc-acts', ...actionsFor(s)),
+    );
     if (g) el.style.setProperty('--g-ink', motif(g.motif).ink);
-    // Each plaque sways out of step with its neighbours. A custom property
-    // has to go through setProperty; Object.assign on `style` drops it.
-    el.style.setProperty('--sway-delay', `-${((i * 1.37) % 5).toFixed(2)}s`);
     patchOne(s);
     return el;
   }
@@ -348,13 +340,14 @@ export async function render() {
     const v = live.get(s.server_id);
     if (!v) return;
     const up = s.state === 'running';
-    setMeter(v.cpuMeter, up ? s.cpu : null, 60, 85);
-    setMeter(v.ramMeter, up ? s.mem : null, 70, 88);
+    setMeter(v.cpuMeter, reading(s, s.cpu), 60, 85);
+    setMeter(v.ramMeter, reading(s, s.mem), 70, 88);
     v.cpu.textContent = up && s.cpu !== null && s.cpu !== undefined
-      ? `${Math.round(s.cpu)}%` : '—';
-    v.ram.textContent = up && s.mem_bytes ? bytes(s.mem_bytes) : '—';
+      ? `${Math.round(s.cpu)}%` : (s.node_down ? 'unknown' : '0%');
+    v.ram.textContent = up && s.mem_bytes ? bytes(s.mem_bytes) : (s.node_down ? 'unknown' : '—');
     v.players.textContent = up && s.players !== null && s.players !== undefined
-      ? `${s.players} / ${s.max_players ?? '—'}` : '—';
+      ? `${s.players} of ${s.max_players ?? '—'}` : (s.state === 'orphan' ? 'unknown'
+        : `0 of ${s.max_players ?? '—'}`);
   }
 
   if (!state.instances.length && state.health?.ready) {
@@ -384,7 +377,7 @@ const PLUGIN_LOADERS = new Set(['paper', 'purpur', 'folia', 'spigot', 'bukkit'])
 function actionsFor(s) {
   const stop = (e) => e.stopPropagation();
   const enter = h('a.btn.sm.ghost', { href: `#/i/${s.server_id}/overview`, onclick: stop },
-    h('span', 'Enter'), icon('arrowRight', 13));
+    h('span', 'Open'), icon('arrowRight', 13));
   const powerOk = may('server.power', s.server_id);
   if (s.state === 'incomplete') {
     return [h('button.btn.sm.gold', {
@@ -413,37 +406,6 @@ function actionsFor(s) {
   return [h('button.btn.sm.primary', {
     disabled: !powerOk, onclick: (e) => { stop(e); action(s, 'start_server'); },
   }, hl(), icon('play', 13), h('span', 'Start')), enter];
-}
-
-/* The "Needs you" band: one line per server in trouble and its one fix. */
-function needsBand(list) {
-  if (!list.length) return null;
-  return h('section.needs-band', { 'aria-label': 'Needs you' },
-    h('div.nb-head',
-      mascot('surprise', 64, { cls: 'nb-fox' }),
-      h('h2.brush', list.length === 1 ? 'One thing needs you'
-        : `${['', '', 'Two', 'Three', 'Four', 'Five'][list.length] || list.length} things need you`)),
-    h('div.nb-rows', ...list.map((s) => {
-      const t = trouble(s) || { why: '', fix: 'diagnose' };
-      const fix = t.fix === 'finish'
-        ? h('button.btn.sm.gold', { onclick: () => retryLoader(s),
-          disabled: !may('mods.manage', s.server_id) },
-        hl(), icon('wrench', 13), h('span', 'Finish setup'))
-        : t.fix === 'node'
-          ? (isAdmin() ? h('a.btn.sm', { href: '#/gate/nodes' }, hl(), icon('node', 13),
-            h('span', 'Check the node')) : null)
-          : h('a.btn.sm.primary', { href: `#/i/${s.server_id}/diagnose` }, hl(),
-            icon('wrench', 13), h('span', 'Diagnose'));
-      return h('div.nb-row',
-        seal(s.state || 'stopped', { size: 'sm', label: false }),
-        h('div.nb-what',
-          h('a.nb-name', { href: `#/i/${s.server_id}/overview` }, s.name || s.server_id),
-          h('p', t.why)),
-        h('div.btnrow', fix,
-          s.state === 'crashed' && may('server.power', s.server_id)
-            ? h('button.btn.sm.ghost', { onclick: () => action(s, 'start_server') },
-              icon('play', 13), h('span', 'Start')) : null));
-    })));
 }
 
 /* A small line of the last day, drawn by hand: no chart library for twenty
@@ -478,18 +440,6 @@ export function sparkline(points, { width = 160, height = 34, label = '' } = {})
   return svg;
 }
 
-function setMeter(meter, value, warn, hot) {
-  const v = value === null || value === undefined || Number.isNaN(Number(value))
-    ? null : Math.max(0, Math.min(100, Number(value)));
-  const cells = [...meter.children];
-  const lit = v === null ? 0 : Math.max(v > 0 ? 1 : 0, Math.round((v / 100) * cells.length));
-  cells.forEach((c, i) => c.classList.toggle('on', i < lit));
-  const tone = v === null ? 'unknown' : v >= hot ? 'hot' : v >= warn ? 'warm' : 'calm';
-  for (const t of ['unknown', 'hot', 'warm', 'calm']) meter.classList.toggle(t, t === tone);
-  if (v === null) meter.removeAttribute('aria-valuenow');
-  else meter.setAttribute('aria-valuenow', String(Math.round(v)));
-}
-
 function rackChip(value, label, count, motifName, current, onpick) {
   const chip = h('button.chip.rackchip', {
     type: 'button',
@@ -504,15 +454,6 @@ function rackChip(value, label, count, motifName, current, onpick) {
   );
   if (motifName) chip.style.setProperty('--g-ink', motif(motifName).ink);
   return chip;
-}
-
-function kpi(label, value, sub, tone = '', glyph = '', extra = null, ring = false) {
-  return h(`div.kpi${ring ? '.ringing' : ''}`,
-    glyph ? h('span.kpi-ico', { 'aria-hidden': 'true' }, icon(glyph, 16)) : null,
-    h('div.lbl', label),
-    h(`div.v${tone ? `.${tone}` : ''}.tnum`, value),
-    sub && h('div.sub', sub),
-    extra);
 }
 
 /* The rack picker lives on the Racks screen and is loaded on demand, so a
@@ -537,7 +478,7 @@ function portGroups(all) {
   }
   return [...byPort].filter(([, list]) => list.length > 1)
     .sort(([a], [b]) => a - b)
-    .map(([port, list]) => h('div.note', { style: { marginBottom: '10px' } },
+    .map(([port, list]) => h('div.note.fleet-port',
       h('b', `Port ${port}: `),
       list.map((s) => `${s.name} ${s.state === 'running' ? '● running' : '○'}`)
         .join(', ')));
