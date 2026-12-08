@@ -43,7 +43,7 @@ const CAN = {
 };
 
 const who = (m) => (m.who === 'customer' ? 'You'
-  : m.who === 'staff' ? `${m.name || 'Support'} (support)` : 'BlessForge');
+  : m.who === 'staff' ? `${m.name || 'Support'} (support)` : 'Kitsuden');
 const actor = (line) => (line.who === 'you' ? 'You' : line.who);
 
 /* Where `#/support...` leads. `rest` is what follows `#/support/`. */

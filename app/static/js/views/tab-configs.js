@@ -23,7 +23,7 @@
 
 import {
   h, hl, mount, icon, api, toast, toastError, pill, bytes, spinner, debounce, frag,
-  confirmDialog, copyText, segmented,
+  confirmDialog, copyText, segmented, mascot,
 } from '../core.js';
 import { codeEditor } from '../codehl.js';
 
@@ -187,8 +187,7 @@ export async function render(ctx) {
       h('div.empty-slot',
         h('div', { style: { position: 'relative', display: 'inline-block' } },
           h('div.fox-halo'),
-          h('img.fox.mascot', { src: '/assets/mascot/idle.gif', alt: '',
-            style: { width: '110px' } })),
+          mascot('idle', 110, { cls: 'fox' })),
         h('p', { style: { marginTop: '12px' } },
           'Pick a file on the left. It opens here, coloured by what each part is, and '
           + 'stays here while you look at another one.')));

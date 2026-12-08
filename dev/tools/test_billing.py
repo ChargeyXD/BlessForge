@@ -332,13 +332,13 @@ async def main_() -> bool:
           done.get("applied") == 2 and after.status == "active"
           and 29 * DAY < db.epoch(after.current_period_end) - db.epoch(before) < 31 * DAY
           and after.unpaid_since is None, (done, after.status))
-    check("...and nobody is mailed about it by BlessForge (the receipt is Stripe's)",
+    check("...and nobody is mailed about it by Kitsuden (the receipt is Stripe's)",
           await mails("paid_again") == [] and await mails("payment_failed") == [])
     stray = fake.event("test", "invoice.payment_failed", {
         "id": "in_stray", "object": "invoice", "customer": "cus_somebody",
         "parent": {"subscription_details": {"subscription": "sub_not_ours"}}})
     done = await tell(stray)
-    check("a notice about a subscription BlessForge does not keep is put aside, not "
+    check("a notice about a subscription Kitsuden does not keep is put aside, not "
           "retried", done.get("ignored") == 1 and not done.get("retry"), done)
 
     # --- 2. a missed payment starts the clock ---------------------------------------------
@@ -696,7 +696,7 @@ async def main_() -> bool:
     await billing.settle(cat["id"])
     behind = await sub_(cat)
     sent = await mails("last_warning", "cat@example.org")
-    check("BlessForge was not running from before the suspension date until after the "
+    check("Kitsuden was not running from before the suspension date until after the "
           "deletion date: when it is back the server is suspended and the last warning "
           "goes out, and the deletion WAITS a day for it",
           behind.status == "suspended" and len(sent) == 1
@@ -895,7 +895,7 @@ async def main_() -> bool:
                                             "warn": 1000 + 14 * DAY,
                                             "delete": 1000 + 17 * DAY})
     heard_late = D(1000, 1000 + 5 * DAY, conf)
-    check("heard five days late (BlessForge was down): the customer still gets a full day "
+    check("heard five days late (Kitsuden was down): the customer still gets a full day "
           "between being told and being suspended",
           heard_late["suspend"] == 1000 + 6 * DAY and heard_late["delete"] == 1000 + 20 * DAY
           and heard_late["since"] == 1000, heard_late)

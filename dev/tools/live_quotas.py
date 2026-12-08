@@ -228,7 +228,7 @@ async def one(base: pathlib.Path, kind: str) -> None:
           "its project (the hole)", said == "moved 0", said)
     (folder / "mine.bin").unlink(missing_ok=True)
     said = in_container(folder, MOVE_OUT, profile=True)
-    check("with BlessForge's profile it cannot", said == f"refused {errno.EPERM}", said)
+    check("with Kitsuden's profile it cannot", said == f"refused {errno.EPERM}", said)
     (folder / "mine.bin").unlink(missing_ok=True)
 
     said = in_container(folder, "import os; os.makedirs('/server/later/deep'); "

@@ -164,7 +164,7 @@ def _clean(key: str, value: Any) -> str:
     """A submitted value as the file wants it, or VoiceChatError."""
     spec = FIELDS.get(key)
     if spec is None:
-        raise VoiceChatError(f"{key} is not a setting BlessForge changes.")
+        raise VoiceChatError(f"{key} is not a setting Kitsuden changes.")
     kind = spec["kind"]
     if kind == "bool":
         if not isinstance(value, bool):

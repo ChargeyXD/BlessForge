@@ -571,7 +571,7 @@ async def set_ban(server_id: str, name: str, on: bool, *, reason: str = ""
             "uuid": profile["uuid"], "name": profile["name"],
             "created": time.strftime("%Y-%m-%d %H:%M:%S +0000",
                                      time.gmtime()),
-            "source": "BlessForge", "expires": "forever", "reason": reason,
+            "source": "Kitsuden", "expires": "forever", "reason": reason,
         })
     await _write_json_list(server_id, BANNED_PLAYERS_FILE, items)
     return _result("ban" if on else "pardon", name, False,
@@ -596,7 +596,7 @@ async def set_ip_ban(server_id: str, ip: str, on: bool, *, reason: str = ""
         items.append({
             "ip": ip,
             "created": time.strftime("%Y-%m-%d %H:%M:%S +0000", time.gmtime()),
-            "source": "BlessForge", "expires": "forever", "reason": reason,
+            "source": "Kitsuden", "expires": "forever", "reason": reason,
         })
     await _write_json_list(server_id, BANNED_IPS_FILE, items)
     return _result("ban-ip" if on else "pardon-ip", ip, False)

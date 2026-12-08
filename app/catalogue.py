@@ -154,7 +154,7 @@ def snapshot(plan: Plan) -> dict[str, Any]:
 def _currency(value: Any) -> str:
     code = value.strip().lower() if isinstance(value, str) else ""
     if code not in CURRENCIES:
-        raise CatalogueError("That is not a currency BlessForge can charge in yet. It "
+        raise CatalogueError("That is not a currency Kitsuden can charge in yet. It "
                              "knows: " + ", ".join(sorted(c.upper() for c in CURRENCIES))
                              + ".")
     return code

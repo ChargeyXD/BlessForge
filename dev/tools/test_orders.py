@@ -452,7 +452,7 @@ async def main_() -> bool:
     check("...offering only the ways to pay the owner named, whatever Stripe's dashboard "
           "has switched on", ask["allowed_payment_method_types"] == ["card"]
           and "payment_method_types" not in ask, ask)
-    check("...with the discount as the exact amount BlessForge worked out, and Stripe's "
+    check("...with the discount as the exact amount Kitsuden worked out, and Stripe's "
           "own code field left off",
           ask["discounts"] == [{"coupon": fake.worlds["test"].of("coupons")[
               ask["discounts"][0]["coupon"]]["id"]}]
@@ -505,7 +505,7 @@ async def main_() -> bool:
     n_before = len(fake.requests)
     looked = await orders.check(ann, order["number"])
     gets = [r for r in fake.requests[n_before:] if r["method"] == "GET"]
-    check("the waiting page asks: BlessForge reads the page's state from Stripe with its "
+    check("the waiting page asks: Kitsuden reads the page's state from Stripe with its "
           "own key, and it is still unpaid",
           looked["state"] == "awaiting_payment" and len(gets) == 1
           and gets[0]["path"].startswith("/v1/checkout/sessions/cs_test_"), (looked, gets))
@@ -1036,7 +1036,7 @@ async def main_() -> bool:
         await settings.write({"orders.methods": "card, cheque"}, by=owner["id"])
     except settings.SettingError as e:
         r = e.status
-    check("a way to pay BlessForge does not know how to wait for cannot be switched on",
+    check("a way to pay Kitsuden does not know how to wait for cannot be switched on",
           r == 400, r)
     plans = {p["code"]: p for p in await catalogue.plans()}
     check("the owner's plan list shows which prices have a copy at Stripe, and in which "
@@ -1102,7 +1102,7 @@ async def main_() -> bool:
         "payment_status": "paid", "client_reference_id": None, "metadata": {},
         "customer": "cus_y"})
     got = await tell(stray, mode="live")
-    check("a payment page BlessForge did not make (a payment link made by hand at "
+    check("a payment page Kitsuden did not make (a payment link made by hand at "
           "Stripe) is put aside, not tried again", got["ignored"] == 1, got)
     # A payment link lets anybody put a reference of their choosing on its
     # address. It cannot carry our mark, which is set when a page is made.
@@ -1115,7 +1115,7 @@ async def main_() -> bool:
         "customer": "cus_z", "mode": "payment", "currency": "eur", "amount_total": 100})
     got = await tell(link, mode="live")
     check("...even one that names a real, unpaid order by its number: without the mark "
-          "BlessForge puts on its own pages it is never tied to the order",
+          "Kitsuden puts on its own pages it is never tied to the order",
           got["ignored"] == 1 and (await order_row(live["number"])).checkout_session_id is None
           and (await orders.get(ben, live["number"]))["state"] == "awaiting_payment", got)
     event = fake.pay("live", pagel["id"])
@@ -1176,7 +1176,7 @@ async def main_() -> bool:
         page12[key] = real
         if (await orders.get(oli, twelve["number"]))["state"] != "awaiting_payment":
             wrong.append((key, value, "no longer waiting"))
-    check("...nor one Stripe has under another customer, one without the mark BlessForge "
+    check("...nor one Stripe has under another customer, one without the mark Kitsuden "
           "puts on its own pages, one with another order's mark, or one that is not a "
           "subscription", not wrong, wrong)
     # The module adds up a machine's room itself before keeping any. The pool's

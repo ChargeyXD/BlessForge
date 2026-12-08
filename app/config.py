@@ -357,7 +357,7 @@ if LINK_SCHEME not in ("https", "http"):
 # --- Mail (app/mail.py) ---------------------------------------------------
 # Any SMTP service. MAIL_FROM and SMTP_HOST together are "mail is set up".
 #
-#   MAIL_FROM      the sender, `BlessForge <no-reply@example.com>` or a bare
+#   MAIL_FROM      the sender, `Kitsuden Hosting <no-reply@example.com>` or a bare
 #                  address
 #   SMTP_HOST      the server, and SMTP_PORT its port (587, or 465 for `tls`)
 #   SMTP_TLS       starttls (default), tls (encrypted from the first byte),

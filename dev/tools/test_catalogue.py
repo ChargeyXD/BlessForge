@@ -193,7 +193,7 @@ async def main_():
                            ("usd", "week", 500), ("usd", None, 500), ("xxx", "month", 500),
                            ("isk", "month", 500), (None, "month", 500), ("jpy", "month", 49))]
     check("a price is a whole number of the smallest unit, not below what can be charged, "
-          "in a currency and for a term BlessForge knows",
+          "in a currency and for a term Kitsuden knows",
           all(b and b[0] == 400 for b in bad) and await price_rows(oak["id"]) == [],
           [b and b[0] for b in bad])
     r = await refused(catalogue.set_price(987654, currency="usd", term="month",

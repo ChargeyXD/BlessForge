@@ -111,7 +111,7 @@ async def _lifespan(_app: FastAPI):
         # No account exists and none is shipped. Whoever can read this log
         # is who may make the first one.
         logging.getLogger("blessforge.setup").warning(
-            "\n\n  BlessForge has no accounts yet.\n"
+            "\n\n  Kitsuden has no accounts yet.\n"
             "  Open the panel address and enter this setup code to make the "
             "owner's account:\n\n      %s\n", await access.setup_code())
     if config.ENGINE == "agent":
@@ -184,7 +184,7 @@ async def _lifespan(_app: FastAPI):
 # its own routes, at any door.
 _API_DOCS = {} if not surfaces.split() else {
     "docs_url": None, "redoc_url": None, "openapi_url": None}
-app = FastAPI(title="BlessForge", version="2.2.0", lifespan=_lifespan, **_API_DOCS)
+app = FastAPI(title="Kitsuden Hosting", version="2.2.0", lifespan=_lifespan, **_API_DOCS)
 # The node's routes joined one by one, not as an included router: a newer
 # FastAPI keeps an included router as a single entry, which would hide its
 # routes from the pruning at the end of this file.
@@ -274,7 +274,7 @@ async def _job_for(kind: str, title: str, server_id: str):
 @app.get("/api/healthz")
 async def healthz() -> dict:
     """Instant liveness probe for Docker and CasaOS container healthchecks."""
-    return {"status": "ok", "app": "BlessForge"}
+    return {"status": "ok", "app": "Kitsuden"}
 
 
 # Health is three network round trips and a disk probe, and the front end
@@ -411,7 +411,7 @@ def _storage_check() -> dict:
             if looks_foreign:
                 hint = (
                     f"{config.DATA_DIR} looks like another server panel's data "
-                    "directory. BlessForge needs a folder of its own -- point "
+                    "directory. Kitsuden needs a folder of its own -- point "
                     "the mount at /DATA/AppData/blessforge/data."
                 )
             else:
@@ -5083,7 +5083,7 @@ async def auth_setup(request: Request, body: dict = Body(...)) -> Response:
                          ip=_client_ip(request), ok=False)
         raise HTTPException(status_code=403,
                             detail="That is not the setup code. It is in the "
-                                   "server's log, printed when BlessForge started.")
+                                   "server's log, printed when Kitsuden started.")
     try:
         user = await auth.first_owner(username=str(body.get("username") or ""),
                                       password=str(body.get("password") or ""),

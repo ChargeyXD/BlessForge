@@ -102,7 +102,7 @@ def _scan_missing_libraries(text: str) -> list[dict]:
             "critical", f"Missing dependency: {miss['dep']}",
             f"'{miss['by']}' needs '{miss['dep']}'{need}, and it is not installed"
             + (f" (found {miss['actual']})" if miss.get("actual") else "") + ". "
-            "BlessForge can re-enable it if it is sitting disabled, or install a "
+            "Kitsuden can re-enable it if it is sitting disabled, or install a "
             "build for this version -- from CurseForge, or Modrinth when "
             "CurseForge cannot provide it.",
             fix={"action": "install_dependency", "mod_id": miss["dep"],
@@ -138,7 +138,7 @@ _PATTERNS = [
             "harmless, but it only helps if nothing turns headless back off at "
             "runtime -- some mods do. If it does not, this pack needs a "
             "runtime image with the full AWT; there is no version of this "
-            "that BlessForge can fix from inside the server directory.",
+            "that Kitsuden can fix from inside the server directory.",
             fix={"action": "add_flag", "flag": "-Djava.awt.headless=true"},
             evidence=m.group(0), category="runtime",
         ),

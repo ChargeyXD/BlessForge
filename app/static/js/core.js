@@ -42,15 +42,6 @@ export function h(tag, props, ...kids) {
   }
   if (props) applyProps(el, props);
   append(el, kids);
-  // Anything that carries the wiggling polygon gets its layer here rather
-  // than at the call site. Forgetting it is invisible until someone hovers,
-  // which is the worst kind of bug to leave to discipline -- and the layer
-  // must be the FIRST child, because the card paints its own fill at
-  // z-index 1 and the blob at 0.
-  if ((el.classList.contains('card') || el.classList.contains('btn'))
-      && !el.querySelector(':scope > .p5-hl')) {
-    el.prepend(hl());
-  }
   return el;
 }
 
@@ -163,44 +154,16 @@ export function mountKeepingFocus(el, ...kids) {
 export const $ = (sel, root = document) => root.querySelector(sel);
 export const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 
-/* The wiggling-polygon highlight, as a child. It must be the FIRST child of
-   a host that isolates its own stacking context, so the layer order is
-   blob (0) / fill (1) / content (2) — see THE WIGGLING POLYGON in theme.css.
-
-   Every blob gets its own motion. One shared keyframe set made the whole
-   fleet screen wiggle in lockstep, which reads as one animation applied
-   many times rather than a page where things are alive. Six shapes, a
-   continuous duration, a random starting phase and a random direction give
-   roughly 6 x 4 x infinity distinct motions, so no two blobs on screen
-   match and none has a loop you can see.
-
-   Stamped here rather than with :nth-child because nth-child is positional:
-   the third card in every grid would share its motion, and a re-render
-   would deal every card a different one. Stamped at creation, it is the
-   element's own for as long as it lives.
-
-   The animation itself only exists while the host is hovered, so an idle
-   screen of forty cards runs nothing at all. */
-const P5_SHAPES = 6;
-const P5_INNER = 4;
-const rand = (lo, hi) => lo + Math.random() * (hi - lo);
-
+/* The old pointer highlight (a wiggling polygon behind every card and
+   button) is retired with the Kitsuden design: a pressed thing is sakura, a
+   chosen thing is gold, and neither needs a moving layer. `hl()` stays as a
+   call that makes nothing, because many screens still pass it as a first
+   child; `append` skips it. */
 export function hl() {
-  const span = document.createElement('span');
-  span.className = 'p5-hl';
-  span.setAttribute('aria-hidden', 'true');
-  const s = span.style;
-  s.setProperty('--p5-a', `p5-w${1 + Math.floor(Math.random() * P5_SHAPES)}`);
-  s.setProperty('--p5-b', `p5-i${1 + Math.floor(Math.random() * P5_INNER)}`);
-  s.setProperty('--p5-dur', `${rand(0.52, 1.05).toFixed(2)}s`);
-  s.setProperty('--p5-dur-b', `${rand(0.7, 1.4).toFixed(2)}s`);
-  // A negative delay starts the animation part-way through its cycle, so
-  // two blobs with the same duration still do not move together.
-  s.setProperty('--p5-delay', `-${rand(0, 1).toFixed(2)}s`);
-  s.setProperty('--p5-delay-b', `-${rand(0, 1.4).toFixed(2)}s`);
-  s.setProperty('--p5-dir', Math.random() < 0.5 ? 'normal' : 'reverse');
-  return span;
+  return null;
 }
+
+const rand = (lo, hi) => lo + Math.random() * (hi - lo);
 
 /* --- icons --------------------------------------------------
    One family, one stroke width, drawn inline so a LAN box with no
@@ -441,7 +404,7 @@ async function request(method, path, { body, form, blob, signal, raw } = {}, aga
   } catch (e) {
     if (e.name === 'AbortError') throw e;
     throw new ApiError(
-      'Could not reach BlessForge. The container may be restarting.', 0, null);
+      'Could not reach Kitsuden. The container may be restarting.', 0, null);
   }
   if (raw) {
     if (!res.ok) throw new ApiError(`${res.status} ${res.statusText}`, res.status);
@@ -1726,7 +1689,7 @@ export function blockedByAuthor(items, { onUpload, onFiles } = {}) {
       h('div.ofuda-sum',
         `${n > 1 ? 'Their authors' : 'Its author'} turned off third-party `
         + 'downloads and Modrinth does not carry '
-        + `${n > 1 ? 'them' : 'it'}, so BlessForge will not fetch `
+        + `${n > 1 ? 'them' : 'it'}, so Kitsuden will not fetch `
         + `${n > 1 ? 'them' : 'it'}. Download each from its CurseForge page `
         + 'and upload the jar here.'),
       h('ul.ofuda-lines', ...items.map((b) => h('li.ofuda-line',

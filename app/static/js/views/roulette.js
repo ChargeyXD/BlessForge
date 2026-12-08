@@ -866,12 +866,12 @@ export async function render() {
           p.portable
             ? h('p.muted', { style: { fontSize: '12.5px' } },
               `The manifest targets ${p.loader_id}, so the CurseForge app `
-              + 'will import it as well as BlessForge.')
+              + 'will import it as well as Kitsuden.')
             : h('div.note.warn',
               h('b', 'The CurseForge app will refuse this one'),
               `No ${roll.constraints.loader} build is listed for `
               + `${roll.constraints.minecraft}, so the manifest can only name `
-              + 'the loader family. BlessForge imports it either way.'),
+              + 'the loader family. Kitsuden imports it either way.'),
           h('p.muted', { style: { fontSize: '12.5px' } },
             'The zip is written when you install the hand, and kept — the '
             + "server's own Overview hands it back afterwards.")),

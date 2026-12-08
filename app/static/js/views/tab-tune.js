@@ -463,7 +463,7 @@ export async function render(ctx) {
         h('div.ptr-what', a.shares_game_port ? `${a.what} Shares the game port.` : a.what),
         a.clash ? h('div.ptr-what.bad', `Port ${a.port} is already ${a.clash}.`) : null,
         !a.configured ? h('div.ptr-what', a.editable
-          ? 'No config file yet: BlessForge writes one when you save.'
+          ? 'No config file yet: Kitsuden writes one when you save.'
           : 'Not run yet, so on its default. Start the server once to set it here.') : null),
       h('div.ptr-set',
         input,

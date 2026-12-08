@@ -144,21 +144,37 @@ def check_assets() -> None:
                   "" if target.is_file() else "not in app/static/")
     # Art passed through a variable (empty(), loader logos) is named as a
     # bare string at its call site, so those are caught too. A name with no
-    # dot is a mascot (core.js artImage): /assets/mascot/<name>.gif.
+    # dot is a mascot pose (core.js mascot()).
     every = "\n".join(p.read_text(encoding="utf-8") for p in js_files())
+    core = (JS / "core.js").read_text(encoding="utf-8")
+    listed = re.search(r"export const MASCOTS = \[(.*?)\];", core, re.S)
+    check("core.js lists the mascot poses", listed is not None)
+    poses = set(re.findall(r"'([A-Za-z0-9-]+)'", listed.group(1))) if listed else set()
+    used: set[str] = set(re.findall(r"""mascot\(\s*'([A-Za-z0-9-]+)'""", every))
     art = set(re.findall(r"""empty\(\s*'([A-Za-z0-9._-]+)'""", every))
     art |= set(re.findall(r"""\bart:\s*'([A-Za-z0-9._-]+)'""", every))
     for name in art:
-        named.add(name if "." in name else f"mascot/{name}.gif")
-    # mascot('<name>') at a call site, and every name core.js lists.
-    for name in set(re.findall(r"""mascot\(\s*'([A-Za-z0-9-]+)'""", every)):
-        named.add(f"mascot/{name}.gif")
-    core = (JS / "core.js").read_text(encoding="utf-8")
-    listed = re.search(r"export const MASCOTS = \[(.*?)\];", core, re.S)
-    check("core.js lists the mascots", listed is not None)
-    if listed:
-        for name in re.findall(r"'([A-Za-z0-9-]+)'", listed.group(1)):
+        if "." in name:
+            named.add(name)
+        else:
+            used.add(name)
+    # A pose nobody listed falls back to `idle` without a word, so a typo is
+    # caught here instead.
+    strays = sorted(used - poses)
+    check("every mascot slot asks for a listed pose", not strays, ", ".join(strays))
+    # The old mascot is retired. Until new art is drawn the slots are empty
+    # squares, and no file under img/mascot/ may ship; once MASCOT_ART is on,
+    # every listed pose needs its file.
+    art_on = re.search(r"export const MASCOT_ART = (true|false);", core)
+    check("core.js says whether mascot art exists", art_on is not None)
+    if art_on and art_on.group(1) == "true":
+        for name in sorted(poses):
             named.add(f"mascot/{name}.gif")
+    else:
+        left = sorted(p.name for p in (img / "mascot").glob("*")) if (img / "mascot").is_dir() else []
+        check("no retired mascot picture ships", not left, ", ".join(left[:6]))
+        check("no script names a mascot file directly",
+              not re.search(r"""['"`]/assets/mascot/[A-Za-z0-9-]+\.gif""", every))
     for name in sorted(named):
         check(f"asset exists: {name}", (img / name).is_file(),
               "" if (img / name).is_file() else "not in app/static/img/")
@@ -230,7 +246,7 @@ def check_api() -> None:
               "" if ok else "no route on app.main has this shape")
 
 
-# --- 5. the wiggling-polygon invariant ---------------------------------
+# --- 5. the retired pointer highlight ----------------------------------
 
 _RULE = re.compile(r"([^{}]+)\{([^{}]*)\}", re.S)
 
@@ -262,83 +278,24 @@ def _rules(css: str) -> list[tuple[str, str]]:
 
 
 def check_layering() -> None:
-    """The polygon must paint behind the card's FILL, not behind its text.
+    """The old pointer highlight is retired, and nothing of it may linger.
 
-    This inverts the rule that used to be here. The highlight was a
-    `z-index:-1` pseudo-element, which paints behind its parent's background
-    only while the parent is NOT a stacking context -- so the old check
-    forbade transforms everywhere. That rule was one animated `transform`
-    away from being broken, and the entrance animation on `.stagger > *`
-    duly broke it: the blob started painting over the card fill and under the
-    text, which is exactly what it must never do.
-
-    The layering is now explicit and the contract is the opposite one. Each
-    highlight host is a stacking context ON PURPOSE, and inside it:
-
-        .p5-hl    z-index 0   the blob
-        ::after   z-index 1   the fill and the border
-        content   z-index 2   everything you read
-
-    So what is checked is that the three layers exist and stay in that
-    order -- and transforms are free, which is what lets the app move.
+    Every card and button used to carry a wiggling polygon (`.p5-hl`) on its
+    own layer, and this check held the three layers in order. The Kitsuden
+    design drops the polygon: a thing you press is sakura and a chosen thing
+    is gold. `hl()` is still called by many screens as a first child, so it
+    stays as a call that makes nothing. What is checked now is that it does
+    make nothing, and that no stylesheet brings the layer back.
     """
-    theme = (STATIC / "css" / "theme.css").read_text(encoding="utf-8")
-    app = (STATIC / "css" / "app.css").read_text(encoding="utf-8")
-    # shrine.css (the combined design) layers over both; its rules are held to
-    # the same contract -- it must not reorder the blob or bring back z:-1.
-    shrine_path = STATIC / "css" / "shrine.css"
-    shrine = shrine_path.read_text(encoding="utf-8") if shrine_path.is_file() else ""
-    rules = _rules(theme) + _rules(app) + _rules(shrine)
-
-    def find(selector: str, prop: str) -> str | None:
-        """The last declared value for `prop` on a rule naming `selector`.
-
-        Last, not first: CSS cascades, and a later rule is the one that
-        actually applies.
-        """
-        found = None
-        for sel, body in rules:
-            if selector not in [s.strip() for s in sel.split(",")]:
-                continue
-            value = _decl(body, prop)
-            if value:
-                found = value
-        return found
-
-    # Every host that carries a blob must isolate, or the layering is at the
-    # mercy of whatever ancestor happens to be a stacking context.
-    for host in (".card", ".btn", ".loadercard"):
-        check(f"{host} isolates its own stacking context",
-              find(host, "isolation") == "isolate",
-              "without `isolation:isolate` the layer order is not ours to set")
-
-    blob_z = find(".p5-hl", "z-index")
-    check("the blob sits on layer 0", blob_z == "0", f"z-index: {blob_z}")
-
-    for host in (".card::after", ".btn::after", ".loadercard::after"):
-        z = find(host, "z-index")
-        check(f"{host} (the fill) sits above the blob", z == "1", f"z-index: {z}")
-
-    for host in (".card > *:not(.p5-hl)", ".btn > *:not(.p5-hl)",
-                 ".loadercard > *:not(.p5-hl)"):
-        z = find(host, "z-index")
-        check(f"content in {host.split(' ')[0]} sits above the fill",
-              z == "2", f"z-index: {z}")
-
-    # `.card > *` without the :not() would win over `.p5-hl`'s own
-    # `position:absolute` on specificity and collapse the blob to a zero-size
-    # element in flow -- which looks exactly like the highlight not working,
-    # and did, once.
-    naked = [sel for sel, _ in rules
-             if sel in (".card > *", ".btn > *", ".loadercard > *")]
-    check("no blanket `> *` rule can outrank the blob's own position",
-          not naked, ", ".join(naked))
-
-    # Nothing may reintroduce the old negative-z-index trick.
-    negatives = [sel for sel, body in rules
-                 if _decl(body, "z-index") == "-1"]
-    check("nothing relies on a negative z-index any more",
-          not negatives, ", ".join(negatives[:3]))
+    core = (JS / "core.js").read_text(encoding="utf-8")
+    body = re.search(r"export function hl\(\) \{(.*?)\n\}", core, re.S)
+    check("hl() makes nothing", body is not None and body.group(1).strip() == "return null;")
+    check("h() adds no highlight layer of its own", "prepend(hl())" not in core)
+    for sheet in sorted((STATIC / "css").glob("*.css")):
+        rules = _rules(_COMMENT.sub("", sheet.read_text(encoding="utf-8")))
+        styled = [sel for sel, _ in rules
+                  if re.search(r"\.p5-hl(?![\w-])", sel.replace(":not(.p5-hl)", ""))]
+        check(f"{sheet.name} styles no retired highlight", not styled, ", ".join(styled[:4]))
 
 
 # --- 4b. nothing assigns to a name it never declared --------------------

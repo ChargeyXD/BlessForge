@@ -64,7 +64,7 @@ TOTP_DIGITS = 6
 TOTP_SKEW = 1                       # steps either side accepted
 CHALLENGE_TTL = 300                 # seconds to type the code in
 RECOVERY_COUNT = 10
-ISSUER = "BlessForge"
+ISSUER = "Kitsuden Hosting"
 
 TOKEN_PREFIX = "bf_"
 MAX_TOKENS = 25                     # per account

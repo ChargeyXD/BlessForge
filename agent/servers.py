@@ -663,7 +663,7 @@ class Supervisor:
         srv.spec = {**srv.spec, "port": chosen}
         self._save(srv.uuid, srv.spec)
         lo, hi = srv.spec.get("port_range") or [25500, 25600]
-        srv.console.feed(f"[BlessForge] Port {current} is taken (by {taken[current]}); "
+        srv.console.feed(f"[Kitsuden] Port {current} is taken (by {taken[current]}); "
                          f"this server runs on {chosen} instead."
                          + (f" That is outside {lo}-{hi}, the ports forwarded to this "
                             "machine: forward it too for players outside your network."
@@ -755,7 +755,7 @@ class Supervisor:
             # servers booting" when the holders were still mid-launch.
             n = max(1, int(self.cfg.max_concurrent_boots))
             srv.state = "queued"
-            srv.console.feed(f"[BlessForge] Waiting to start ({n} server"
+            srv.console.feed(f"[Kitsuden] Waiting to start ({n} server"
                              f"{'' if n == 1 else 's'} booting)")
             self.events.emit("status", srv.uuid, state="queued")
             self.queued[srv.uuid] = asyncio.create_task(self._start_queued(srv))
@@ -785,7 +785,7 @@ class Supervisor:
                     held = True
                 except Exception as e:      # noqa: BLE001 -- nobody is waiting on it
                     srv.state = "offline"
-                    srv.console.feed(f"[BlessForge] Could not start: {e}")
+                    srv.console.feed(f"[Kitsuden] Could not start: {e}")
                     self.events.emit("status", srv.uuid, state="offline", error=str(e))
         finally:
             srv.over_pool = False       # one start's answer, now used
@@ -867,7 +867,7 @@ class Supervisor:
             return
         if verdict["allowed"]:
             srv.past_pool = True
-            srv.console.feed("[BlessForge] Started past the house pool, as asked: "
+            srv.console.feed("[Kitsuden] Started past the house pool, as asked: "
                              f"{verdict['running_mb'] + verdict['server_mb']} MB of "
                              f"{verdict['pool_mb']} MB")
             return
@@ -906,14 +906,14 @@ class Supervisor:
         try:
             await self.soldnet.require()
         except RuntimeError_:
-            srv.console.feed("[BlessForge] " + soldnet.NOT_READY)
+            srv.console.feed("[Kitsuden] " + soldnet.NOT_READY)
             raise
 
     async def _checks(self, srv: Server) -> None:
         if srv.spec.get("suspended"):
             # Every start passes here: a request's, a queued one, a restart
             # after a crash, an auto-start at boot.
-            srv.console.feed("[BlessForge] Not started: this server is suspended.")
+            srv.console.feed("[Kitsuden] Not started: this server is suspended.")
             raise RuntimeError_("This server is suspended.", 409, suspended=True)
         if srv.state == "installing":
             raise RuntimeError_("an install is running on this server", 409)
@@ -943,7 +943,7 @@ class Supervisor:
             if other.uuid != srv.uuid and _sold(other.spec) \
                     and int(other.spec["port"]) in ports:
                 port = int(other.spec["port"])
-                srv.console.feed(f"[BlessForge] Port {port} is set aside for "
+                srv.console.feed(f"[Kitsuden] Port {port} is set aside for "
                                  f"{SOMEBODY}.")
                 raise RuntimeError_(
                     f"Port {port} is set aside for {SOMEBODY}. Give this server "
@@ -951,11 +951,11 @@ class Supervisor:
         held = self.holders(srv, ports)
         if held and (_sold(srv.spec) or _sold(held[0][0].spec)):
             port = held[0][1]
-            srv.console.feed(f"[BlessForge] Port {port} is in use by {SOMEBODY}.")
+            srv.console.feed(f"[Kitsuden] Port {port} is in use by {SOMEBODY}.")
             raise RuntimeError_(f"Port {port} is in use by {SOMEBODY}.", 409)
         if held:
             other, port = held[0]
-            srv.console.feed(f"[BlessForge] Port {port} is in use by "
+            srv.console.feed(f"[Kitsuden] Port {port} is in use by "
                              f"{other.spec.get('name')}, which is running.")
             raise RuntimeError_(
                 f"Port {port} is in use by {other.spec.get('name')}, which is running. "
@@ -971,11 +971,11 @@ class Supervisor:
         srv.last_exit = None
         srv.state = "starting"
         srv.clear_players()
-        srv.console.feed(f"[BlessForge] Starting {srv.spec.get('name')}")
+        srv.console.feed(f"[Kitsuden] Starting {srv.spec.get('name')}")
         on_output, on_exit = self._handlers(srv)
 
         for a in extra:
-            srv.console.feed(f"[BlessForge] Publishing {a['what']} on port "
+            srv.console.feed(f"[Kitsuden] Publishing {a['what']} on port "
                              f"{a['port']}/{a['proto']} "
                              f"({a['from'] or 'its default; it has not run yet'})")
         spec = self.placed(srv)
@@ -1061,15 +1061,15 @@ class Supervisor:
                 self.trims.theirs(srv.uuid)
         except Exception as e:      # noqa: BLE001 -- the limit still holds it
             log.warning("could not fit the heap of %s: %s", srv.uuid, e)
-            srv.console.feed("[BlessForge] Could not check Java's heap against this "
+            srv.console.feed("[Kitsuden] Could not check Java's heap against this "
                              "server's memory; starting it as it is set.")
             return {}
         srv.heap_mb = heap = out["heap_mb"]
         if out["changed"] and out["was_mb"] and out["was_mb"] != heap:
-            srv.console.feed(f"[BlessForge] Java's heap is now {heap} MB (it was set to "
+            srv.console.feed(f"[Kitsuden] Java's heap is now {heap} MB (it was set to "
                              f"{out['was_mb']} MB). This server has {limit} MB in all, and "
                              "Java needs the rest of it for itself.")
-        srv.console.feed(f"[BlessForge] Memory: {limit} MB in all, {heap} MB of it for the "
+        srv.console.feed(f"[Kitsuden] Memory: {limit} MB in all, {heap} MB of it for the "
                          "game (Java's heap).")
         return {"execution_command": out["command"],
                 "java_options": [*out["options"], *memory.native_options(limit, heap)]}
@@ -1088,7 +1088,7 @@ class Supervisor:
             settled=srv.state == "running" and not srv.stopping)
         if verdict == memory.WARN:
             srv.console.feed(
-                f"[BlessForge] This server is close to its memory limit: {max(0, left)} MB "
+                f"[Kitsuden] This server is close to its memory limit: {max(0, left)} MB "
                 f"left of {limit} MB. "
                 + ("If it runs out it is restarted." if sold else
                    "If it runs out the kernel stops it: lower the heap, or give it "
@@ -1108,7 +1108,7 @@ class Supervisor:
             if running is None or srv.state != "running" or srv.stopping:
                 return
             srv.console.feed(
-                f"[BlessForge] Almost out of memory: {max(0, left)} MB left of {limit} MB. "
+                f"[Kitsuden] Almost out of memory: {max(0, left)} MB left of {limit} MB. "
                 "Restarting it now, the proper way, with the world saved first -- "
                 "rather than letting the system stop it mid-save.")
             try:
@@ -1136,7 +1136,7 @@ class Supervisor:
             try:
                 await self._start(srv)
             except Exception as e:      # noqa: BLE001 -- nobody is waiting on it
-                srv.console.feed(f"[BlessForge] Not restarted: {e}")
+                srv.console.feed(f"[Kitsuden] Not restarted: {e}")
                 self.events.emit("status", srv.uuid, state="offline", error=str(e))
 
     def _learn(self, srv: Server, limit: int) -> dict:
@@ -1157,7 +1157,7 @@ class Supervisor:
         event = {"kind": "kill", "at": time.time(), "limit_mb": limit}
         if not _sold(srv.spec) or not self._holds_memory(srv):
             srv.memory_event = event
-            srv.console.feed(f"[BlessForge] The kernel killed the server: it used more than "
+            srv.console.feed(f"[Kitsuden] The kernel killed the server: it used more than "
                              f"its {limit} MB memory limit. Java needs room beyond its heap; "
                              "lower the heap or raise the limit.")
             return
@@ -1166,12 +1166,12 @@ class Supervisor:
         before, after = learned["heap_before_mb"], learned["heap_after_mb"]
         if after < before:
             srv.console.feed(
-                f"[BlessForge] The server ran out of memory and the system stopped it: "
+                f"[Kitsuden] The server ran out of memory and the system stopped it: "
                 f"what it held came to more than its {limit} MB. Java's heap goes from "
                 f"{before} MB to {after} MB, which leaves Java more room for itself.")
         elif learned["at_floor"]:
             srv.console.feed(
-                f"[BlessForge] The server ran out of memory and the system stopped it: "
+                f"[Kitsuden] The server ran out of memory and the system stopped it: "
                 f"what it held came to more than its {limit} MB. Its heap is already as "
                 f"small as is useful ({after} MB), so the split is not the problem: what "
                 "this server runs needs more memory than it has. Fewer or lighter mods "
@@ -1180,7 +1180,7 @@ class Supervisor:
             # A heap somebody set lower than the sum: it stays theirs until
             # the sum comes down past it.
             srv.console.feed(
-                f"[BlessForge] The server ran out of memory and the system stopped it: "
+                f"[Kitsuden] The server ran out of memory and the system stopped it: "
                 f"what it held came to more than its {limit} MB. Java's heap stays at the "
                 f"{after} MB it is set to.")
 
@@ -1230,7 +1230,7 @@ class Supervisor:
                 srv.state = "starting"
                 srv.stopping = False
                 srv.clear_players()
-                srv.console.feed("[BlessForge] The agent restarted; this server kept "
+                srv.console.feed("[Kitsuden] The agent restarted; this server kept "
                                  "running. Its console from before:")
                 on_output, on_exit = self._handlers(srv)
                 try:
@@ -1241,7 +1241,7 @@ class Supervisor:
                     self.events.emit("drift", uuid, problem=f"could not re-attach: {e}")
                     continue
                 srv.started_at = started or time.time()
-                srv.console.feed("[BlessForge] Console re-attached.")
+                srv.console.feed("[Kitsuden] Console re-attached.")
                 if srv.state == "starting" and not self.boot_slots.locked():
                     # Still booting: it counts against the boot queue too.
                     await self.boot_slots.acquire()
@@ -1292,7 +1292,7 @@ class Supervisor:
         if waiting is not None:
             waiting.cancel()
             srv.state = "offline"
-            srv.console.feed("[BlessForge] No longer waiting to start")
+            srv.console.feed("[Kitsuden] No longer waiting to start")
             self.events.emit("status", srv.uuid, state="offline")
             return
         if srv.running is None:
@@ -1302,12 +1302,12 @@ class Supervisor:
             if pending is not None and not pending.done():
                 self._call_off(srv)
                 if srv.state == "crashed":
-                    srv.console.feed("[BlessForge] It will not be restarted by itself: "
+                    srv.console.feed("[Kitsuden] It will not be restarted by itself: "
                                      "it was stopped.")
             return
         srv.stopping = True
         srv.state = "stopping"
-        srv.console.feed("[BlessForge] Stopping")
+        srv.console.feed("[Kitsuden] Stopping")
         running = srv.running
         life = lifecycle_of(srv.spec, self.cfg.stop_timeout)
         await running.stop(life["stop_timeout"], life["stop_command"])
@@ -1333,7 +1333,7 @@ class Supervisor:
             self._killed_for_memory(srv)
         if srv.stopping:
             srv.state = "offline"
-            srv.console.feed(f"[BlessForge] Stopped (exit code {code})")
+            srv.console.feed(f"[Kitsuden] Stopped (exit code {code})")
             self.events.emit("status", srv.uuid, state="offline", exit_code=code)
             return
         life = lifecycle_of(srv.spec, self.cfg.stop_timeout)
@@ -1342,7 +1342,7 @@ class Supervisor:
             # that exits with a code this server counts as clean.
             srv.state = "offline"
             srv.last_exit["asked"] = True
-            srv.console.feed(f"[BlessForge] The server stopped itself (exit code {code}, "
+            srv.console.feed(f"[Kitsuden] The server stopped itself (exit code {code}, "
                              "a clean stop for this server)")
             self.events.emit("status", srv.uuid, state="offline", exit_code=code)
             return
@@ -1350,9 +1350,9 @@ class Supervisor:
         srv.crashes.append(now)
         recent = [t for t in srv.crashes if now - t < CRASH_LOOP_WINDOW]
         srv.state = "crashed"
-        srv.console.feed(f"[BlessForge] The server exited on its own (code {code})")
+        srv.console.feed(f"[Kitsuden] The server exited on its own (code {code})")
         if len(recent) >= CRASH_LOOP_COUNT:
-            srv.console.feed("[BlessForge] It has crashed "
+            srv.console.feed("[Kitsuden] It has crashed "
                              f"{len(recent)} times in {CRASH_LOOP_WINDOW // 60} minutes; "
                              "it will not be restarted until someone starts it.")
             self.events.emit("crash_loop", srv.uuid, exit_code=code, code=code, oom=oom,
@@ -1364,7 +1364,7 @@ class Supervisor:
                          crashes=len(recent))
         if life["crash_restart"]:
             delay = CRASH_BACKOFF[min(len(recent) - 1, len(CRASH_BACKOFF) - 1)]
-            srv.console.feed(f"[BlessForge] Restarting in {delay}s")
+            srv.console.feed(f"[Kitsuden] Restarting in {delay}s")
 
             async def later():
                 await asyncio.sleep(delay)
@@ -1375,7 +1375,7 @@ class Supervisor:
                         except Exception as e:      # noqa: BLE001 -- nobody is waiting
                             # Its pool has no room any more, its port is
                             # taken: say so where somebody will look.
-                            srv.console.feed(f"[BlessForge] Not restarted: {e}")
+                            srv.console.feed(f"[Kitsuden] Not restarted: {e}")
                             self.events.emit("status", srv.uuid, state="crashed",
                                              error=str(e))
             srv.restart_task = asyncio.create_task(later())
@@ -1628,7 +1628,7 @@ class Supervisor:
         try:
             async with self._backup_lock(srv.uuid):
                 if srv.running is not None and srv.state == "running":
-                    srv.console.feed("[BlessForge] Backing up the world: saving first")
+                    srv.console.feed("[Kitsuden] Backing up the world: saving first")
                     saving_off = True
                     if await self._flush_saves(srv, out):
                         out("the server saved everything to disk")
@@ -1655,7 +1655,7 @@ class Supervisor:
             if saving_off and srv.running is not None:
                 try:
                     await srv.running.send("save-on")
-                    srv.console.feed("[BlessForge] Backup done; saving is back on")
+                    srv.console.feed("[Kitsuden] Backup done; saving is back on")
                 except Exception:       # noqa: BLE001
                     pass
             record["finished"] = time.time()
@@ -1682,7 +1682,7 @@ class Supervisor:
             async with srv.lock, self._backup_lock(srv.uuid):
                 was_running = srv.running is not None
                 if was_running:
-                    srv.console.feed(f"[BlessForge] Restoring backup {snap_id}: stopping")
+                    srv.console.feed(f"[Kitsuden] Restoring backup {snap_id}: stopping")
                     await self._stop(srv)
                 if srv.running is not None:
                     raise RuntimeError_("the server would not stop, so nothing was restored",
@@ -1695,7 +1695,7 @@ class Supervisor:
                 result = await loop.run_in_executor(
                     _BACKUP_POOL, lambda: store.restore(self.folder(srv.uuid), snap_id,
                                                         progress=progress))
-                srv.console.feed(f"[BlessForge] Restored backup {snap_id} "
+                srv.console.feed(f"[Kitsuden] Restored backup {snap_id} "
                                  f"({result['files']} files)")
                 record["result"] = result
                 record["status"] = "done"
@@ -1897,7 +1897,7 @@ class Supervisor:
                 continue
             self.disk_seen[srv.uuid] = (used, now)
             if used > limit * 1048576:
-                srv.console.feed(f"[BlessForge] This server uses {used // 1048576} MB "
+                srv.console.feed(f"[Kitsuden] This server uses {used // 1048576} MB "
                                  f"of its {limit} MB disk. Stopping it.")
                 self.events.emit("disk_full", srv.uuid, used_mb=used // 1048576,
                                  limit_mb=limit)

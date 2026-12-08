@@ -116,7 +116,7 @@ async def command_round_trip(c, sid: str) -> str:
         return False
 
     await c.post(f"/api/instances/{sid}/action/start_server")
-    if not await until("[BlessForge] Starting", "Done (", 600):
+    if not await until("[Kitsuden] Starting", "Done (", 600):
         return "did not come up again"
     await c.post(f"/api/instances/{sid}/command", json={"command": "list"})
     answered = await until("> list", "players online", 60)

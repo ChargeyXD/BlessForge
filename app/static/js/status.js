@@ -59,7 +59,7 @@ async function load() {
         : h('p.note', 'No servers are shown yet.')),
     h('footer.sp-foot', 'Read ',
       h('time', new Date(view.updated * 1000).toLocaleTimeString()),
-      ' · refreshes by itself every 30 seconds · run with BlessForge')));
+      ' · refreshes by itself every 30 seconds · run with Kitsuden')));
 }
 
 function plaque(s, i) {

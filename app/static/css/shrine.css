@@ -1229,3 +1229,18 @@ body.sitepage #home{position:relative;z-index:2}
 /* About us, a legal document, the report form: one column under the bar. */
 .site-page{padding-top:64px;padding-bottom:40px;min-height:60vh;max-width:920px}
 .site-page .cf-document{max-height:none}
+
+/* ============================================================
+   SHARED MOTION
+   Keyframes the tray, the drawer, the racks and the status page name.
+   Kept in one place so an animation never names a keyframe that is gone.
+   ============================================================ */
+@keyframes bob{0%,100%{transform:translateY(0)}50%{transform:translateY(-6px)}}
+@keyframes foil{to{background-position:220% 0}}
+@keyframes monTurn{to{transform:rotate(360deg)}}
+@keyframes sway{0%,100%{transform:rotate(-2.6deg)}50%{transform:rotate(2.6deg)}}
+@keyframes stamp{
+  0%{transform:scale(1.55) rotate(-12deg)}
+  60%{transform:scale(.93) rotate(-12deg)}
+  100%{transform:scale(1) rotate(-12deg)}
+}

@@ -146,7 +146,7 @@ async function build(which = 'you') {
               ? `${health.checks.storage.free_gb} GB free` : null),
           h('p.muted', { style: { fontSize: '12.5px' } },
             'These are set from environment variables in the compose file — '
-            + 'BlessForge never writes them, because a container that '
+            + 'Kitsuden never writes them, because a container that '
             + 'rewrites its own configuration loses it on the next pull.'),
           h('button.btn.sm.ghost.block', {
             onclick: async () => {
@@ -241,7 +241,7 @@ async function build(which = 'you') {
     const rows = layouts[which] || layouts.you;
     mount(node,
       which === 'you' ? h('header.page-head',
-        h('div', h('p.eyebrow', 'BlessForge · ', h('b', 'yours')),
+        h('div', h('p.eyebrow', 'Kitsuden · ', h('b', 'yours')),
           h('h1.brush.ph-title', 'Settings'),
           h('p.lede', 'Your sign-in, your keys and how the shrine looks to you. '
             + (isAdmin() ? 'Everything about the whole install is behind The Gate.' : ''))),
@@ -352,7 +352,7 @@ async function build(which = 'you') {
       dismissable: false,
       body: h('div',
         h('div.note.warn', h('b', 'Copy it now'),
-          'BlessForge keeps only its fingerprint. Close this and it cannot be shown again; '
+          'Kitsuden keeps only its fingerprint. Close this and it cannot be shown again; '
           + 'you would make a new one.'),
         h('pre.token-once.mono', made.token),
         h('div.btnrow', { style: { margin: '10px 0' } },

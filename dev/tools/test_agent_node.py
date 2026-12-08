@@ -1858,14 +1858,14 @@ async def test_runtime_images():
         except containers.RuntimeError_:
             pass                        # this fake Docker creates no containers
         fake.on_pull = None
-        line = "[BlessForge] Preparing Java 25 (first time only)"
+        line = "[Kitsuden] Preparing Java 25 (first time only)"
         check("a start that has to fetch its image says \"Preparing Java 25 (first time "
               "only)\" in its console before the pull begins",
               at_pull and line in at_pull[0] and fake.made("/images/create") == [cfg.images[25]],
               at_pull)
         check("...after its \"Starting\" line, so the console reads in order",
-              [ln for ln in srv.console.lines if ln.startswith("[BlessForge]")][:2]
-              == ["[BlessForge] Starting newest", line], list(srv.console.lines))
+              [ln for ln in srv.console.lines if ln.startswith("[Kitsuden]")][:2]
+              == ["[Kitsuden] Starting newest", line], list(srv.console.lines))
         try:
             await sup.power(ids[1], "start")
         except containers.RuntimeError_:
@@ -1981,7 +1981,7 @@ async def test_image_cache():
               "again, saying so, and the create retried",
               len(asked("/containers/create")) == 2
               and fake.made("/images/create") == [cfg.images[21]]
-              and "[BlessForge] Preparing Java 21 (first time only)" in srv.console.lines,
+              and "[Kitsuden] Preparing Java 21 (first time only)" in srv.console.lines,
               (fake.calls, list(srv.console.lines)))
         fake.calls.clear()
         await start(ids[1])

@@ -317,7 +317,7 @@ async def status() -> dict:
             "available": False, "configured": False,
             "reason": "the assistant is off -- no Ollama endpoint is set",
             "hint": ("Set OLLAMA_URL to an Ollama you run, or choose the "
-                     "local endpoint if one is running beside BlessForge. "
+                     "local endpoint if one is running beside Kitsuden. "
                      "Nothing else in the app needs it."),
         }
     try:
@@ -334,7 +334,7 @@ async def status() -> dict:
             "reason": f"cannot reach Ollama at {current_endpoint()} ({type(e).__name__})",
             "url": current_endpoint(),
             "hint": (
-                f"BlessForge talks to Ollama over HTTP at {current_endpoint()}. Check "
+                f"Kitsuden talks to Ollama over HTTP at {current_endpoint()}. Check "
                 "that the host is reachable from this container and that "
                 "OLLAMA_URL is right; set OLLAMA_API_KEY as well if the "
                 "endpoint sits behind an authenticating proxy."

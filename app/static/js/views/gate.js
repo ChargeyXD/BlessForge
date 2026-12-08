@@ -259,7 +259,7 @@ function shownOnce(made) {
     body: h('div',
       h('div.note.warn', h('b', 'Shown once'),
         'This holds the node\'s secret token. Save it as the agent\'s config file on that '
-        + 'machine now; BlessForge keeps only an encrypted copy and will not show it again.'),
+        + 'machine now; Kitsuden keeps only an encrypted copy and will not show it again.'),
       h('pre.token-once.mono', made.config),
       h('div.btnrow', { style: { margin: '10px 0' } },
         h('button.btn.sm', { onclick: () => copyText(made.config, 'The agent config') }, hl(),

@@ -1412,7 +1412,7 @@ async def _page_notice(notice: paynotices.Notice) -> str:
                 if order.checkout_session_id is None:
                     order.checkout_session_id = notice.object_id[:128]
         if order is None:
-            raise paynotices.NotOurs("a payment page BlessForge did not make")
+            raise paynotices.NotOurs("a payment page Kitsuden did not make")
         order_id, number = order.id, order.number
     return f"order {number}: {await settle(order_id)}"
 

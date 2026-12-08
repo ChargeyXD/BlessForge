@@ -449,7 +449,7 @@ def apply_overrides(items: list[dict], *, server_id: str | None = None) -> None:
         if not name or allowed(item):
             continue
         item.update(verdict="client", confidence="high", never_on_server=True)
-        item["reasons"] = [f"{name} only ever runs on a client; BlessForge never keeps "
+        item["reasons"] = [f"{name} only ever runs on a client; Kitsuden never keeps "
                            "it on a server, whatever requires it"]
         for mid in ids_of(item) or {name.lower()}:
             gone[mid] = name

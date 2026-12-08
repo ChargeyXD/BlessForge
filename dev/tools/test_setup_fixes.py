@@ -232,7 +232,7 @@ async def test_memory():
           r["heap_used"] is None)
     r = heap.reading({"memory_mb": 4096, "limits": {}},
                      {"running": True, "heap_used": 100, "heap_committed": 1000})
-    check("a heap set outside BlessForge is measured against what the JVM committed",
+    check("a heap set outside Kitsuden is measured against what the JVM committed",
           r["heap_max"] == 1000 and r["heap_percent"] == 10.0, r)
 
 
@@ -506,7 +506,7 @@ async def test_ports():
         said = ""
     except ports.PortError as e:
         said = str(e)
-    check("an add-on BlessForge does not know is refused, not guessed at", "not an add-on" in said)
+    check("an add-on Kitsuden does not know is refused, not guessed at", "not an add-on" in said)
 
     await ports.set_port(a, "geyser", 19140)
     check("a typed port is written",

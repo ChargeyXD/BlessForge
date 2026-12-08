@@ -100,7 +100,7 @@ async def main():
           sakura["heap_gb"] == 6 and paper["heap_gb"] == 4
           and s_rec.get("memory_mb") == specs.container_memory_mb(6),
           (sakura["heap_gb"], paper["heap_gb"], s_rec.get("memory_mb")))
-    check("the loader and version come from the manifest BlessForge left there",
+    check("the loader and version come from the manifest Kitsuden left there",
           (sakura["loader"], sakura["minecraft"], paper["loader"], paper["minecraft"])
           == ("neoforge", "1.21.1", "paper", "1.21.4"))
     check("Crafty's absolute JVM path becomes the node's own java",

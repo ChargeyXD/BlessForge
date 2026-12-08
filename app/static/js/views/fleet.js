@@ -216,7 +216,7 @@ export async function render() {
               ? h('a.btn.primary', { href: '#/create' }, hl(), h('span', 'New server')) : null,
             h('a.btn', { href: '#/discover' }, hl(), h('span', 'Discover a modpack')))
           : empty('sneakwalk', 'No node is answering yet',
-            'BlessForge cannot reach the node that runs the servers. '
+            'Kitsuden cannot reach the node that runs the servers. '
             + 'Settings lists exactly what is missing.',
             h('a.btn.primary', { href: isAdmin() ? '#/gate/nodes' : '#/settings' },
               hl(), h('span', isAdmin() ? 'Check the nodes' : 'Settings'))))

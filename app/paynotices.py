@@ -300,7 +300,7 @@ async def store(mode: str, event: dict[str, Any], *, now: float | None = None) -
         # list at Stripe by hand). Noted, so it is not asked about again,
         # and its content is not kept.
         row.state, row.payload, row.done_at = "ignored", null(), db.from_epoch(stamp)
-        row.note = "not a kind BlessForge asks for"
+        row.note = "not a kind Kitsuden asks for"
     try:
         async with db.session() as s:
             known = (await s.execute(select(WebhookEvent.id).where(

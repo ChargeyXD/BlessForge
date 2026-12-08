@@ -14,7 +14,7 @@
 import {
   h, hl, mount, clear, icon, api, toast, toastError, pill, bytes, num, compact,
   empty, loadingFox, confirmDialog, modal, close, frag, debounce, segmented,
-  field, toggle, prefs, qs, ago, skeletonGrid, endlessFeed, blockedByAuthor,
+  field, toggle, prefs, qs, ago, skeletonGrid, endlessFeed, blockedByAuthor, mascot,
 } from '../core.js';
 import { run, runAwait } from '../jobs.js';
 import { state, go, topActions, refreshInstances, bannerIfUnhealthy } from '../app.js';
@@ -300,7 +300,7 @@ export async function render() {
               ? 'This is the pack’s own server pack, so it installs exactly '
                 + 'as its author shipped it — some of these are there because '
                 + 'a server mod needs them. The first boot decides: if one of '
-                + 'them breaks the server, BlessForge disables it then and says '
+                + 'them breaks the server, Kitsuden disables it then and says '
                 + 'so. Tick one only if you want it off regardless.'
               : 'Ticked mods are installed but left disabled — the jar is '
                 + 'written as .jar.disabled, tagged on the Mods tab with the '
@@ -469,8 +469,7 @@ export async function render() {
 
     const drop = h('div.drop', { tabIndex: 0, role: 'button',
       'aria-label': 'Choose a modpack export to upload' },
-      h('img.mascot', { src: '/assets/mascot/eat.gif', alt: '',
-        style: { width: '90px', marginBottom: '10px' } }),
+      mascot('eat', 90, { cls: 'drop-mascot' }),
       h('h3', 'Drop a CurseForge export here'),
       h('p.muted', { style: { fontSize: '13.5px', maxWidth: '56ch',
         margin: '0 auto' } },

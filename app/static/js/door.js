@@ -40,8 +40,8 @@ function card(title, line, ...more) {
 
 async function paint() {
   await refreshSession();
-  const [title, line] = DOORS[session.door] || ['BlessForge', 'There is nothing at this address.'];
-  document.title = `${title} · BlessForge`;
+  const [title, line] = DOORS[session.door] || ['Kitsuden', 'There is nothing at this address.'];
+  document.title = `${title} · Kitsuden`;
 
   if (!DOORS[session.door]) {
     mount(main, card(title, line));

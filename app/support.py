@@ -370,7 +370,7 @@ async def _close(s, t: Ticket, by: str, words: str, stamp: float) -> None:
     server = await s.get(Server, t.server_id) if t.server_id else None
     for g in ended:
         _logline(s, customer_id=t.user_id, server=server, server_id=g.server_id,
-                 ticket_id=t.id, grant_id=g.id, actor="BlessForge", stamp=stamp,
+                 ticket_id=t.id, grant_id=g.id, actor="Kitsuden", stamp=stamp,
                  words="Support's access ended: the ticket was closed.")
 
 
@@ -863,7 +863,7 @@ async def sweep(now: float | None = None) -> int:
             if server is None or server.owner_id is None:
                 continue
             _logline(s, customer_id=server.owner_id, server=server, ticket_id=g.ticket_id,
-                     grant_id=g.id, actor="BlessForge", stamp=stamp,
+                     grant_id=g.id, actor="Kitsuden", stamp=stamp,
                      words=("The owner's emergency access ended." if g.emergency else
                             f"Support's access ended: its {GRANT_HOURS} hours were up."))
             done += 1

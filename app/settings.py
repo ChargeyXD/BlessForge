@@ -326,7 +326,7 @@ def _together(values: dict[str, Any]) -> None:
     unknown = [m for m in listed(values["orders.methods"]) if m not in PAY_METHODS]
     if unknown or not listed(values["orders.methods"]):
         raise SettingError(
-            ("BlessForge does not know " + ", ".join(unknown) + " as a way to pay. "
+            ("Kitsuden does not know " + ", ".join(unknown) + " as a way to pay. "
              if unknown else "The payment page needs at least one way to pay. ")
             + "Known: " + ", ".join(PAY_METHODS) + ".", 400, "orders.methods")
     mode = values["stripe.mode"]

@@ -322,7 +322,6 @@ code,kbd{font-family:var(--k-mono);font-size:.88em;background:rgb(var(--k-tint) 
 
 /* The old look's hover blob. The element is still made (hl() in core.js is
    called from a hundred places); it draws nothing. */
-.p5-hl{display:none!important}
 
 /* ============================================================
    card — a surface with one hairline and a lit top edge

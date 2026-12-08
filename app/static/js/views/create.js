@@ -15,7 +15,7 @@
 
 import {
   h, hl, mount, icon, api, toast, toastError, field, toggle, pill,
-  loadingFox, empty, segmented, bytes, num,
+  loadingFox, empty, segmented, bytes, num, mascot,
 } from '../core.js';
 import { run } from '../jobs.js';
 import {
@@ -468,10 +468,7 @@ export async function render() {
             h('div.pad', { style: { display: 'grid', gap: '12px' } },
               h('div', { style: { position: 'relative', textAlign: 'center' } },
                 h('div.fox-halo'),
-                h('img.fox.mascot', {
-                  src: '/assets/mascot/placeblock.gif', alt: '',
-                  style: { width: '130px', margin: '0 auto' },
-                })),
+                mascot('placeblock', 130, { cls: 'fox' })),
               summaryRow('Software', `${c.title} ${form.minecraft}`),
               summaryRow('Mod folder', `${folder}/`, 'empty, ready for you'),
               summaryRow('Port', String(form.port)),

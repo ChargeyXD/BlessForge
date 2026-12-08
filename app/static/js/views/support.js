@@ -167,7 +167,7 @@ async function ticketView(body, number, { front, leaving }) {
   leaving(() => { gone = true; clearTimeout(timer); });
 
   const author = (m) => (m.who === 'customer' ? `${t.customer.name} (customer)`
-    : m.who === 'staff' ? m.name || 'Support' : 'BlessForge');
+    : m.who === 'staff' ? m.name || 'Support' : 'Kitsuden');
 
   const paint = (fresh) => {
     t = fresh;

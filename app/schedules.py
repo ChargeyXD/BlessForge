@@ -480,7 +480,7 @@ async def run_due(now: dt.datetime | None = None) -> list[int]:
                     fresh.payload = {**(fresh.payload or {}), "last_run": now.timestamp(),
                                      "last_ok": False,
                                      "last_result": f"missed: due {int(late // 60)} min ago "
-                                                    "while BlessForge was not running"}
+                                                    "while Kitsuden was not running"}
             continue
         await run_task(row)
         if p.get("one_time"):

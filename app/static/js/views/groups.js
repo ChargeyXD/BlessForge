@@ -142,7 +142,7 @@ export async function render() {
             h('a.btn', { href: '#/discover' }, hl(),
               h('span', 'Browse modpacks')))
           : empty('sneakwalk', 'No node is answering yet',
-            'BlessForge cannot reach the node that runs the servers. '
+            'Kitsuden cannot reach the node that runs the servers. '
             + 'Settings lists exactly what is missing.',
             h('a.btn.primary', { href: '#/settings' }, hl(),
               h('span', 'Settings'))))

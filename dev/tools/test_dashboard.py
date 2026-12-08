@@ -766,7 +766,7 @@ async def main_() -> bool:
         sent = await mails()
         check("a crash loop goes out: one mail to the alert address, one Discord message "
               "waiting", got == 1 and len(sent) == 1 and sent[0][0] == "alerts@fox.example.org"
-              and sent[0][1] == "BlessForge: 1 alert" and world["ann"] in sent[0][2]
+              and sent[0][1] == "Kitsuden: 1 alert" and world["ann"] in sent[0][2]
               and "crashed three times" in sent[0][2], sent)
         pushed = await staffalerts.push(now=time.time())
         check("...posted to Discord's address, pinging nobody", pushed["posted"] == 1
@@ -927,7 +927,7 @@ async def main_() -> bool:
         check("a test alert needs the owner's session unlocked, and goes to both places at "
               "once", s1 == 403 and locked_.get("error") == "locked" and s2 == 200
               and sent_["posted"] == 1 and len(discord.posts) == posts_before + 1
-              and (await mails())[-1][1] == "BlessForge: a test alert"
+              and (await mails())[-1][1] == "Kitsuden: a test alert"
               and s3 == 200 and where_["alerts"]["email"] == "alerts@fox.example.org",
               (s1, s2, sent_, s3))
         s4, _b, _t = await call("POST", "/api/config/alerts/test", "dash", cookies["chief"],

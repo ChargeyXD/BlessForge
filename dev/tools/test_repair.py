@@ -481,12 +481,12 @@ async def main():
               and "Stop something else" in (result.get("why") or ""), result.get("why"))
 
         sid, result, server = await big_pack(by_user=False)
-        check("only a heap BlessForge chose itself is lowered to fit, and the next boot "
+        check("only a heap Kitsuden chose itself is lowered to fit, and the next boot "
               "comes up", result["outcome"] == "ready"
               and "-Xmx4608M" in server["execution_command"]
               and [r["do"] for r in result["repairs"]] == ["fit_heap"], (result, server))
-        check("...the repair saying BlessForge chose it",
-              "BlessForge chose the 5120 MB heap itself" in result["repairs"][0]["why"],
+        check("...the repair saying Kitsuden chose it",
+              "Kitsuden chose the 5120 MB heap itself" in result["repairs"][0]["why"],
               result["repairs"])
     finally:
         _os.environ.pop("HOST_RAM_GB", None)

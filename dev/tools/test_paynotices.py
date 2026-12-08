@@ -276,7 +276,7 @@ async def main_() -> bool:
     event, got = await deliver("payout.paid", {"id": "po_1", "object": "payout",
                                                "destination": PRIVATE})
     r = await row(event["id"])
-    check("a kind BlessForge never asked for is noted and put aside at once, and what it "
+    check("a kind Kitsuden never asked for is noted and put aside at once, and what it "
           "said is not kept",
           got["new"] is True and r["state"] == "ignored" and r["payload"] is None
           and r["done"] is not None and "not a kind" in r["note"], r)

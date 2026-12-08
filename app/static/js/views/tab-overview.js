@@ -78,7 +78,7 @@ export async function render(ctx) {
                   ? detailRow('Installed', ago(m.installed_at)) : null,
                 m.pack?.source
                   ? detailRow('Source', m.pack.source === 'empty'
-                    ? 'created empty in BlessForge' : m.pack.source) : null,
+                    ? 'created empty in Kitsuden' : m.pack.source) : null,
               ),
             )),
 
@@ -297,7 +297,7 @@ export async function render(ctx) {
           'Write this server out as a CurseForge modpack zip — a manifest of '
           + 'every mod it was installed with, plus any jar that has no '
           + 'CurseForge entry bundled inside it. It imports into the '
-          + 'CurseForge app, and back into BlessForge.'),
+          + 'CurseForge app, and back into Kitsuden.'),
         rebuild);
       return;
     }

@@ -69,7 +69,7 @@ class DistributionBlocked(CurseForgeError):
         label = name or self.file_name or f"file {self.file_id}"
         super().__init__(
             f"{label}: its author does not allow third-party downloads, so "
-            f"BlessForge will not fetch it. Download it from {self.url} and "
+            f"Kitsuden will not fetch it. Download it from {self.url} and "
             "upload the jar yourself.")
 
 

@@ -339,7 +339,7 @@ export async function render(ctx) {
   async function bootAndRepair() {
     const ok = await confirmDialog({
       title: 'Boot and repair?',
-      message: 'The server is started and watched. If it fails, BlessForge '
+      message: 'The server is started and watched. If it fails, Kitsuden '
         + 'applies only the fixes the crash proves -- a missing library is '
         + 'brought back, a client-side mod the crash names is disabled, the '
         + 'wrong Java is swapped -- and boots again, until it is up or there '
@@ -391,7 +391,7 @@ export async function render(ctx) {
           h('a', { href: st.source, target: '_blank', rel: 'noopener' }, 'source'),
           `, ${st.license}. It measures TPS, tick times, CPU, memory and garbage `
           + 'collection, and records profiles that show which mod is spending '
-          + 'the time. BlessForge installs spark\u2019s own published build and '
+          + 'the time. Kitsuden installs spark\u2019s own published build and '
           + 'drives it through its console commands.'),
         !st.installed && st.supported
           ? h('div.btnrow', h('button.btn.sm.primary', { onclick: installSpark },

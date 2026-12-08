@@ -192,7 +192,7 @@ export async function disputesTab(body) {
       actions: [button('Refresh', reload, { kind: 'ghost' })],
     },
     sub('Answer a chargeback in Stripe\'s dashboard (Payments, then Disputes) before its '
-      + 'date; BlessForge does not answer for you. "Facts" shows what banks usually ask '
+      + 'date; Kitsuden does not answer for you. "Facts" shows what banks usually ask '
       + 'for. After a fraud warning, "Refund and end" gives the money back before it '
       + 'becomes a chargeback, which costs a fee.'),
     list)));

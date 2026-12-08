@@ -47,12 +47,12 @@ async def export_instance(job: Job, server_id: str, *,
     mc = manifest.get("minecraft") or ""
     loader = manifest.get("loader") or ""
     pack = manifest.get("pack") or {}
-    name = pack.get("name") or "BlessForge export"
+    name = pack.get("name") or "Kitsuden export"
     if not mc or not loader:
         raise ValueError(
-            "this server has no BlessForge install manifest, so there is "
+            "this server has no Kitsuden install manifest, so there is "
             "nothing to describe it with -- only servers installed through "
-            "BlessForge can be exported")
+            "Kitsuden can be exported")
 
     listing = await modmgr.list_mods(server_id)
     on_disk = {m["file"]: m for m in listing.get("mods", [])}
@@ -90,7 +90,7 @@ async def export_instance(job: Job, server_id: str, *,
     if not loader_id:
         job.log_line(
             f"No {loader} build listed for {mc}; the export will name the "
-            "loader without a version, which BlessForge can import but the "
+            "loader without a version, which Kitsuden can import but the "
             "CurseForge app cannot.", "warn")
 
     bundled: dict[str, bytes] = {}
@@ -142,7 +142,7 @@ async def export_instance(job: Job, server_id: str, *,
         "manifestVersion": 1,
         "name": name,
         "version": str(pack.get("version") or "1.0.0"),
-        "author": "BlessForge",
+        "author": "Kitsuden",
         "files": cf_files,
         "overrides": "overrides",
     }
@@ -153,7 +153,7 @@ async def export_instance(job: Job, server_id: str, *,
     )
     readme = (
         f"{name}\n{'=' * len(name)}\n\n"
-        f"Exported from BlessForge on {time.strftime('%Y-%m-%d')}.\n\n"
+        f"Exported from Kitsuden on {time.strftime('%Y-%m-%d')}.\n\n"
         f"  minecraft    {mc}\n"
         f"  loader       {loader_id or loader}\n"
         f"  mods         {len(cf_files)} from CurseForge"
@@ -163,7 +163,7 @@ async def export_instance(job: Job, server_id: str, *,
         + ("\n  disabled     included\n" if include_disabled else "\n")
         + (f"  not exported {len(skipped)} recorded but no longer on disk\n"
            if skipped else "")
-        + "\nImport through BlessForge's Discover screen, or through the "
+        + "\nImport through Kitsuden's Discover screen, or through the "
           "CurseForge app to play it.\n"
     )
 
