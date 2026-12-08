@@ -226,6 +226,10 @@ services:
     networks:
       - kitsuden
     depends_on:
+      # After the panel: on its first start it writes the node's settings,
+      # and the worker reads them.
+      kitsuden:
+        condition: service_healthy
       import:
         condition: service_completed_successfully
       postgres:

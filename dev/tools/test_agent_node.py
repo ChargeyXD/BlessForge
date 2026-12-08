@@ -384,6 +384,78 @@ async def test_shared_clients():
     await panel_side.close_clients()
     check("...closed on shutdown", held.is_closed and not panel_side._clients)
 
+    # A node's token changed after the driver was built (the panel writes the
+    # bundled agent's settings again when its file is missing, as after an
+    # install is copied to a new place): the driver reads it again.
+    from contextlib import asynccontextmanager
+    from app import nodes as panel_nodes
+    seen = []
+    token = {"now": "Bearer new.tok"}
+
+    def agent_side(request: httpx.Request) -> httpx.Response:
+        seen.append(request.headers.get("authorization"))
+        if request.headers.get("authorization") != "Bearer new.tok":
+            return httpx.Response(401, json={"detail": "that is not this node's token"})
+        return httpx.Response(200, json={"ok": True})
+
+    class Rows:
+        async def get(self, model, key):
+            return SimpleNamespace(id=key)
+
+    @asynccontextmanager
+    async def fake_session():
+        yield Rows()
+
+    kept = (panel_side._shared, panel_side.db.session, panel_nodes.token_header)
+    made = {}
+
+    def shared(url, header, tls=None):
+        if header not in made:
+            made[header] = httpx.AsyncClient(transport=httpx.MockTransport(agent_side),
+                                             base_url=url, headers={"Authorization": header})
+        return made[header]
+
+    panel_side._shared, panel_side.db.session = shared, fake_session
+    panel_nodes.token_header = lambda node: token["now"]
+    try:
+        stale = panel_side.AgentEngine(node, "http://agent:8443", "Bearer old.tok")
+        out = await stale._call("GET", "/v1/stats")
+        check("a driver refused with an old token reads the node's token again and is let in",
+              out == {"ok": True} and seen == ["Bearer old.tok", "Bearer new.tok"]
+              and stale.header == "Bearer new.tok", str(seen))
+        del seen[:]
+        await stale._call("GET", "/v1/stats")
+        check("...and asks once from then on", seen == ["Bearer new.tok"], str(seen))
+        token["now"] = "Bearer wrong.tok"
+        wrong = panel_side.AgentEngine(node, "http://agent:8443", "Bearer wrong.tok")
+        del seen[:]
+        try:
+            await wrong._call("GET", "/v1/stats")
+            refused = False
+        except panel_side.EngineError as e:
+            refused = e.status == 401
+        check("a token the database agrees with is not tried twice",
+              refused and seen == ["Bearer wrong.tok"], str(seen))
+        token["now"] = "Bearer new.tok"
+        upload = panel_side.AgentEngine(node, "http://agent:8443", "Bearer old.tok")
+
+        async def body():
+            yield b"x"
+
+        del seen[:]
+        try:
+            await upload._call("PUT", "/v1/servers/s/files/raw", content=body())
+            refused = False
+        except panel_side.EngineError as e:
+            refused = e.status == 401
+        check("an upload that was refused is not sent a second time; the next call has the token",
+              refused and seen == ["Bearer old.tok"] and upload.header == "Bearer new.tok",
+              str(seen))
+    finally:
+        panel_side._shared, panel_side.db.session, panel_nodes.token_header = kept
+        for c in made.values():
+            await c.aclose()
+
 
 # --- 7.1 an agent restart re-adopts running servers ------------------------------------
 

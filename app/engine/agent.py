@@ -149,9 +149,40 @@ class AgentEngine:
         """This node's one long-lived client (see _shared)."""
         return _shared(self.url, self.header, self.tls)
 
+    async def _token_changed(self) -> bool:
+        """Read this node's token again from the database. True when it is
+        not the one this driver holds (and the driver now holds the new one).
+
+        The panel gives the bundled agent a new token when its config file
+        is missing (nodes.ensure_local) -- after an install was copied to a
+        new place, for one. A worker that read the node a moment before that
+        would otherwise be refused by the agent until it was restarted."""
+        from app import nodes
+        async with db.session() as s:
+            node = await s.get(Node, self.node_id)
+        if node is None:
+            return False
+        try:
+            header = nodes.token_header(node)
+        except Exception:       # noqa: BLE001 -- a token this process cannot read
+            return False
+        if header == self.header:
+            return False
+        self.header = header
+        return True
+
     async def _call(self, method: str, path: str, *, timeout: float = 60, **kw) -> Any:
         try:
             r = await self._client().request(method, path, timeout=timeout, **kw)
+            # Refused as "not this node's token": the token may have been
+            # changed since this driver was built. Asked once more with the
+            # database's token, and only when that is a different one. The
+            # node refused before reading the request, so nothing ran twice.
+            # A body that is read as it is sent (an upload) cannot be sent
+            # again: that call fails this once and the next one has the token.
+            if r.status_code == 401 and await self._token_changed() \
+                    and isinstance(kw.get("content"), (bytes, str, type(None))):
+                r = await self._client().request(method, path, timeout=timeout, **kw)
         except httpx.HTTPError as e:
             raise EngineError(f"node {self.node_id} is not answering ({type(e).__name__})",
                               503)

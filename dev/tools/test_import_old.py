@@ -601,6 +601,9 @@ def main() -> bool:
     check("...makes every service that touches data wait for the import",
           compose.count("condition: service_completed_successfully") == 4)
     check("...gives the import no network", "network_mode: none" in compose)
+    worker = compose[compose.index("\n  worker:"):compose.index("\n  agent:")]
+    check("...and starts the worker after the panel, which writes the node's new token first",
+          "kitsuden:\n        condition: service_healthy" in worker)
     check("...names its network's range, for a machine with no address pools left",
           "subnet: 10.212.71.0/24" in compose)
     check("...carries no password and no key",
