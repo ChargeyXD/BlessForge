@@ -206,7 +206,10 @@ async def main_() -> bool:
     stamp = sig.split(",")[0][2:]
     wrong_secret = fake.signed("test", event, secret="whsec_" + "0" * 32)[1]
     old = fake.signed("test", event, at=time.time() - 301)[1]
-    early = fake.signed("test", event, at=time.time() + 301)[1]
+    # Half a minute past the limit, not one second: the cases below are tried
+    # one after another, and on a slow machine a stamp one second too early
+    # had come inside the five minutes by the time its turn came.
+    early = fake.signed("test", event, at=time.time() + 330)[1]
     cases = {
         "no signature": (body, None),
         "an empty one": (body, ""),
