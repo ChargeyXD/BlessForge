@@ -407,35 +407,9 @@ async def create_empty(
     # the command kept the placeholder -Xmx2G whatever was typed, inside a
     # container sized for the typed heap.
     job.set_step("Tuning for this host" if optimize else "Setting the heap", 92)
-    try:
-        flags = [f["flag"] for f in specs.build_flag_plan(
-            heap_gb=ram_max, host=host, mc_version=mc_version,
-            loader=family) if f["enabled"]] if optimize else []
-        args_file = templates.jvm_args_file(family)
-        if args_file and await _has_args_command(server_id, args_file):
-            await engine.write_file(server_id, args_file,
-                                    specs.render_jvm_args(flags, ram_max))
-        else:
-            await optimizer.set_command_memory(server_id, ram_max, flags)
-        job.log_line(f"Tuned JVM: {ram_max:g} GB heap, {len(flags)} flags" if optimize
-                     else f"Heap: {ram_max:g} GB (no tuning flags)")
-    except Exception as e:
-        job.log_line(f"Could not set the heap: {e}", "warn")
-    try:
-        if total_mb:
-            # The total is the number typed, exactly; the heap fits inside it.
-            sized = await heaps.cap(server_id, total_mb, int(ram_max * 1024),
-                                    mods=0, host=host)
-            job.log_line(f"Memory: {total_mb / 1024:g} GB in all, "
-                         f"{sized['heap_mb'] / 1024:g} GB of it heap")
-        else:
-            # The container follows the heap, and remembers who chose it.
-            sized = await heaps.resize(server_id, int(ram_max * 1024),
-                                       by_user=bool(mem_max), mods=0, host=host)
-        for w in sized["warnings"]:
-            job.log_line(w, "warn")
-    except Exception as e:
-        job.log_line(f"Could not size the container: {e}", "warn")
+    await _write_heap(job, server_id, family=family, mc_version=mc_version,
+                      ram_max=ram_max, total_mb=total_mb, by_user=bool(mem_max),
+                      host=host, optimize=optimize, mods=0)
 
     installed: list[dict] = []
     if seed_mods:
@@ -504,6 +478,134 @@ async def create_empty(
         "repairs": result.get("repairs") or [],
         "mods_installed": len(installed),
     }
+
+
+async def _write_heap(job: Job, server_id: str, *, family: str, mc_version: str,
+                      ram_max: float, total_mb: int, by_user: bool, host: dict,
+                      optimize: bool = True, mods: int | None = None) -> None:
+    """Write the heap (and, with `optimize`, the tuning flags) into the
+    startup command or the loader's args file, then record the container's
+    size: `total_mb` fixed, the heap inside it; or none, the container
+    following the heap. Problems are logged, not raised: a server whose heap
+    could not be tuned still runs on the loader's placeholder."""
+    from app import heap as heaps
+    try:
+        flags = [f["flag"] for f in specs.build_flag_plan(
+            heap_gb=ram_max, host=host, mc_version=mc_version,
+            loader=family) if f["enabled"]] if optimize else []
+        args_file = templates.jvm_args_file(family)
+        if args_file and await _has_args_command(server_id, args_file):
+            await engine.write_file(server_id, args_file,
+                                    specs.render_jvm_args(flags, ram_max))
+        else:
+            await optimizer.set_command_memory(server_id, ram_max, flags)
+        job.log_line(f"Tuned JVM: {ram_max:g} GB heap, {len(flags)} flags" if optimize
+                     else f"Heap: {ram_max:g} GB (no tuning flags)")
+    except Exception as e:
+        job.log_line(f"Could not set the heap: {e}", "warn")
+    try:
+        if total_mb:
+            # The total is the number typed, exactly; the heap fits inside it.
+            sized = await heaps.cap(server_id, total_mb, int(ram_max * 1024),
+                                    mods=mods, host=host)
+            job.log_line(f"Memory: {total_mb / 1024:g} GB in all, "
+                         f"{sized['heap_mb'] / 1024:g} GB of it heap")
+        else:
+            # The container follows the heap, and remembers who chose it.
+            sized = await heaps.resize(server_id, int(ram_max * 1024),
+                                       by_user=by_user, mods=mods, host=host)
+        for w in sized["warnings"]:
+            job.log_line(w, "warn")
+    except Exception as e:
+        job.log_line(f"Could not size the container: {e}", "warn")
+
+
+async def change_version(job: Job, server_id: str, *, loader: str,
+                         mc_version: str) -> dict:
+    """A customer running another Minecraft version, or another loader, in
+    the same server: its world, settings and files stay; the new loader is
+    installed beside them and the server pointed at it.
+
+    The memory is the plan's, exactly as when the server was made: the heap
+    is worked out from it here and is not the customer's to choose
+    (app/heap.py). The world is backed up first when the plan keeps
+    backups, and the change does not go ahead if that backup fails.
+    """
+    from app import allowances, selfserve, worldbackups
+    family = loaders.family_of(loader)
+    tpl = templates.get(family)          # ValueError for a loader with no template
+    if not re.match(r"^\d+\.\d+(\.\d+)?$", (mc_version or "").strip()):
+        raise ValueError(f"'{mc_version}' is not a Minecraft version")
+    room = await allowances.of_server(server_id)
+    if room is None:
+        raise ValueError("That server is not in an allowance.")
+    state = await selfserve.state(server_id)
+    if state["held"] or state["suspended"]:
+        raise ValueError("This server cannot be changed just now.")
+
+    job.set_step("Checking the server is stopped", 2)
+    try:
+        running = bool((await engine.get_stats(server_id)).get("running"))
+    except Exception:           # noqa: BLE001 -- a node that cannot say is not a yes
+        raise ValueError("The server's machine is not answering. Try again in a moment.")
+    if running:
+        raise ValueError("Stop the server first.")
+    before = await engine.get_server(server_id)
+
+    job.set_step("Backing the world up first", 8)
+    await worldbackups.before_risky(server_id, f"changing to {family} {mc_version}", job=job)
+
+    result = await install_loader(job, server_id, family=family, mc_version=mc_version)
+    mod_dir = tpl["mod_directory"]
+    job.set_step("Preparing the server directory", 80)
+    for folder in (mod_dir, "config", "logs"):
+        try:
+            await engine.ensure_dir(server_id, folder)
+        except Exception:
+            job.log_line(f"Could not create {folder}/", "warn")
+    try:
+        await engine.write_file(server_id, "eula.txt", engine.EULA_ACCEPTED)
+    except Exception:
+        job.log_line("Could not write eula.txt", "warn")
+
+    job.set_step("Setting the memory", 90)
+    total_mb = int(room["memory_mb"])
+    host = await specs.host_for(server_id)
+    ram_max = specs.heap_for_container_mb(total_mb, 0) / 1024
+    await _write_heap(job, server_id, family=family, mc_version=mc_version,
+                      ram_max=ram_max, total_mb=total_mb, by_user=False, host=host)
+    await selfserve.set_kind(server_id, loader=family, mc_version=mc_version)
+
+    job.set_step("Recording the server manifest", 97)
+    try:
+        manifest = await engine.read_manifest(server_id)
+    except Exception:           # noqa: BLE001 -- a new one is written
+        manifest = {}
+    manifest = manifest if isinstance(manifest, dict) else {}
+    manifest.update({"schema": 1, "complete": True, "minecraft": mc_version,
+                     "loader": family, "mod_directory": mod_dir,
+                     "loader_version": result.get("loader_version") or "",
+                     "loader_repairs": result.get("repairs") or []})
+    try:
+        await engine.write_manifest(server_id, manifest)
+    except Exception as e:
+        job.log_line(f"Could not write the server manifest: {e}", "warn")
+    old_jar = str(before.get("executable") or "")
+    try:
+        new_jar = str((await engine.get_server(server_id)).get("executable") or "")
+    except Exception:           # noqa: BLE001 -- only for the note below
+        new_jar = old_jar
+    if old_jar and new_jar and old_jar != new_jar:
+        job.log_line(f"The old server jar ({old_jar.rsplit('/', 1)[-1]}) was left in "
+                     "the folder; it can be deleted in Files.")
+    if loaders.takes_plugins(family) != loaders.takes_plugins(
+            loaders.family_of(before.get("loader") or before.get("template") or "")):
+        job.log_line("This kind of server reads its add-ons from "
+                     f"{mod_dir}/: what was in the old folder is still there, "
+                     "and is not loaded.", "warn")
+    job.log_line(f"Now {family} {mc_version}. Start the server to try it.")
+    return {"server_id": server_id, "loader": family, "minecraft": mc_version,
+            "mod_directory": mod_dir}
 
 
 async def start_over(job: Job, server_id: str, *, allowance: dict, name: str,

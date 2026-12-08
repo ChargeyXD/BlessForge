@@ -11,7 +11,8 @@ What must hold (app/wall.py has the rule):
     and in every list, sum, stream, log and message that could mention it:
     the fleet, racks, activity, jobs, the status page, grants, SFTP, the
     audit log, the live event stream, "port 25570 is held by ...";
-  * of a server's own routes the console has eight, and what they answer
+  * of a server's own routes the console has the ones test_surfaces.py pins
+    (power, console, files, settings, players, mods, backups...), and what they answer
     says nothing about the machine: no node, no address, no folder, no
     pool sums, no other server;
   * a server named in a request's body gets the same questions as one named
@@ -514,14 +515,12 @@ async def main_():
               "customer, even to the owner", asked > 40 and not leaks, leaks[:6])
 
         # --- 4. the console: only your own ------------------------------------------------
-        SHARED = {("POST", "/api/instances/{server_id}/action/{action}"),
-                  ("GET", "/api/instances/{server_id}/stats"),
-                  ("GET", "/api/instances/{server_id}/console"),
-                  ("GET", "/api/instances/{server_id}/console/socket"),
-                  ("GET", "/api/instances/{server_id}/console/stream"),
-                  ("GET", "/api/instances/{server_id}/console/ws"),
-                  ("GET", "/api/instances/{server_id}/logs"),
-                  ("POST", "/api/instances/{server_id}/command")}
+        # The server routes the console shares with the panel: pinned one by one
+        # in test_surfaces.py; here, what each of them answers.
+        SHARED = {(m, p) for m, p in server_routes
+                  if "console" in policy.doors_of(m, concrete(p, "s"))}
+        check("the console shares 61 of a server's routes with the panel", len(SHARED) == 61,
+              len(SHARED))
         calls = len(agent.calls)
         for label, sid in (("another customer's server", sb), ("one of the house's", house),
                            ("a server that does not exist", "no-such-server")):
@@ -533,8 +532,8 @@ async def main_():
               len(agent.calls) == calls)
         others = [r for r in server_routes if r not in SHARED]
         got = await sweep("console", a, sa, others)
-        check(f"on a customer's OWN server, every route but the eight is 'not found' "
-              f"({len(others)} routes): no files, no resize, no delete",
+        check(f"on a customer's OWN server, every route but those is 'not found' "
+              f"({len(others)} routes): no resize, no delete, no machine link",
               all(v[0] == 404 for v in got.values()),
               [(k, v[0]) for k, v in got.items() if v[0] != 404][:4])
         check("signed out, the console's server routes ask for a sign-in and nothing else",
@@ -671,10 +670,13 @@ async def main_():
               and ann["username"] not in json.dumps(body), len(at_console))
 
         # --- 5. the panel's own lists at the console ------------------------------------
-        st = [(await call("GET", p, "console", a))[0] for p in plain
-              if not p.startswith(("/api/auth/", "/api/account/", "/api/console/"))]
+        catalogue = {"/api/browse/mods", "/api/browse/plugins", "/api/plugins/meta",
+                     "/api/plugins/starter", "/api/players/lookup", "/api/schedules/preview"}
+        st = {p: (await call("GET", p, "console", a))[0] for p in plain
+              if not p.startswith(("/api/auth/", "/api/account/", "/api/console/"))
+              and p not in catalogue}
         check("none of the panel's lists exists at the console",
-              set(st) == {404}, sorted(set(st)))
+              set(st.values()) == {404}, sorted((v, k) for k, v in st.items() if v != 404)[:6])
 
     engine.configure("mock")
     failed = out.count(False)

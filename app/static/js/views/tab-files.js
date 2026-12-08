@@ -29,6 +29,16 @@ const KIND_ICON = {
   image: 'image', world: 'db', binary: 'file',
 };
 
+// Past this, a download at the console is a link the browser saves as it
+// comes, not a blob held whole in the page.
+const BIG_DOWNLOAD = 64 * 1024 * 1024;
+
+const formWith = (file) => {
+  const form = new FormData();
+  form.append('file', file);
+  return form;
+};
+
 export async function render(ctx) {
   const node = h('div.fm');
   const sideHost = h('div.fm-side');
@@ -399,11 +409,14 @@ export async function render(ctx) {
     let done = 0;
     const t = toast(`Uploading 0 of ${files.length}…`, 'ok', { timeout: 600000 });
     for (const file of files) {
-      const form = new FormData();
-      form.append('file', file);
       try {
-        const res = await api.upload(
-          `/api/instances/${ctx.id}/files/upload${qs({ folder: path })}`, form);
+        // At the console the file is the request's own body, passed on to the
+        // machine as it arrives; the house panel sends a form.
+        const res = ctx.customer
+          ? await api.send(`/api/instances/${ctx.id}/files/upload-stream`
+            + qs({ folder: path, name: file.name }), file)
+          : await api.upload(`/api/instances/${ctx.id}/files/upload${qs({ folder: path })}`,
+            formWith(file));
         done += 1;
         t.querySelector('.msg').textContent =
           `Uploading ${done} of ${files.length}…`;
@@ -428,7 +441,17 @@ export async function render(ctx) {
 
   async function download(e) {
     // Streamed through the API rather than linked directly, so no node
-    // credential ever has to reach the browser.
+    // credential ever has to reach the browser. A big file at the console is
+    // a plain link to that same route, so the browser saves it as it comes
+    // instead of holding all of it first.
+    if (ctx.customer && Number(e.bytes || 0) > BIG_DOWNLOAD) {
+      const a = h('a', { hidden: true, href: `/api/instances/${ctx.id}/files/download`
+        + qs({ path: e.path }), download: e.name });
+      document.body.append(a);
+      a.click();
+      setTimeout(() => a.remove(), 4000);
+      return;
+    }
     try {
       const res = await api.raw(`/api/instances/${ctx.id}/files/download`
         + qs({ path: e.path }));

@@ -504,7 +504,10 @@ async def main_():
                       "console/stream", "console/ws", "logs", "command", "files",
                       "files/read", "files/download", "files/transfer", "files/search",
                       "files/usage", "files/write", "files/create", "files/delete",
-                      "files/rename", "files/extract", "files/upload", "configs",
+                      "files/rename", "files/extract", "files/upload",
+                      # The console's upload, moving and packing files: the same
+                      # file writes, under the same grant.
+                      "files/upload-stream", "files/move", "files/compress", "configs",
                       "configs/read", "configs/write", "properties", "players",
                       "players/action", "players/bulk", "players/note",
                       "players/whitelist-mode", "support")}, sorted(at_support))

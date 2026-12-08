@@ -165,6 +165,16 @@ def upcoming(expr: str, tz: str | None = None, count: int = 5) -> list[float]:
 # --- what --------------------------------------------------------------------
 
 
+def _whole(value: Any, what: str) -> int:
+    """A whole number from a request, or a ScheduleError (never a 500)."""
+    if isinstance(value, str) and value.isascii() and value.strip().isdigit() \
+            and len(value.strip()) < 10:
+        value = int(value.strip())
+    if isinstance(value, bool) or not isinstance(value, int) or abs(value) > 2 ** 31 - 1:
+        raise ScheduleError(f"{what} is a whole number")
+    return value
+
+
 def _clean(action: str, payload: dict) -> dict:
     if action not in ACTIONS:
         raise ScheduleError(f"action is one of {', '.join(ACTIONS)}")
@@ -178,20 +188,18 @@ def _clean(action: str, payload: dict) -> dict:
     if action == "backup":
         keep = payload.get("keep")
         if keep is not None:
-            try:
-                keep = int(keep)
-            except (TypeError, ValueError):
-                raise ScheduleError("keep is a number of backups")
+            keep = _whole(keep, "keep")
             if not 1 <= keep <= 500:
                 raise ScheduleError("keep is between 1 and 500")
             out["keep"] = keep
     if payload.get("tz"):
         out["tz"] = str(payload["tz"])[:64]
+        _zone(out["tz"])
     if payload.get("one_time"):
         out["one_time"] = True
     if payload.get("parent") is not None:
-        out["parent"] = int(payload["parent"])
-        delay = int(payload.get("delay") or 0)
+        out["parent"] = _whole(payload["parent"], "parent")
+        delay = _whole(payload.get("delay") or 0, "delay")
         if not 0 <= delay <= 86400:
             raise ScheduleError("a step runs 0 seconds to 24 hours after the one before")
         out["delay"] = delay
@@ -248,8 +256,16 @@ async def update_task(server_id: str, schedule_id: int, changes: dict) -> dict:
             raise LookupError("no such task")
         payload = dict(row.payload or {})
         action = changes.get("action", row.action)
-        merged = {**payload, **{k: v for k, v in (changes.get("payload") or {}).items()}}
+        asked = changes.get("payload") or {}
+        if not isinstance(asked, dict):
+            raise ScheduleError("payload is an object")
+        merged = {**payload, **asked}
         clean = _clean(action, merged)
+        if clean.get("parent") is not None and clean["parent"] != payload.get("parent"):
+            # The same question as when a step is made, and one more: a step
+            # may not follow itself, or a step that (in the end) follows it --
+            # a loop would run every 20 seconds for ever.
+            await _check_parent(s, server_id, schedule_id, clean["parent"])
         for k in ("last_run", "last_result", "last_ok"):
             if k in payload:
                 clean[k] = payload[k]
@@ -267,6 +283,20 @@ async def update_task(server_id: str, schedule_id: int, changes: dict) -> dict:
             row.next_run = None
         await s.flush()
         return view(row)
+
+
+async def _check_parent(s, server_id: str, schedule_id: int, parent_id: int) -> None:
+    rows = {r.id: r for r in (await s.execute(select(Schedule).where(
+        Schedule.server_id == server_id))).scalars().all()}
+    if parent_id not in rows:
+        raise ScheduleError("that step's parent is not a task of this server")
+    seen, at = set(), parent_id
+    while at is not None:
+        if at == schedule_id or at in seen:
+            raise ScheduleError("a step cannot follow itself, or a step that follows it")
+        seen.add(at)
+        nxt = (rows[at].payload or {}).get("parent") if at in rows else None
+        at = int(nxt) if nxt is not None else None
 
 
 async def remove(server_id: str, schedule_id: int) -> list[int]:
@@ -373,6 +403,10 @@ async def _do(row: Schedule) -> tuple[bool, str]:
             return True, "restarted"
         if row.action == "backup":
             from app import worldbackups
+            wait = await worldbackups.too_soon(sid)
+            if wait:
+                return True, (f"skipped: the last backup was less than "
+                              f"{worldbackups.SOLD_GAP_S // 60} minutes ago")
             made = await worldbackups.take(sid, reason=p.get("name") or "scheduled",
                                            keep=p.get("keep"))
             return True, f"backup {made.get('id')} ({made.get('size_human', '')})"

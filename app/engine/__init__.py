@@ -30,7 +30,7 @@ __all__ = [
     "delete_server", "update_server", "power", "install", "set_runtime",
     "list_dir", "dir_exists", "read_file", "read_tail", "write_file", "delete_paths",
     "rename_path", "move_path", "create_entry", "ensure_dir", "upload_file",
-    "upload_path", "extract", "download_file", "stream_file", "wait_for_path",
+    "upload_path", "upload_stream", "extract", "download_file", "stream_file", "wait_for_path",
     "walk", "search_files", "folder_usage", "node_system", "console_lines", "send_command",
     "read_manifest",
     "write_manifest",
@@ -371,6 +371,11 @@ async def upload_file(server_id: str, location: str, filename: str,
 
 async def upload_path(server_id: str, location: str, filename: str, src: Any) -> None:
     await (await _driver(server_id)).upload_path(server_id, location, filename, src)
+
+
+async def upload_stream(server_id: str, location: str, filename: str, chunks: Any) -> None:
+    """Write an upload to the node as it arrives, holding one chunk at a time."""
+    await (await _driver(server_id)).upload_stream(server_id, location, filename, chunks)
 
 
 async def extract(server_id: str, rel_zip_path: str) -> None:

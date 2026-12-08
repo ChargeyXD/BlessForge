@@ -901,7 +901,8 @@ choose its name, its kind (Paper, Fabric, ...) and its Minecraft version, and
 nothing else. Its size, its machine, its port and whose it is come from the
 room they were given. They can start, stop and restart it, read its console
 and type commands, and start it over from nothing in the same room. The owner
-can take unused room back, or end a server (both with a new code).
+can take unused room back, or end a server (both with a new code). What else a
+customer can do with it is under "What a customer can change" below.
 
 **Who sees what.** A sold server answers its own customer, at the console
 address, and nobody else anywhere: not another customer, and not the panel,
@@ -911,6 +912,38 @@ which machine) at the config address, and can end it there. A customer is
 never shown the machine's name, a folder on it, another server, or how much
 memory is left. Asking for somebody else's server gets the same "not found"
 as asking for one that does not exist.
+
+**What a customer can change.** A sold server's page at the console has the
+house panel's own tools, opened one route at a time and kept inside the server:
+
+- **Files**: browse, edit, make, rename, move, delete, pack into a zip, unpack,
+  download, and upload. An upload goes to the machine as it arrives (the
+  console keeps nothing on its own disk), at most two at once, and never into
+  a world folder; the server's disk limit refuses what would not fit.
+- **Settings and config files**: `server.properties` key by key (its port is
+  set by the plan and cannot be changed), and the config files of the server,
+  its mods and its plugins.
+- **Players**: who is on, kick, ops, whitelist, bans and banned addresses.
+- **Mods or plugins**: search CurseForge, Modrinth and Hangar, add with what
+  comes with it, update, switch on and off, remove. The add-on lookups
+  (updates, dependencies, identifying jars) count toward the catalogue's
+  allowance of searches per ten minutes.
+- **World and backups**: start parts of the world over (with a new seed or the
+  same), back it up, restore, download a backup, and choose how many to keep,
+  up to the number the plan allows (three unless the plan says otherwise; a
+  plan can allow none).
+- **Schedules**: restarts, stops, starts, commands, messages, backups, chained
+  steps.
+- **Activity**: what was done to the server, by the customer, a schedule or
+  the server itself.
+- **Manage**: rename it, change its kind or Minecraft version (stopped first;
+  an older version asks twice), start over.
+
+Not given to customers on purpose: the heap and Java flags (the agent fits the
+heap to the plan's memory), ports and add-on ports, new servers outside an
+order, racks, and Mod Roulette. A server not being paid for is read only; one
+stopped after an abuse report keeps its tools closed. Version changes, world
+resets and backups by hand are limited per hour.
 
 **A sold server's memory.** A sold server has the memory that was bought,
 not a megabyte more or less: that figure *is* its container's limit, with no
@@ -1920,6 +1953,10 @@ cp .env.example .env.test && $EDITOR .env.test
 ```
 
 ### Front end
+
+Designing a new look? Start with [`DESIGNING.md`](DESIGNING.md): where each
+address's screens, components and tokens live, and what a design must leave
+alone.
 
 Plain ES modules, served verbatim from `app/static/`. No build step, no
 framework, no bundler:

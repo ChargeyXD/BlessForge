@@ -70,6 +70,12 @@ def guard_name(name: str) -> str:
     return n
 
 
+def one_line(text: str, most: int = 200) -> str:
+    """A reason as the console takes it: one line, no control characters. A
+    reason with a newline in it would be a second command."""
+    return re.sub(r"[\x00-\x1f\x7f]+", " ", str(text or "")).strip()[:most]
+
+
 def guard_ip(ip: str) -> str:
     n = (ip or "").strip()
     if not VALID_IP.match(n):
@@ -546,7 +552,7 @@ async def set_whitelist(server_id: str, name: str, on: bool) -> dict:
 async def set_ban(server_id: str, name: str, on: bool, *, reason: str = ""
                   ) -> dict:
     name = guard_name(name)
-    reason = (reason or "Banned by an operator").strip()[:200]
+    reason = one_line(reason) or "Banned by an operator"
     live = await _is_running(server_id)
     if live:
         await _command(
@@ -576,7 +582,7 @@ async def set_ban(server_id: str, name: str, on: bool, *, reason: str = ""
 async def set_ip_ban(server_id: str, ip: str, on: bool, *, reason: str = ""
                      ) -> dict:
     ip = guard_ip(ip)
-    reason = (reason or "Banned by an operator").strip()[:200]
+    reason = one_line(reason) or "Banned by an operator"
     live = await _is_running(server_id)
     if live:
         await _command(server_id,
@@ -604,7 +610,7 @@ async def kick(server_id: str, name: str, reason: str = "") -> dict:
             "This server is not running, so there is nobody to kick."
         )
     await _command(server_id,
-                   f"kick {name} {reason}".strip())
+                   f"kick {name} {one_line(reason)}".strip())
     return _result("kick", name, True, f"{name} was kicked")
 
 
