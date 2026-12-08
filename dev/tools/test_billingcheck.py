@@ -617,8 +617,17 @@ async def main_() -> bool:
                       if d["current"])
         names = {"number": ann["number"], "invoice_id": str(bills["invoices"][0]["id"]),
                  "server_id": ann["sid"], "allowance_id": str(ann["room"]),
-                 "job_id": job.id, "device_id": device["id"], "action": "start_server"}
-        public = {"/api/hooks/stripe/{mode}", "/api/console/legal/{document}"}
+                 "job_id": job.id, "device_id": device["id"], "action": "start_server",
+                 # A backup's and a schedule's id sit under her server in the
+                 # path, and the wall refuses the server before anything reads
+                 # them: any id of the right shape stands in.
+                 "snapshot_id": "20260101-000000", "schedule_id": "1"}
+        public = {"/api/hooks/stripe/{mode}", "/api/console/legal/{document}",
+                  # The catalogue: these name a project on CurseForge, Modrinth
+                  # or Hangar, nobody's thing here.
+                  "/api/mods/{source}/{project_id}/versions",
+                  "/api/mods/{source}/{project_id}/detail",
+                  "/api/plugins/{project_id}/versions"}
         # A body that passes what each route checks before whose the thing is,
         # so that what refuses the other customer is the owner check itself.
         ANY_BODY = {"name": "Probe", "loader": "paper", "minecraft": "1.21.1",

@@ -1,5 +1,9 @@
 # BlessForge UI rework — brief for Claude Design
 
+> **Not the brief for the new design.** This folder records earlier looks.
+> For designing Kitsuden Hosting, start with [`DESIGNING.md`](../DESIGNING.md)
+> at the top of the repository and the design handover that came with it.
+
 Written 2026-10-12, at the end of the setup-hardening work (branch
 `setup-hardening`). This is the document to read **before** redrawing any
 screen. It says what every screen is for, which endpoints it talks to and

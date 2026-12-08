@@ -596,6 +596,10 @@ async def main(base: pathlib.Path, minecraft: str) -> int:
             if "console" not in rule.doors or "[^/]+" not in rule.pattern.pattern:
                 continue
             shape = rule.pattern.pattern.strip("^$").replace("\\-", "-")
+            if shape.startswith(("/api/mods/", "/api/plugins/")):
+                # The catalogue: an id there names a project on CurseForge,
+                # Modrinth or Hangar, nobody's thing here.
+                continue
             for kind, value in ids.items():
                 value = str(value or "")
                 if not value:

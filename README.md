@@ -1954,6 +1954,10 @@ cp .env.example .env.test && $EDITOR .env.test
 
 ### Front end
 
+Designing a new look? Start with [`DESIGNING.md`](DESIGNING.md): where each
+address's screens, components and tokens live, and what a design must leave
+alone.
+
 Plain ES modules, served verbatim from `app/static/`. No build step, no
 framework, no bundler:
 

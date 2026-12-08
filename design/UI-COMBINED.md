@@ -1,5 +1,9 @@
 # BlessForge UI — the combined design
 
+> **Not the brief for the new design.** This folder records earlier looks.
+> For designing Kitsuden Hosting, start with [`DESIGNING.md`](../DESIGNING.md)
+> at the top of the repository and the design handover that came with it.
+
 Written 2026-10-14. Two handoffs came back from Claude Design against
 `UI-REWORK-BRIEF.md`:
 

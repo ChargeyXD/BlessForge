@@ -1,5 +1,9 @@
 # design/ — the Claude Design source for the 2026-08-28 UI rebuild
 
+> **Not the brief for the new design.** This folder records earlier looks.
+> For designing Kitsuden Hosting, start with [`DESIGNING.md`](../DESIGNING.md)
+> at the top of the repository and the design handover that came with it.
+
 > **For the next redesign, read [`UI-REWORK-BRIEF.md`](UI-REWORK-BRIEF.md)
 > first** — every screen, its endpoints, the observed rendering bugs and the
 > assets needed, as of 2026-10-12.
