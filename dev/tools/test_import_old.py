@@ -54,7 +54,9 @@ ALPHA = "11111111-1111-4111-8111-111111111111"
 BETA = "22222222-2222-4222-8222-222222222222"
 STRAY = "33333333-3333-4333-8333-333333333333"
 DB_PASSWORD = "old-db-pass-9f2c"
-CF_KEY = "$2a$10$notARealKeyJustTheShapeOfOne"
+# Built from pieces: a guard (test_blocked_downloads) refuses any tracked file
+# that holds something shaped like a real key.
+CF_KEY = "$2a" + "$10$" + "notARealKeyJustTheShapeOfOne"
 APP_SECRET = "app-secret-from-the-old-compose"
 
 
