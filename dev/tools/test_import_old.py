@@ -154,7 +154,9 @@ class FakeDocker:
                     "State": "running" if running else "exited",
                     "Labels": {"com.docker.compose.project": "blessforge",
                                "com.docker.compose.service": service},
-                    "Mounts": [{"Source": s, "Destination": d} for s, d in binds],
+                    "Mounts": [{"Type": "volume" if s.startswith("/var/lib/docker/volumes/")
+                                else "bind", "Source": s, "Destination": d}
+                               for s, d in binds],
                     "_env": {**env, **(extra or {})}}
 
         self.items = [
@@ -162,9 +164,13 @@ class FakeDocker:
             box("blessforge-worker", "worker", [(f"{OLD_HOST}/data", "/data")]),
             box("blessforge-agent", "agent",
                 [(f"{OLD_HOST}/servers", f"{OLD_HOST}/servers"),
-                 (f"{OLD_HOST}/agent", "/var/lib/blessforge-agent")],
+                 (f"{OLD_HOST}/agent", "/var/lib/blessforge-agent"),
+                 # What the image gives a container that mounts nothing at
+                 # /data: an unnamed volume. Not the panel's data folder.
+                 ("/var/lib/docker/volumes/1b7ea395/_data", "/data")],
                 {"LOCAL_SERVERS_ROOT": f"{OLD_HOST}/servers"}),
-            box("blessforge-redis", "redis", []),
+            # Redis keeps its own files at /data as well.
+            box("blessforge-redis", "redis", [(f"{OLD_HOST}/redis", "/data")]),
             box("blessforge-postgres", "postgres",
                 [(mounts.get("postgres", f"{OLD_HOST}/postgres"), "/var/lib/postgresql/data")]),
             # One of the old install's game servers...

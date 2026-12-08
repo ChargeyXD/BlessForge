@@ -214,7 +214,11 @@ def old_containers(docker: Docker, s: Settings) -> dict:
         name = _name(item)
         entry = {"id": item.get("Id", ""), "name": name,
                  "running": (item.get("State") or "") in ("running", "restarting", "paused"),
-                 "service": labels.get("com.docker.compose.service", "")}
+                 # Its part in the old install: the compose label, or what
+                 # its name says when it was started some other way.
+                 "service": labels.get("com.docker.compose.service")
+                 or ("blessforge" if name == "blessforge"
+                     else name.removeprefix("blessforge-"))}
         if labels.get("com.docker.compose.project") == s.project or name in OLD_NAMES:
             stack.append(entry)
         elif "io.blessforge.server" in labels:
@@ -237,21 +241,29 @@ def old_settings(docker: Docker, found: dict) -> dict:
     """What the old containers were started with: the settings worth
     carrying, and where each of them keeps its files on this machine."""
     out = {"env": {}, "mounts": {}}
-    wanted = {"/data": "data", "/var/lib/postgresql/data": "postgres",
-              "/var/lib/blessforge-agent": "agent"}
+    # Which container's folder is which part. Each is asked of the one
+    # service that owns it: Redis keeps its own files at /data too, and the
+    # image gives every container an unnamed volume there unless a folder is
+    # mounted over it.
+    wanted = {("blessforge", "/data"): "data",
+              ("postgres", "/var/lib/postgresql/data"): "postgres",
+              ("agent", "/var/lib/blessforge-agent"): "agent"}
     for entry in found["stack"]:
         info = docker.inspect(entry["id"])
         env = _env_of(info)
         # The panel's settings win where two containers disagree.
         for key, value in env.items():
-            if key not in out["env"] or entry["service"] in ("blessforge", ""):
+            if key not in out["env"] or entry["service"] == "blessforge":
                 out["env"][key] = value
         if entry["service"] == "postgres" and env.get("POSTGRES_PASSWORD"):
             out["db_password"] = env["POSTGRES_PASSWORD"]
         for mount in info.get("Mounts") or []:
+            if mount.get("Type", "bind") != "bind":
+                continue
             dest = mount.get("Destination", "")
-            if dest in wanted:
-                out["mounts"][wanted[dest]] = mount.get("Source", "")
+            part = wanted.get((entry["service"], dest))
+            if part:
+                out["mounts"][part] = mount.get("Source", "")
             elif entry["service"] == "agent" and dest == env.get("LOCAL_SERVERS_ROOT"):
                 out["mounts"]["servers"] = mount.get("Source", "")
     out.setdefault("db_password", out["env"].get("POSTGRES_PASSWORD", ""))

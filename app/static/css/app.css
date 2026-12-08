@@ -156,6 +156,15 @@ html.js-motion .conn.ok .conn-lamp{animation:beat 2.8s var(--k-ease) infinite}
   .jump span,.jump kbd{display:none}
   .jump{width:36px;padding:0}
   .ofuda-banner{padding:12px 18px}
+  /* No room for the way back beside the actions: the page's own name stays. */
+  #topbar .crumb-up,#topbar .crumb-sep{display:none}
+  #topbar .crumbs{overflow:hidden}
+}
+/* The rail's ground is written for the dark theme in the kit; in the light
+   theme it is the same slab tint over paper. */
+html[data-theme="light"] .k-side{
+  background:linear-gradient(180deg,rgb(var(--k-slab-rgb) / .16),rgb(255 255 255 / .55) 36%,
+    rgb(var(--k-slab-rgb) / .1));
 }
 
 /* ============================================================
@@ -295,6 +304,8 @@ html.js-motion .vt-petal.just{transform:scale(1.5)}
 
 /* The shelf: Run, Build, Care. The open slip is gold, because it is chosen. */
 .shelf{margin-bottom:24px}
+/* A group never asks for more than the page is wide; its tabs wrap. */
+.shelf .k-shelf-g{min-width:0;max-width:100%}
 .shelf .sg-label{padding:0}
 .slipbtn{display:inline-flex;align-items:center;gap:8px;font:500 14px/1 var(--k-font);
   color:var(--k-mid);white-space:nowrap}
@@ -311,6 +322,11 @@ html.js-motion .vt-petal.just{transform:scale(1.5)}
     padding-inline:18px}
   .shelf::-webkit-scrollbar{display:none}
   .shelf .k-shelf-g>div{flex-wrap:nowrap}
+  .shelf .k-shelf-g{max-width:none;flex:none}
+}
+/* The page's own padding narrows on a phone, and the strip bleeds by that much. */
+@media (max-width:700px){
+  .shelf{margin-inline:-14px;padding-inline:14px}
 }
 
 
@@ -371,24 +387,23 @@ html.js-motion .vt-petal.just{transform:scale(1.5)}
    file manager
    ============================================================ */
 .fm{display:grid;grid-template-columns:220px minmax(0,1fr);gap:16px;align-items:start}
-.fm-side{border:1px solid var(--edge-ink);background:var(--card);border-radius:var(--k-r-md)}
-.fm-side .hd{padding:10px 13px;background:var(--band-bg);color:var(--slab-fg);
-  font-family:var(--mono);font-size:10px;letter-spacing:.12em;text-transform:uppercase}
+.fm-side{background:var(--k-surface);border-radius:var(--k-r-lg);padding:8px;
+  box-shadow:inset 0 0 0 1px var(--k-line);display:grid;gap:2px}
+.fm-side .hd{padding:8px 10px 6px;color:var(--k-faint);
+  font:500 10.5px/1 var(--k-mono);letter-spacing:.16em;text-transform:uppercase}
 .fm-side button{
   display:flex;width:100%;align-items:center;gap:9px;border:0;background:none;
-  cursor:pointer;padding:9px 13px;min-height:42px;text-align:left;
-  font-family:var(--num);font-weight:700;font-size:13px;color:var(--text);
-  border-bottom:1px solid var(--rule-2);
+  cursor:pointer;padding:9px 10px;min-height:40px;text-align:left;
+  font:500 14px/1.2 var(--k-font);color:var(--k-mid);border-radius:var(--k-r-sm);
 }
-.fm-side button:last-child{border-bottom:0}
-.fm-side button:hover{background:var(--sakura-soft)}
-.fm-side button[aria-current="true"]{background:var(--rose);color:var(--slab-rose-fg)}
-.fm-side button .sz{margin-left:auto;font-family:var(--mono);font-size:10px;
-  color:var(--faint)}
-.fm-side button[aria-current="true"] .sz{
-  color:color-mix(in srgb,var(--slab-rose-fg) 80%,transparent)}
+.fm-side button:hover{background:rgb(var(--k-tint) / .06);color:var(--k-text)}
+/* The folder you are in is a chosen thing, so it is gold, like the rail. */
+.fm-side button[aria-current="true"]{background:var(--k-gold-wash);color:var(--k-text);
+  box-shadow:inset 2px 0 0 var(--k-gold)}
+.fm-side button .sz{margin-left:auto;font:400 11px/1 var(--k-mono);color:var(--k-faint)}
 
-.fm-main{border:1px solid var(--edge-ink);background:var(--card);min-width:0;border-radius:var(--k-r-md)}
+.fm-main{background:var(--k-surface);min-width:0;border-radius:var(--k-r-lg);overflow:hidden;
+  box-shadow:inset 0 0 0 1px var(--k-line)}
 .fm-bar{display:flex;gap:9px;align-items:center;flex-wrap:wrap;padding:11px 13px;
   border-bottom:1px solid var(--edge-ink);background:var(--paper-2)}
 .crumbline{display:flex;align-items:center;gap:4px;flex-wrap:wrap;flex:1;min-width:0;
@@ -678,8 +693,7 @@ html.js-motion .modal{animation:pop .24s cubic-bezier(.2,.9,.3,1.3) both}
   .fm{grid-template-columns:minmax(0,1fr)}
   .fm-side{display:flex;flex-wrap:wrap;overflow:hidden}
   .fm-side .hd{width:100%}
-  .fm-side button{width:auto;flex:1 1 128px;border-bottom:0;
-    border-right:1px solid var(--rule-2)}
+  .fm-side button{width:auto;flex:1 1 128px}
   .listbar{position:static}
 }
 @media (max-width:760px){
