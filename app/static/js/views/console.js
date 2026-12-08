@@ -25,7 +25,7 @@
 
 import {
   h, hl, mount, icon, api, toast, toastError, modal, field, pill, seal, bar,
-  mascot, copyText, ago, duration, confirmDialog, loadingFox,
+  mascot, copyText, ago, duration, confirmDialog, loadingFox, brand, loaderArt,
 } from '../core.js';
 import { session, refreshSession, logout, gateFrame } from '../auth.js';
 import { noticeBanner } from '../notices.js';
@@ -37,7 +37,7 @@ import {
 } from './console/server.js';
 
 let host = null;
-let options = { signup: false, reset: false, turnstile: null, brand: 'BlessForge' };
+let options = { signup: false, reset: false, turnstile: null, brand: 'Kitsuden Hosting' };
 // What the screen on show set going (timers, the console's socket). Called
 // before the next screen is drawn.
 let leave = null;
@@ -191,7 +191,7 @@ function failing(frame, err) {
 }
 
 function entered(frame) {
-  frame.node.classList.add('opening');
+  frame.node.classList.add('opening', 'is-opening');
   frame.look('celebrate');
   // The length of the gate's opening; a timer, so a stalled animation
   // cannot strand anybody outside.
@@ -542,19 +542,18 @@ async function shell(tab, view) {
   const nav = (key, label, hash) => h('a.con-tab', {
     href: hash, 'aria-current': tab === key ? 'page' : null,
   }, label);
-  mount(host, h('div.sp-wrap.con',
-    h('header.con-top',
-      h('a.con-brand', { href: '#/' }, mascot('idle', 40), h('b', options.brand)),
-      h('nav.con-nav', { 'aria-label': 'Sections' },
+  mount(host, h('div.con',
+    h('header.k-top.con-top',
+      h('a.con-brand', { href: '#/', 'aria-label': `${options.brand}: your servers` },
+        brand('Console')),
+      h('nav.seg.con-nav', { 'aria-label': 'Sections' },
         nav('servers', 'Servers', '#/'), nav('order', 'Order', '#/order'),
         nav('billing', 'Billing', '#/billing'), nav('support', 'Support', '#/support'),
         nav('account', 'Account', '#/account')),
       h('div.con-who',
-        h('span.muted', { title: who }, who),
-        h('button.btn.ghost.sm', { onclick: () => logout() },
-          hl(), icon('logout', 14), h('span', 'Sign out')))),
-    notices(),
-    body));
+        h('span.con-mail.mono', { title: who }, who),
+        h('button.btn.sm', { onclick: () => logout() }, h('span', 'Sign out')))),
+    h('div.con-page', notices(), body)));
   try {
     await view(body);
   } catch (e) {
@@ -724,8 +723,8 @@ function stoppedNote(server) {
 
 function addressLine(server) {
   if (!server.address) return h('span.muted', `Port ${server.port}`);
-  return h('button.con-addr', {
-    title: 'Copy the address players join by',
+  return h('button.k-addr.con-addr', {
+    type: 'button', title: 'Copy the address players join by',
     onclick: () => copyText(server.address, 'Address'),
   }, h('span.mono', server.address), icon('copy', 13));
 }
@@ -763,38 +762,51 @@ function stateLine(server) {
     + `player${server.online === 1 && !server.max ? '' : 's'} online`;
 }
 
+/* Something hung from the rail: a server, or room for one. */
+function hung(kind, ...kids) {
+  return h('div.k-hang', h('div.k-hang-in',
+    h(`article.k-ema${kind ? `.${kind}` : ''}`, h('div.k-ema-face', ...kids))));
+}
+
 function serverCard(server, repaint) {
   const state = server.installing ? 'installing' : server.state;
-  return h('div.panel.con-server',
-    h('header', icon('server', 15), h('h3', server.name),
+  const art = loaderArt(server.loader);
+  return hung('',
+    h('div.con-plaque-top',
+      h('span.con-plaque-art', art ? h('img', { src: art, alt: '', width: 24, height: 24 })
+        : icon('server', 18)),
+      h('div.con-plaque-id',
+        h('h3.k-ema-name', server.name),
+        h('span.con-plaque-what', describe(server))),
       state === 'unknown' ? pill('not answering', 'warn',
-        'We could not reach this server\'s machine just now.') : seal(state, { size: 'sm' }),
-      heldPill(server)),
-    h('div.pad',
-      h('p.con-line', describe(server)),
-      h('p.con-line', addressLine(server)),
-      h('p.con-line.muted.tnum', stateLine(server)),
-      h('div.btnrow',
-        h('a.btn.sm', { href: `#/server/${encodeURIComponent(server.server_id)}` },
-          hl(), icon('terminal', 14), h('span', 'Open')),
-        server.kept_until ? h('a.btn.sm.primary', {
-          href: `#/bring/${encodeURIComponent(server.server_id)}`,
-        }, hl(), icon('plus', 14), h('span', 'Order again')) : null,
-        ...powerButtons(server, () => setTimeout(repaint, 900)))));
+        'We could not reach this server\'s machine just now.') : seal(state, { size: 'md' })),
+    addressLine(server),
+    heldPill(server) ? h('div.con-plaque-held', heldPill(server)) : null,
+    h('p.con-line.tnum', stateLine(server)),
+    h('div.btnrow.con-plaque-acts',
+      h(`a.btn.sm${server.state === 'running' ? '.primary' : ''}`, {
+        href: `#/server/${encodeURIComponent(server.server_id)}`,
+      }, h('span', 'Open')),
+      server.kept_until ? h('a.btn.sm', {
+        href: `#/bring/${encodeURIComponent(server.server_id)}`,
+      }, icon('plus', 14), h('span', 'Order again')) : null,
+      ...powerButtons(server, () => setTimeout(repaint, 900))));
 }
 
 function roomCard(room, onCreate) {
-  return h('div.panel.con-room',
-    h('header', icon('plus', 15), h('h3', 'Room for a server'),
+  return hung('is-empty',
+    h('div.con-plaque-top',
+      mascot('idle', 44),
+      h('div.con-plaque-id',
+        h('h3.k-ema-name', 'Room for a server'),
+        h('span.con-plaque-what', `${gb(room.memory_mb)}, paid for and empty`)),
       room.suspended ? suspendedPill() : null),
-    h('div.pad',
-      h('p.con-line', `${gb(room.memory_mb)} of memory, yours to use.`),
-      h('p.con-line.muted', room.suspended
-        ? 'Suspended until it is paid for. Nothing can be made in it until then.'
-        : 'Nothing has been made in it yet.'),
-      room.suspended ? null : h('div.btnrow',
-        h('button.btn.primary.sm', { onclick: () => onCreate(room) },
-          hl(), icon('plus', 14), h('span', 'Create a server')))));
+    h('p.con-line', room.suspended
+      ? 'Suspended until it is paid for. Nothing can be made in it until then.'
+      : 'Pick the loader, the Minecraft version and a name. It is built while you watch.'),
+    room.suspended ? null : h('div.btnrow.con-plaque-acts',
+      h('button.btn.primary.sm', { onclick: () => onCreate(room) },
+        icon('plus', 14), h('span', 'Create a server'))));
 }
 
 function jobCard(job) {
@@ -804,7 +816,7 @@ function jobCard(job) {
     h('div.con-job-words',
       h('b', job.title || 'Working'),
       h('span.muted', job.step || (job.status === 'pending' ? 'Waiting its turn' : 'Working')),
-      bar(Number.isFinite(pct) ? pct : 4, 'ok')));
+      bar(Number.isFinite(pct) ? pct : 4, 'busy')));
 }
 
 async function overview(el) {
@@ -814,7 +826,7 @@ async function overview(el) {
   leave = () => { gone = true; clearTimeout(timer); };
 
   const jobsBox = h('div.con-jobs');
-  const grid = h('div.con-grid');
+  const grid = h('div.k-hangs.is-servers.con-grid');
   // An order still on the payment page, said once per visit to this page.
   const waitingBox = h('div.con-news');
   // A payment that was missed: what happens when, and "Pay now".
@@ -850,6 +862,7 @@ async function overview(el) {
     const rooms = data.allowances.filter((a) => !a.used);
     const building = active.length > 0;
     if (!data.servers.length && !rooms.length) {
+      grid.classList.remove('k-hangs');
       mount(grid, h('div.empty', mascot('idle', 120),
         h('h3', 'No servers yet'),
         h('p', 'Your account is ready. Order a server and it is made here, in the '
@@ -857,6 +870,7 @@ async function overview(el) {
         h('div.btnrow.cf-centre', h('a.btn.primary', { href: '#/order' },
           hl(), icon('plus', 14), h('span', 'Order a server')))));
     } else {
+      grid.classList.add('k-hangs');
       mount(grid,
         ...data.servers.map((s) => serverCard(s, repaint)),
         // While something is being made the room it is being made in is
@@ -881,9 +895,11 @@ async function overview(el) {
   }
 
   mount(el,
-    h('div.cfg-head', h('div',
-      h('h2', 'Your servers'),
-      h('p.muted', 'Everything on this page is yours, and only you can see it.'))),
+    h('header.con-head',
+      h('div',
+        h('h1.k-display.con-title', 'Your servers'),
+        h('p.con-lede', 'Everything on this page is yours, and only you can see it.')),
+      h('a.btn', { href: '#/order' }, icon('plus', 15), h('span', 'Order a server'))),
     lateBox, waitingBox, jobsBox, grid);
   await paint();
 }

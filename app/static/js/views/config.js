@@ -21,7 +21,7 @@
 import {
   h, hl, mount, icon, api, toast, toastError, modal, field, pill, bar, ago,
 } from '../core.js';
-import { lockBadge, noteUnlock, change, check, kpi } from './config/kit.js';
+import { lockBadge, noteUnlock, change, check, kpi, deskShell } from './config/kit.js';
 
 const gb = (mb) => `${(Number(mb || 0) / 1024).toFixed(1).replace(/\.0$/, '')} GB`;
 const toMb = (value) => Math.round(Number(value) * 1024);
@@ -650,24 +650,14 @@ export async function configView(host, { who, signOut }) {
   }
   const wanted = location.hash.replace(/^#\/?/, '').split('/')[0];
   const tab = TABS.find((t) => t[0] === wanted) || TABS[0];
-  const body = h('div.cf-main');
   badge?.stop?.();
   badge = lockBadge();
-  mount(host, h('div.sp-wrap.cf-shell',
-    h('header.cf-top',
-      h('h1.cf-title', 'Configuration'),
-      h('div.cf-top-side',
-        badge,
-        h('span.cf-who', `Signed in as ${who}`),
-        h('button.btn.ghost.sm', { onclick: signOut }, hl(), h('span', 'Sign out')))),
-    h('nav.cf-nav', { 'aria-label': 'Sections' },
-      ...SECTIONS.map(([title, tabs]) => h('div.cf-nav-group',
-        h('span.cf-nav-title', title),
-        ...tabs.map(([key, label]) => h('a.cfg-tab', {
-          href: key === TABS[0][0] ? '#/' : `#/${key}`,
-          'aria-current': key === tab[0] ? 'page' : null,
-        }, label))))),
-    body));
+  const body = deskShell(host, {
+    door: 'Config', title: 'Configuration', top: badge, who, signOut,
+    groups: SECTIONS.map(([title, tabs]) => [title, tabs.map(([key, label]) => ({
+      href: key === TABS[0][0] ? '#/' : `#/${key}`, label, on: key === tab[0],
+    }))]),
+  });
   try {
     // The lock is the session's, whatever section is open: ask once here so
     // the badge is right on sections that do not report it themselves.

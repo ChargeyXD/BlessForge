@@ -18,7 +18,7 @@
 import {
   h, hl, mount, api, toastError, ago,
   page, card, sub, note, nothing, facts, table, twoLine, button, state, money,
-  plural, kpi, kpis,
+  plural, kpi, kpis, deskShell,
 } from './config/kit.js';
 import { bar } from '../core.js';
 
@@ -325,21 +325,12 @@ export async function dashView(host, { who, signOut }) {
   const [path, search = ''] = location.hash.replace(/^#\/?/, '').split('?');
   const wanted = path.split('/')[0];
   const tab = mine.includes(wanted) ? wanted : mine[0];
-  const body = h('div.cf-main');
-  mount(host, h('div.sp-wrap.cf-shell',
-    h('header.cf-top',
-      h('h1.cf-title', 'Dashboard'),
-      h('div.cf-top-side',
-        h('span.cf-who', `Signed in as ${who}`),
-        h('button.btn.ghost.sm', { onclick: signOut }, hl(), h('span', 'Sign out')))),
-    h('nav.cf-nav', { 'aria-label': 'Sections' },
-      h('div.cf-nav-group',
-        h('span.cf-nav-title', 'The business'),
-        ...mine.map((key) => h('a.cfg-tab', {
-          href: key === mine[0] ? '#/' : `#/${key}`,
-          'aria-current': key === tab ? 'page' : null,
-        }, SECTION_NAMES[key])))),
-    body));
+  const body = deskShell(host, {
+    door: 'Dashboard', title: 'Dashboard', who, signOut,
+    groups: [['The business', mine.map((key) => ({
+      href: key === mine[0] ? '#/' : `#/${key}`, label: SECTION_NAMES[key], on: key === tab,
+    }))]],
+  });
   const paint = async () => {
     try {
       await TABS[tab](body, repaint, new URLSearchParams(search), front);

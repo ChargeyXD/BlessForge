@@ -28,7 +28,7 @@
 import {
   h, hl, mount, api, toast, toastError, page, card, sub, note, nothing, facts, table,
   actions, twoLine, button, state, day, sure, refusal, field, textArea, selectInput, check,
-  talk, plural, icon,
+  talk, plural, icon, deskShell,
 } from './config/kit.js';
 
 const LISTS = {
@@ -69,31 +69,23 @@ export async function supportView(host, { who, signOut }) {
   const list = where === 'list' && LISTS[id] ? id : (where ? '' : 'waiting');
   const reportsTab = where === 'reports' ? (id === 'decided' ? 'decided' : 'new')
     : where === 'report' ? 'new' : where === 'find' ? 'find' : '';
-  const body = h('div.cf-main');
   const count = (key) => (key === 'waiting' ? front.counts.open
     : key === 'answered' ? front.counts.answered : null);
-  mount(host, h('div.sp-wrap.cf-shell',
-    h('header.cf-top',
-      h('h1.cf-title', 'Support'),
-      h('div.cf-top-side',
-        h('span.cf-who', `Signed in as ${who}`),
-        h('button.btn.ghost.sm', { onclick: signOut }, hl(), h('span', 'Sign out')))),
-    h('nav.cf-nav', { 'aria-label': 'Lists' },
-      h('div.cf-nav-group',
-        h('span.cf-nav-title', 'Tickets'),
-        ...Object.entries(LISTS).map(([key, label]) => h('a.cfg-tab', {
-          href: key === 'waiting' ? '#/' : `#/list/${key}`,
-          'aria-current': key === list ? 'page' : null,
-        }, label, count(key) ? ` (${count(key)})` : ''))),
-      front.reports ? h('div.cf-nav-group',
-        h('span.cf-nav-title', 'Abuse'),
-        ...[['new', '#/reports', `New reports${front.reports.new
-          ? ` (${front.reports.new})` : ''}`],
-        ['decided', '#/reports/decided', 'Decided'],
-        ['find', '#/find', 'Find a server']].map(([key, href, label]) => h('a.cfg-tab', {
-          href, 'aria-current': key === reportsTab ? 'page' : null,
-        }, label))) : null),
-    body));
+  const body = deskShell(host, {
+    door: 'Support', title: 'Support', who, signOut,
+    groups: [
+      ['Tickets', Object.entries(LISTS).map(([key, label]) => ({
+        href: key === 'waiting' ? '#/' : `#/list/${key}`, label, on: key === list,
+        count: count(key), hot: key === 'waiting',
+      }))],
+      front.reports ? ['Abuse', [
+        { href: '#/reports', label: 'New reports', on: reportsTab === 'new',
+          count: front.reports.new, hot: true },
+        { href: '#/reports/decided', label: 'Decided', on: reportsTab === 'decided' },
+        { href: '#/find', label: 'Find a server', on: reportsTab === 'find' },
+      ]] : null,
+    ],
+  });
   const ctx = { front, repaint, leaving: (fn) => { leave = fn; } };
   try {
     if (where === 'ticket' && id) await ticketView(body, id, ctx);

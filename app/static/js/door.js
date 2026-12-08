@@ -68,7 +68,7 @@ async function paint() {
     // The business addresses do nothing for an account without two-factor
     // sign-in except let it be set up, so that is the whole page until it is.
     const { twoFactorSetup } = await import('./twofactor.js');
-    const frame = gateFrame({ mode: 'change', name: title });
+    const frame = gateFrame({ mode: 'change', title: 'One more step' });
     frame.fill({
       line: `Signed in as ${who}. This address opens once two-factor sign-in is on.`,
       form: twoFactorSetup({

@@ -758,7 +758,8 @@ export function brandMark(size = 34) {
 /* The wordmark beside the mark: "Kitsuden" and which address this is. */
 export function brand(sub = '', { href = null, full = false } = {}) {
   const name = h('span.k-brand-words',
-    h('span.k-brand-name', full ? 'Kitsuden Hosting' : 'Kitsuden'),
+    h('span.k-brand-name', typeof full === 'string' && full ? full
+      : full ? 'Kitsuden Hosting' : 'Kitsuden'),
     sub ? h('span.k-brand-sub', sub) : null);
   return href
     ? h('a.k-brand', { href, 'aria-label': 'Kitsuden Hosting' }, brandMark(), name)
@@ -798,6 +799,21 @@ export function artImage(art, size = 120, cls = '') {
   if (!String(art).includes('.')) return mascot(art, size, { cls });
   return h(`img${cls ? `.${cls}` : ''}`, { src: `/assets/${art}`, alt: '', width: size });
 }
+
+/* The mark of the software a server runs. */
+const LOADER_ART = {
+  fabric: '/assets/loader-fabric.png',
+  forge: '/assets/loader-forge.png',
+  neoforge: '/assets/loader-neoforge.png',
+  quilt: '/assets/loader-quilt-light.png',
+  vanilla: '/assets/loader-vanilla.svg',
+  paper: '/assets/loader-paper.png',
+  purpur: '/assets/loader-purpur.png',
+  folia: '/assets/loader-folia.webp',
+  spigot: '/assets/loader-spigot.png',
+  bukkit: '/assets/loader-bukkit.png',
+};
+export const loaderArt = (loader) => LOADER_ART[(loader || '').toLowerCase()] || null;
 
 /* One word for a server's state, its hanko glyph and its tone. A seal is a
    glyph AND a word, never one without the other: 動 at work, 起 rising,

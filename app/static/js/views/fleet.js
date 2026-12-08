@@ -12,7 +12,7 @@
 import {
   h, hl, mount, icon, api, toast, toastError, bar, bytes,
   empty, skeletonGrid, confirmDialog, segmented, prefs, duration, titleCase,
-  seal, stateInfo, lanternMeter, setMeter,
+  seal, stateInfo, lanternMeter, setMeter, loaderArt,
 } from '../core.js';
 import { run } from '../jobs.js';
 import {
@@ -21,19 +21,7 @@ import {
 } from '../app.js';
 import { may, isAdmin } from '../auth.js';
 
-const LOADER_ART = {
-  fabric: '/assets/loader-fabric.png',
-  forge: '/assets/loader-forge.png',
-  neoforge: '/assets/loader-neoforge.png',
-  quilt: '/assets/loader-quilt-light.png',
-  vanilla: '/assets/loader-vanilla.svg',
-  paper: '/assets/loader-paper.png',
-  purpur: '/assets/loader-purpur.png',
-  folia: '/assets/loader-folia.webp',
-  spigot: '/assets/loader-spigot.png',
-  bukkit: '/assets/loader-bukkit.png',
-};
-export const loaderArt = (loader) => LOADER_ART[(loader || '').toLowerCase()] || null;
+export { loaderArt };
 
 /* Why a server is in "Needs you", in one line, and the one fix for it. */
 function trouble(s) {
