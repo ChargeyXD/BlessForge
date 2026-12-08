@@ -361,16 +361,70 @@ def main() -> bool:
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
         code = imp.run_verify(settings(old, new))
-    check("verify finds every old file in Kitsuden", code == 0 and "MISSING" not in out.getvalue(),
-          out.getvalue()[-200:])
+    check("verify finds everything the old install holds brought over and checked",
+          code == 0 and "MISSING" not in out.getvalue() and "CHANGED" not in out.getvalue()
+          and "Everything the old install holds" in out.getvalue(), out.getvalue()[-200:])
+    # Kitsuden goes on to use what it was given: a server rewrites a file and
+    # removes another. That is its business, and the old install is still whole.
     os.unlink(new / "servers" / BETA / "world" / "level.dat")
+    kept_props = (new / "servers" / ALPHA / "server.properties").read_bytes()
     (new / "servers" / ALPHA / "server.properties").write_text("server-port=25565\nmotd=new\n")
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
         code = imp.run_verify(settings(old, new))
-    check("...says so when one is missing, and tells a changed file from a missing one",
-          code == 1 and "Creative Plots" in out.getvalue() and "Do not delete" in out.getvalue()
-          and "1 changed since" in out.getvalue(), out.getvalue()[-300:])
+    check("...and does not hold against Kitsuden what Kitsuden changed or removed since",
+          code == 0 and "changed 1" in out.getvalue() and "removed 1" in out.getvalue(),
+          out.getvalue()[-400:])
+    # The old install used again after the import: new or changed files there
+    # are not in Kitsuden, and verify must say so.
+    # (This test's own tampering is undone to the nanosecond: a later check
+    # holds the old install to being exactly as it was.)
+    def times(path):
+        st = os.stat(path)
+        return (st.st_atime_ns, st.st_mtime_ns)
+
+    late = old / "servers" / ALPHA / "world" / "played-after-the-import.dat"
+    world_times = times(late.parent)
+    late.write_bytes(b"new chunk")
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        code = imp.run_verify(settings(old, new))
+    check("an old install that was used after the import is caught: a new file",
+          code == 1 and "CHANGED" in out.getvalue() and "Do not delete" in out.getvalue()
+          and "1 files that were not there" in out.getvalue(), out.getvalue()[-400:])
+    late.unlink()
+    os.utime(late.parent, ns=world_times)
+    old_props = old / "servers" / ALPHA / "server.properties"
+    was, props_times = old_props.read_bytes(), times(old_props)
+    old_props.write_bytes(was[:-1] + (b"X" if was[-1:] != b"X" else b"Y"))
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        code = imp.run_verify(settings(old, new))
+    check("...and a file of the same size with other contents",
+          code == 1 and "1 that have changed since" in out.getvalue(), out.getvalue()[-400:])
+    old_props.write_bytes(was)
+    os.utime(old_props, ns=props_times)
+    # A part that is gone from Kitsuden, or that the import has no record of.
+    moved = new / "servers" / (BETA + ".aside")
+    os.rename(new / "servers" / BETA, moved)
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        code = imp.run_verify(settings(old, new))
+    check("a server's folder that is gone from Kitsuden is MISSING",
+          code == 1 and "MISSING  Creative Plots" in out.getvalue(), out.getvalue()[-300:])
+    os.rename(moved, new / "servers" / BETA)
+    listing = new / ".import" / "manifests" / f"server-{BETA}.sha256"
+    held = listing.read_bytes()
+    listing.unlink()
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        code = imp.run_verify(settings(old, new))
+    check("...and so is one the import has no record of",
+          code == 1 and "no record" in out.getvalue(), out.getvalue()[-300:])
+    listing.write_bytes(held)
+    (new / "servers" / ALPHA / "server.properties").write_bytes(kept_props)
+    (new / "servers" / BETA / "world" / "level.dat").write_bytes(
+        (old / "servers" / BETA / "world" / "level.dat").read_bytes())
 
     # --- 7. cut short, then carried on ----------------------------------------------
     new = TMP / "new2"

@@ -336,10 +336,21 @@ jobs:
           diff /tmp/before.sha /tmp/after.sha
           test -z "$(docker ps -q --filter name=^blessforge)"
 
-      - name: Compared again by its own verify, every old file is in Kitsuden
-        run: >-
-          sudo python3 deploy/kitsuden/import_old.py verify --check size
-          --old /DATA/AppData/blessforge --new /DATA/AppData/kitsuden
+      # Kitsuden has been running on the copy by now (its database and the
+      # server have rewritten files of their own), which verify must take in
+      # its stride; an old install used after the import it must not.
+      - name: Its own verify says everything the old install holds was brought over
+        run: |
+          verify="sudo python3 deploy/kitsuden/import_old.py verify --old /DATA/AppData/blessforge --new /DATA/AppData/kitsuden"
+          $verify | tee /tmp/verify.log
+          grep -q "Everything the old install holds was brought over and checked" /tmp/verify.log
+          sudo sh -c 'echo late > "$(ls -d /DATA/AppData/blessforge/servers/*/ | head -1)played-after-the-import.txt"'
+          if $verify > /tmp/verify-late.log; then
+            echo "verify passed an old install that was used after the import"; exit 1
+          fi
+          cat /tmp/verify-late.log
+          grep -q "CHANGED" /tmp/verify-late.log
+          sudo sh -c 'rm /DATA/AppData/blessforge/servers/*/played-after-the-import.txt'
 
       - name: Started again, Kitsuden imports nothing twice
         run: |

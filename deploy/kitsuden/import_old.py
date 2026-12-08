@@ -953,40 +953,93 @@ def run_import(s: Settings, docker: Docker | None = None) -> int:
     return 0
 
 
+def _manifest(s: Settings, part: Part) -> dict[str, str] | None:
+    """What the import wrote down for a part: {path: "<sha256>" or "size:<n>"}.
+    None when there is no such list (the import's notes were removed)."""
+    listing = s.work / "manifests" / (part.key.replace(":", "-") + ".sha256")
+    try:
+        lines = listing.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return None
+    return {rel: mark for mark, _, rel in (line.partition("  ") for line in lines) if rel}
+
+
 def run_verify(s: Settings) -> int:
-    """Compare what was brought over with the old install again, file by
-    file. For the moment before the old install is deleted."""
+    """For the moment before the old install is deleted. Two questions, part
+    by part:
+
+    * Is every file the old install holds NOW one that was brought over and
+      checked? Each is looked up in the list the import wrote down as it
+      checked the copy (and read again in full unless --check size). A file
+      that is not in the list, or differs from it, means the old install was
+      used after the import.
+    * Is what was brought over still in Kitsuden? Kitsuden has been running
+      on it, so files that changed or went since are counted, not held
+      against it: a database and a game server rewrite and remove their own
+      files as they run. A folder that is gone is.
+    """
     rep = inspect_old(s, None)
     if rep["kind"] != "blessforge":
         print_report(rep, s)
         return 1
+    journal = read_journal(s)
+    brought = journal.get("parts", {})
     say(f"Comparing {s.new_host} with the old install at {s.old_host}")
     bad = 0
     for part in plan_parts(s, rep):
-        if not part.dst.is_dir():
+        if not part.dst.is_dir() or _empty(part.dst):
             say(f"  MISSING  {part.label}: {part.dst} is not there")
             bad += 1
             continue
-        missing = different = same = 0
+        listed = _manifest(s, part) if brought.get(part.key, {}).get("state") == "done" else None
+        if listed is None:
+            say(f"  MISSING  {part.label}: the import has no record of bringing it over")
+            bad += 1
+            continue
+        strangers = changed_there = files = 0
+        gone = changed_here = 0
         for rel, entry in walk(part.src, part.skip):
             if not entry.is_file(follow_symlinks=False):
                 continue
+            files += 1
+            mark = listed.get(rel)
+            size = entry.stat(follow_symlinks=False).st_size
+            if mark is None:
+                strangers += 1
+                continue
+            if mark.startswith("size:"):
+                if mark != f"size:{size}":
+                    changed_there += 1
+                    continue
+            elif s.verify == "full" and sha256_of(entry.path) != mark:
+                changed_there += 1
+                continue
             target = os.path.join(part.dst, rel)
             if not os.path.isfile(target):
-                missing += 1
-            elif (os.path.getsize(target) != entry.stat(follow_symlinks=False).st_size
-                  or (s.verify == "full" and sha256_of(target) != sha256_of(entry.path))):
-                different += 1
-            else:
-                same += 1
-        if missing:
-            say(f"  MISSING  {part.label}: {missing} files of the old install are not in Kitsuden")
+                gone += 1
+            elif os.path.getsize(target) != size or (
+                    s.verify == "full" and not mark.startswith("size:")
+                    and sha256_of(target) != mark):
+                changed_here += 1
+        if strangers or changed_there:
+            what = []
+            if strangers:
+                what.append(f"{strangers} files that were not there when it was brought over")
+            if changed_there:
+                what.append(f"{changed_there} that have changed since")
+            say(f"  CHANGED  {part.label}: the old install holds {' and '.join(what)}. "
+                "It was used after the import, and that is not in Kitsuden.")
             bad += 1
-        else:
-            note = (f", {different} changed since (Kitsuden has been using them)"
-                    if different else "")
-            say(f"  ok       {part.label}: {same + different} files all present{note}")
-    say("Every file of the old install is in Kitsuden." if not bad
+            continue
+        since = []
+        if changed_here:
+            since.append(f"changed {changed_here}")
+        if gone:
+            since.append(f"removed {gone}")
+        note = (f" Kitsuden has {' and '.join(since)} since, as it runs on them."
+                if since else "")
+        say(f"  ok       {part.label}: all {files} files were brought over and checked.{note}")
+    say("Everything the old install holds was brought over and checked." if not bad
         else "Do not delete the old install yet.")
     return 1 if bad else 0
 

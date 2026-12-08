@@ -1656,8 +1656,10 @@ is nothing to type.
    on the old panel start by themselves here.
 5. **Delete the old install** when you are satisfied, and not before:
    `sudo python3 deploy/kitsuden/import_old.py verify --old /DATA/AppData/blessforge --new /DATA/AppData/kitsuden`
-   confirms once more that every old file is in Kitsuden; then uninstall the
-   old app (or `docker compose -p blessforge down`) and remove
+   reads the old install once more and confirms that everything it holds
+   was brought over and checked (it says so if the old panel was used again
+   after the import); then uninstall the old app (or
+   `docker compose -p blessforge down`) and remove
    `/DATA/AppData/blessforge`.
 
 Never run the old panel and Kitsuden at the same time: both would start the
