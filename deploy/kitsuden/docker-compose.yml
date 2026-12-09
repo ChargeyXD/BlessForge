@@ -63,6 +63,11 @@ services:
   # problem (docker logs kitsuden-import says which, and what to do).
   import:
     image: ghcr.io/chargeyxd/blessforge:latest
+    # Always fetched: a machine that ran the old BlessForge still holds an
+    # old "latest" of this same image, with no import in it, and Docker
+    # would start that one rather than look for a newer. The services below
+    # share the image and say the same, so none of them runs the old one.
+    pull_policy: always
     container_name: kitsuden-import
     restart: "no"
     # Root, because it copies files that belong to three different users
@@ -105,6 +110,7 @@ services:
 
   kitsuden:
     image: ghcr.io/chargeyxd/blessforge:latest
+    pull_policy: always
     container_name: kitsuden
     restart: unless-stopped
     # A ceiling, not a target: installs stream to disk, so the panel settles
@@ -219,6 +225,7 @@ services:
   # The job worker: the same image, running the queue instead of the web app.
   worker:
     image: ghcr.io/chargeyxd/blessforge:latest
+    pull_policy: always
     container_name: kitsuden-worker
     restart: unless-stopped
     command: ["arq", "app.worker.WorkerSettings"]
@@ -266,6 +273,7 @@ services:
   # there is no `ports:` range here.
   agent:
     image: ghcr.io/chargeyxd/blessforge:latest
+    pull_policy: always
     container_name: kitsuden-agent
     restart: unless-stopped
     command: ["python", "-m", "agent"]
