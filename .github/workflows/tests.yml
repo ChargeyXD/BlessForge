@@ -245,6 +245,8 @@ jobs:
     env:
       OLD: docker compose -f /tmp/old-compose.yml
       NEW: docker compose -f deploy/kitsuden/docker-compose.yml
+      # `--pull missing` on every `$NEW up` below: the compose file always
+      # fetches the published image, and this job is about the one built here.
       # The last commit before the six panels: what an install that has not
       # been updated since still runs.
       OLD_COMMIT: 4442cc6
@@ -283,7 +285,7 @@ jobs:
 
       - name: Kitsuden refuses to copy an install that is still running
         run: |
-          if $NEW up -d --wait --wait-timeout 180; then
+          if $NEW up -d --pull missing --wait --wait-timeout 180; then
             echo "Kitsuden started beside a running old install"; exit 1
           fi
           docker logs kitsuden-import 2>&1 | tee /tmp/refused.log
@@ -309,7 +311,7 @@ jobs:
 
       - name: Start Kitsuden, whose first step brings the old install over
         run: |
-          $NEW up -d --wait --wait-timeout 600
+          $NEW up -d --pull missing --wait --wait-timeout 600
           docker logs kitsuden-import
 
       - name: The account, the server and its files are in Kitsuden, and the server boots
@@ -354,7 +356,7 @@ jobs:
 
       - name: Started again, Kitsuden imports nothing twice
         run: |
-          $NEW up -d --wait --wait-timeout 300
+          $NEW up -d --pull missing --wait --wait-timeout 300
           docker logs --tail 5 kitsuden-import 2>&1 | grep -q "Nothing to do"
 
       # What a person does last: the old install goes, and Kitsuden does not notice.
@@ -363,7 +365,7 @@ jobs:
           $NEW stop
           $OLD down
           sudo rm -rf /DATA/AppData/blessforge
-          $NEW up -d --wait --wait-timeout 300
+          $NEW up -d --pull missing --wait --wait-timeout 300
           sudo test -f "/DATA/AppData/kitsuden/servers/$(python3 -c 'import json; print(json.load(open("/tmp/seed.json"))["server_id"])')/server.properties"
           curl -fsS http://127.0.0.1:8710/api/healthz | grep -q Kitsuden
 
@@ -371,7 +373,7 @@ jobs:
         run: |
           $NEW down
           sudo rm -rf /DATA/AppData/kitsuden /DATA/AppData/blessforge
-          $NEW up -d --wait --wait-timeout 300
+          $NEW up -d --pull missing --wait --wait-timeout 300
           docker logs kitsuden-import 2>&1 | grep -q "nothing to bring over"
           curl -fsS http://127.0.0.1:8710/api/healthz | grep -q Kitsuden
 

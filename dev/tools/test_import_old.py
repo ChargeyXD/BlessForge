@@ -657,6 +657,10 @@ def main() -> bool:
     check("...makes every service that touches data wait for the import",
           compose.count("condition: service_completed_successfully") == 4)
     check("...gives the import no network", "network_mode: none" in compose)
+    check("...and always fetches the image, on every service that uses it: a machine that "
+          "ran the old panel holds an old 'latest' with no import in it",
+          compose.count("image: ghcr.io/chargeyxd/blessforge:latest") == 4
+          and compose.count("pull_policy: always") == 4)
     worker = compose[compose.index("\n  worker:"):compose.index("\n  agent:")]
     check("...and starts the worker after the panel, which writes the node's new token first",
           "kitsuden:\n        condition: service_healthy" in worker)

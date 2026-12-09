@@ -1647,7 +1647,10 @@ is nothing to type.
    running, and names the containers that are. (`IMPORT_STOP_OLD: "yes"` in
    the compose file makes it stop them itself; it never removes them.)
 3. **Start Kitsuden**: `docker compose -f deploy/kitsuden/docker-compose.yml up -d`,
-   or import the file in CasaOS. Watch the copy with
+   or import the file in CasaOS. (It downloads the current image first. With
+   a compose file from before that was added, run the same command with
+   `pull` in place of `up -d` once: the old panel's image has the same name
+   and no import in it, and the import then stops at once with exit 2.) Watch the copy with
    `docker logs -f kitsuden-import`. The copy is a full second copy, so the
    machine needs that much free space; the import checks before it copies.
    Cut short, it carries on where it stopped the next time Kitsuden starts.
